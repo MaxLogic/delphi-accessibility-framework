@@ -24,7 +24,7 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.Generics.Defaults, System.JSON,
-  System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   Winapi.Messages, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms,
   Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager,
@@ -58,6 +58,7 @@ type
     fErrorCode: string;
     fErrorMessage: string;
     fId: string;
+    fRefCount: Integer;
     fSequence: UInt64;
     fStatus: TAgentBridgeOperationStatus;
     fTarget: TComponent;
@@ -70,6 +71,8 @@ type
     procedure MarkFailed(const aErrorCode: string; const aErrorMessage: string);
     procedure MarkRunning;
     procedure MarkSucceeded;
+    procedure Release;
+    procedure Retain;
     property ErrorCode: string read fErrorCode;
     property ErrorMessage: string read fErrorMessage;
     property Id: string read fId;
@@ -116,7 +119,7 @@ type
     fNextRefIndex: Integer;
     fNextOperationSequence: UInt64;
     fObservedControls: TList<TComponent>;
-    fOperations: TObjectDictionary<string, TAgentBridgeOperation>;
+    fOperations: TDictionary<string, TAgentBridgeOperation>;
     fRefsByControl: TDictionary<TControl, string>;
     fScreenRectsByControl: TDictionary<TControl, TRect>;
     fSnapshotId: UInt64;
@@ -190,6 +193,8 @@ type
       aMayBlockSynchronously: Boolean = False): TJSONObject;
     function WindowInfoJson(aForm: TCustomForm): TJSONObject;
     procedure FocusWinControl(aControl: TWinControl);
+    procedure OperationValueNotify(aSender: TObject; const aOperation: TAgentBridgeOperation;
+      aAction: TCollectionNotification);
     procedure RunQueuedOperation;
   public
     constructor Create; reintroduce;
@@ -205,6 +210,7 @@ constructor TAgentBridgeOperation.Create(const aId: string; aSequence: UInt64; a
 begin
   inherited Create(nil);
   fId := aId;
+  fRefCount := 1;
   fSequence := aSequence;
   fStatus := abosQueued;
   fTarget := aTarget;
@@ -228,6 +234,10 @@ end;
 
 procedure TAgentBridgeOperation.MarkFailed(const aErrorCode: string; const aErrorMessage: string);
 begin
+  if not (fStatus in [abosQueued, abosRunning]) then
+  begin
+    Exit;
+  end;
   fStatus := abosFailed;
   fErrorCode := aErrorCode;
   fErrorMessage := Copy(aErrorMessage, 1, cAgentBridgeOperationErrorMessageLength);
@@ -257,13 +267,22 @@ begin
   if (aOperation = opRemove) and (aComponent = fTarget) then
   begin
     fTarget := nil;
-    if fStatus in [abosQueued, abosRunning] then
-    begin
-      fStatus := abosFailed;
-      fErrorCode := 'target_destroyed';
-      fErrorMessage := 'The queued invoke target was destroyed before completion.';
-    end;
+    MarkFailed('target_destroyed', 'The queued invoke target was destroyed before completion.');
   end;
+end;
+
+procedure TAgentBridgeOperation.Release;
+begin
+  Dec(fRefCount);
+  if fRefCount = 0 then
+  begin
+    Free;
+  end;
+end;
+
+procedure TAgentBridgeOperation.Retain;
+begin
+  Inc(fRefCount);
 end;
 
 function OperationStatusName(aStatus: TAgentBridgeOperationStatus): string;
@@ -1316,7 +1335,8 @@ constructor TAccessibilityAgentBridgeState.Create;
 begin
   inherited Create(nil);
   fControlsByRef := TDictionary<string, TControl>.Create;
-  fOperations := TObjectDictionary<string, TAgentBridgeOperation>.Create([doOwnsValues]);
+  fOperations := TDictionary<string, TAgentBridgeOperation>.Create;
+  fOperations.OnValueNotify := OperationValueNotify;
   fObservedControls := TList<TComponent>.Create;
   fRefsByControl := TDictionary<TControl, string>.Create;
   fScreenRectsByControl := TDictionary<TControl, TRect>.Create;
@@ -2259,6 +2279,36 @@ begin
   Result.AddPair('status', 'queued');
 end;
 
+function TryResolveMutationFormHandle(aTarget: TJSONObject; out aForm: TCustomForm): Boolean;
+var
+  i: Integer;
+  lForm: TCustomForm;
+  lFormHandle: UInt64;
+  lValue: TJSONValue;
+begin
+  aForm := nil;
+  lValue := aTarget.GetValue('formHandle');
+  if (lValue = nil) or (lValue.ClassType <> TJSONNumber) or
+    (not TryStrToUInt64(lValue.Value, lFormHandle)) or (lFormHandle = 0) then
+  begin
+    Exit(False);
+  end;
+
+  for i := 0 to Pred(Screen.CustomFormCount) do
+  begin
+    lForm := Screen.CustomForms[i];
+    if lForm.HandleAllocated and
+      (UInt64(NativeUInt(TAgentBridgeWinControlAccess(lForm).WindowHandle)) = lFormHandle) then
+    begin
+      aForm := lForm;
+      Break;
+    end;
+  end;
+
+  // A valid number can identify no current form.
+  Result := True;
+end;
+
 function TAccessibilityAgentBridgeState.ExecuteActionInvoke(aRequest: TJSONObject): TJSONObject;
 var
   lAction: TCustomAction;
@@ -2270,12 +2320,10 @@ var
   lDataModuleNamePresent: Boolean;
   lDataModuleNameValue: TJSONValue;
   lForm: TCustomForm;
-  lFormHandle: UInt64;
   lFormHandlePresent: Boolean;
   lFormName: string;
   lFormNamePresent: Boolean;
   lFormNameValue: TJSONValue;
-  i: Integer;
   lMatchCount: Integer;
   lMenuItem: TMenuItem;
   lOperation: TAgentBridgeOperation;
@@ -2349,17 +2397,9 @@ begin
     lOwner := lForm;
   end else if lFormHandlePresent then
   begin
-    if (not RequestUInt64(lTarget, 'formHandle', lFormHandle)) or (lFormHandle = 0) then
+    if not TryResolveMutationFormHandle(lTarget, lForm) then
     begin
       Exit(Failure('invalid_request', 'Action target formHandle must be a non-zero integer.'));
-    end;
-    for i := 0 to Pred(Screen.CustomFormCount) do
-    begin
-      if UInt64(NativeUInt(Screen.CustomForms[i].Handle)) = lFormHandle then
-      begin
-        lForm := Screen.CustomForms[i];
-        Break;
-      end;
     end;
     if lForm = nil then
     begin
@@ -3109,6 +3149,59 @@ begin
   end;
 end;
 
+procedure TAccessibilityAgentBridgeState.OperationValueNotify(aSender: TObject;
+  const aOperation: TAgentBridgeOperation; aAction: TCollectionNotification);
+begin
+  if aAction = cnRemoved then
+  begin
+    aOperation.Release;
+  end;
+end;
+
+function ControlEligibilityError(aControl: TControl; aRequireActionable: Boolean;
+  out aMessage: string): string;
+var
+  lControl: TControl;
+begin
+  aMessage := '';
+  if csDestroying in aControl.ComponentState then
+  begin
+    aMessage := 'Requested control is being destroyed.';
+    Exit('control_destroying');
+  end;
+  if not aRequireActionable then
+  begin
+    Exit('');
+  end;
+  if not (aControl is TCustomForm) and (GetParentForm(aControl, False) = nil) then
+  begin
+    aMessage := 'Requested control is not attached to a current form.';
+    Exit('control_not_actionable');
+  end;
+
+  lControl := aControl;
+  while lControl <> nil do
+  begin
+    if csDestroying in lControl.ComponentState then
+    begin
+      aMessage := 'Requested control or one of its parents is being destroyed.';
+      Exit('control_destroying');
+    end;
+    if not lControl.Visible then
+    begin
+      aMessage := 'Requested control or one of its parents is hidden.';
+      Exit('control_hidden');
+    end;
+    if not lControl.Enabled then
+    begin
+      aMessage := 'Requested control or one of its parents is disabled.';
+      Exit('control_disabled');
+    end;
+    lControl := lControl.Parent;
+  end;
+  Result := '';
+end;
+
 procedure TAccessibilityAgentBridgeState.RunQueuedOperation;
 var
   lOperation: TAgentBridgeOperation;
@@ -3141,45 +3234,58 @@ begin
     Exit;
   end;
 
-  lQueuedOperation.MarkRunning;
+  // The registry can drop its reference while application code is on the stack.
+  lQueuedOperation.Retain;
   try
-    if lTarget is TControl then
-    begin
-      TAgentBridgeControlAccess(lTarget).Click;
-    end else if lTarget is TCustomAction then
-    begin
-      if (csDestroying in lTarget.ComponentState) or (not TCustomAction(lTarget).Visible) or
-        (not TCustomAction(lTarget).Enabled) then
+    lQueuedOperation.MarkRunning;
+    try
+      if lTarget is TControl then
       begin
-        lQueuedOperation.MarkFailed('action_not_actionable',
-          'The queued action is hidden, disabled, or being destroyed.');
+        var lErrorMessage: string;
+        var lErrorCode := ControlEligibilityError(TControl(lTarget), True, lErrorMessage); //PALOFF STWA6 guarded by is TControl
+        if lErrorCode <> '' then
+        begin
+          lQueuedOperation.MarkFailed(lErrorCode, lErrorMessage);
+          Exit;
+        end;
+        TAgentBridgeControlAccess(lTarget).Click;
+      end else if lTarget is TCustomAction then
+      begin
+        if (csDestroying in lTarget.ComponentState) or (not TCustomAction(lTarget).Visible) or
+          (not TCustomAction(lTarget).Enabled) then
+        begin
+          lQueuedOperation.MarkFailed('action_not_actionable',
+            'The queued action is hidden, disabled, or being destroyed.');
+          Exit;
+        end;
+        if not TCustomAction(lTarget).Execute then
+        begin
+          lQueuedOperation.MarkFailed('invoke_failed', 'The VCL action declined execution.');
+          Exit;
+        end;
+      end else if lTarget is TMenuItem then
+      begin
+        if (csDestroying in lTarget.ComponentState) or (not TMenuItem(lTarget).Visible) or
+          (not TMenuItem(lTarget).Enabled) then
+        begin
+          lQueuedOperation.MarkFailed('action_not_actionable',
+            'The queued menu command is hidden, disabled, or being destroyed.');
+          Exit;
+        end;
+        TMenuItem(lTarget).Click;
+      end else begin
+        lQueuedOperation.MarkFailed('unsupported_target', 'The queued invoke target type is not supported.');
         Exit;
       end;
-      if not TCustomAction(lTarget).Execute then
+      lQueuedOperation.MarkSucceeded;
+    except
+      on lError: Exception do
       begin
-        lQueuedOperation.MarkFailed('invoke_failed', 'The VCL action declined execution.');
-        Exit;
+        lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' + lError.Message);
       end;
-    end else if lTarget is TMenuItem then
-    begin
-      if (csDestroying in lTarget.ComponentState) or (not TMenuItem(lTarget).Visible) or
-        (not TMenuItem(lTarget).Enabled) then
-      begin
-        lQueuedOperation.MarkFailed('action_not_actionable',
-          'The queued menu command is hidden, disabled, or being destroyed.');
-        Exit;
-      end;
-      TMenuItem(lTarget).Click;
-    end else begin
-      lQueuedOperation.MarkFailed('unsupported_target', 'The queued invoke target type is not supported.');
-      Exit;
     end;
-    lQueuedOperation.MarkSucceeded;
-  except
-    on lError: Exception do
-    begin
-      lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' + lError.Message);
-    end;
+  finally
+    lQueuedOperation.Release;
   end;
 end;
 
@@ -3219,11 +3325,10 @@ function TAccessibilityAgentBridgeState.ResolveRequestControl(aRequest: TJSONObj
 var
   lControlName: string;
   lControlNameValue: TJSONValue;
-  lCurrentControl: TControl;
+  lErrorCode: string;
+  lErrorMessage: string;
   lForm: TCustomForm;
-  lFormHandle: UInt64;
   lFormHandlePresent: Boolean;
-  lFormHandleValue: TJSONValue;
   lFormName: string;
   lFormNamePresent: Boolean;
   lFormNameValue: TJSONValue;
@@ -3310,23 +3415,10 @@ begin
         Exit;
       end;
     end else begin
-      lFormHandleValue := lTarget.GetValue('formHandle');
-      if (lFormHandleValue = nil) or (lFormHandleValue.ClassType <> TJSONNumber) or
-        (not RequestUInt64(lTarget, 'formHandle', lFormHandle)) or (lFormHandle = 0) then
+      if not TryResolveMutationFormHandle(lTarget, lForm) then
       begin
         aFailure := Failure('invalid_request', 'Control target formHandle must be a nonzero integer.');
         Exit;
-      end;
-      lForm := nil;
-      for lMatchCount := 0 to Pred(Screen.CustomFormCount) do
-      begin
-        if Screen.CustomForms[lMatchCount].HandleAllocated and
-          (UInt64(NativeUInt(TAgentBridgeWinControlAccess(Screen.CustomForms[lMatchCount]).WindowHandle)) =
-          lFormHandle) then
-        begin
-          lForm := Screen.CustomForms[lMatchCount];
-          Break;
-        end;
       end;
     end;
 
@@ -3363,44 +3455,12 @@ begin
     end;
   end;
 
-  if csDestroying in aControl.ComponentState then
+  lErrorCode := ControlEligibilityError(aControl, aRequireActionable, lErrorMessage);
+  if lErrorCode <> '' then
   begin
     aControl := nil;
-    aFailure := Failure('control_destroying', 'Requested control is being destroyed.');
+    aFailure := Failure(lErrorCode, lErrorMessage);
     Exit;
-  end;
-
-  if aRequireActionable then
-  begin
-    if not (aControl is TCustomForm) and (GetParentForm(aControl, False) = nil) then
-    begin
-      aControl := nil;
-      aFailure := Failure('control_not_actionable', 'Requested control is not attached to a current form.');
-      Exit;
-    end;
-    lCurrentControl := aControl;
-    while lCurrentControl <> nil do
-    begin
-      if csDestroying in lCurrentControl.ComponentState then
-      begin
-        aControl := nil;
-        aFailure := Failure('control_destroying', 'Requested control or one of its parents is being destroyed.');
-        Exit;
-      end;
-      if not lCurrentControl.Visible then
-      begin
-        aControl := nil;
-        aFailure := Failure('control_hidden', 'Requested control or one of its parents is hidden.');
-        Exit;
-      end;
-      if not lCurrentControl.Enabled then
-      begin
-        aControl := nil;
-        aFailure := Failure('control_disabled', 'Requested control or one of its parents is disabled.');
-        Exit;
-      end;
-      lCurrentControl := lCurrentControl.Parent;
-    end;
   end;
 
   Result := True;
@@ -3634,6 +3694,44 @@ begin
   end;
 end;
 
+procedure SynchronizeBridgeCapture(const aCapture: TThreadProcedure);
+var
+  lCaptureException: TObject;
+  lCompleted: TEvent;
+begin
+  lCaptureException := nil;
+  lCompleted := TEvent.Create(nil, True, False, '');
+  try
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        try
+          try
+            aCapture();
+          except
+            lCaptureException := AcquireExceptionObject;
+          end;
+        finally
+          lCompleted.SetEvent;
+        end;
+      end);
+
+    // VCL's default wake posts to Application.Handle, which can be zero in a console host.
+    // Post after enqueueing so an idle ShowModal loop wakes and finds the pending capture.
+    if not PostThreadMessage(MainThreadID, WM_NULL, 0, 0) then
+    begin
+      OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
+    end;
+    lCompleted.WaitFor(INFINITE);
+    if lCaptureException <> nil then
+    begin
+      raise lCaptureException;
+    end;
+  finally
+    lCompleted.Free;
+  end;
+end;
+
 function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean): string;
 var
   lPhaseStartedTicks: Int64;
@@ -3653,7 +3751,7 @@ begin
     begin
       if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
       begin
-        TThread.Synchronize(nil,
+        SynchronizeBridgeCapture(
           procedure
           begin
             lPhaseStartedTicks := TStopwatch.GetTimeStamp;

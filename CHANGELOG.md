@@ -3,6 +3,11 @@
 ## 2026-11-19
 ### Fixed
 - Framework WindowProc hooks still called by an application subclass now forward passively for all controls after uninstall and at shutdown. Uninstall suppresses late action-menu notifications.
+- Queued bridge control invocations now fail if the control or a parent becomes hidden or disabled, or the control is detached before dispatch.
+- The named-pipe bridge now wakes the VCL thread to serve follow-up commands while a modal dialog is idle in applications without an application HWND.
+
+### Changed
+- Bridge control and action targets require a JSON integer for `formHandle`. Action invocation rejects quoted handles and resolves only existing form windows.
 
 ## 2026-10-21
 ### Changed

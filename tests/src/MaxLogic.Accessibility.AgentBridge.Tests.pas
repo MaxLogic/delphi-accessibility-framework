@@ -91,6 +91,12 @@ type
     [Category('AgentBridge,AgentBridgeBackgroundActions')]
     procedure BackgroundInvokeSupportsVclAndActionControls;
     [Test]
+    [Category('AgentBridge,AgentBridgeBackgroundActions')]
+    [TestCase('Disabled button', 'disabled,control_disabled')]
+    [TestCase('Hidden parent', 'hidden,control_hidden')]
+    [TestCase('Detached button', 'detached,control_not_actionable')]
+    procedure BackgroundInvokeRechecksControlEligibility(const aChange, aErrorCode: string);
+    [Test]
     [Category('AgentBridge,AgentBridgeActionInvoke')]
     procedure BackgroundActionInvokeRunsNamedFormAction;
     [Test]
@@ -99,6 +105,12 @@ type
     [Test]
     [Category('AgentBridge,AgentBridgeActionInvoke')]
     procedure BackgroundActionInvokeSupportsHandleAndDataModuleOwners;
+    [Test]
+    [Category('AgentBridge,AgentBridgeActionInvoke')]
+    procedure BackgroundActionInvokeRejectsQuotedFormHandle;
+    [Test]
+    [Category('AgentBridge,AgentBridgeActionInvoke,AgentBridgeNamedTargets')]
+    procedure MutationFormHandleLookupLeavesUnrelatedFormUnallocated;
     [Test]
     [Category('AgentBridge,AgentBridgeActionInvoke')]
     procedure BackgroundActionInvokeReportsCapability;
@@ -133,14 +145,23 @@ type
     [Category('AgentBridge,AgentBridgeQueuedOperations')]
     procedure QueuedInvokeBoundsRegistryAndPreservesOtherCallbacks;
     [Test]
+    [Category('AgentBridge,AgentBridgeQueuedOperations')]
+    [TestCase('Control status consumption', 'False')]
+    [TestCase('Action registry eviction', 'True')]
+    procedure QueuedInvokeRetainsOperationDuringReentrantRemoval(aEvict: Boolean);
+    [Test]
+    [Category('AgentBridge,AgentBridgeQueuedOperations')]
+    procedure QueuedInvokePreservesTargetDestructionWhenCallbackRaises;
+    [Test]
     procedure MutationsAreGatedAndReportBackgroundSemantics;
   end;
 
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SyncObjs, System.SysUtils,
-  System.Types, System.TypInfo, System.Variants, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
+  System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
+  System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
@@ -194,6 +215,11 @@ type
     procedure Click; override;
   end;
 
+  TAgentBridgeDestroyingClickButton = class(TButton)
+  public
+    procedure Click; override;
+  end;
+
   TAgentBridgeOperationProbe = class
   private
     fClicks: Integer;
@@ -204,6 +230,23 @@ type
     property Clicks: Integer read fClicks;
     property ObservedStatus: string read fObservedStatus;
     property OperationId: string read fOperationId write fOperationId;
+  end;
+
+  TAgentBridgeOperationLifetimeProbe = class(TComponent)
+  private
+    fEvict: Boolean;
+    fOperation: TComponent;
+    fOperationId: string;
+    fReleased: Integer;
+    fReleasedInCallback: Integer;
+    fReplacementIds: TArray<string>;
+    fRemovedStatus: string;
+    procedure RemoveTerminalOperation;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    procedure Click(aSender: TObject);
+    procedure Watch(aTarget: TComponent);
   end;
 
   TAgentBridgeQueuedProbe = class
@@ -489,6 +532,12 @@ end;
 function JsonHasValue(aObject: TJSONObject; const aName: string): Boolean;
 begin
   Result := aObject.GetValue(aName) <> nil;
+end;
+
+procedure TAgentBridgeDestroyingClickButton.Click;
+begin
+  Free;
+  raise EInvalidOperation.Create('Intentional exception after destroying the queued target.');
 end;
 
 procedure TAgentBridgeOperationProbe.Click(aSender: TObject);
@@ -3212,6 +3261,220 @@ begin
   end;
 end;
 
+procedure TAgentBridgeOperationLifetimeProbe.Watch(aTarget: TComponent);
+var
+  lContext: TRttiContext;
+  lField: TRttiField;
+  lNotifies: TList<TComponent>;
+  lObserver: TComponent;
+begin
+  // Attach a real TComponent release notification without adding a production test API.
+  lContext := TRttiContext.Create;
+  try
+    lField := lContext.GetType(TComponent).GetField('FFreeNotifies');
+    Assert.IsNotNull(lField, 'The RTL must expose component notification RTTI for this release probe.');
+    lNotifies := lField.GetValue(aTarget).AsType<TList<TComponent>>;
+    Assert.IsNotNull(lNotifies, 'The queued operation must observe its target.');
+    for lObserver in lNotifies do
+    begin
+      if lObserver.ClassNameIs('TAgentBridgeOperation') then
+      begin
+        fOperation := lObserver;
+        Break;
+      end;
+    end;
+    Assert.IsNotNull(fOperation, 'The target must have a queued operation observer.');
+    fOperation.FreeNotification(Self);
+  finally
+    lContext.Free;
+  end;
+end;
+
+procedure TAgentBridgeOperationLifetimeProbe.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent = fOperation) then
+  begin
+    Inc(fReleased);
+    fOperation := nil;
+  end;
+end;
+
+procedure TAgentBridgeOperationLifetimeProbe.Click(aSender: TObject);
+begin
+  aSender.Free;
+  TThread.ForceQueue(nil, RemoveTerminalOperation);
+  CheckSynchronize;
+  fReleasedInCallback := fReleased;
+end;
+
+procedure TAgentBridgeOperationLifetimeProbe.RemoveTerminalOperation;
+const
+  cMaxProbeSubmissions = 64;
+var
+  lResponse: TJSONObject;
+  lStatusRequest: string;
+begin
+  lStatusRequest := '{"cmd":"operation.status","operationId":"' + fOperationId + '"';
+  if fEvict then
+  begin
+    while Length(fReplacementIds) < cMaxProbeSubmissions do
+    begin
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.invoke","target":{"formName":"BridgeLifetimeForm","controlName":"Replacement"}}'));
+      try
+        if JsonText(lResponse, 'ok') <> 'true' then
+        begin
+          fRemovedStatus := JsonText(lResponse, 'errorCode');
+          Exit;
+        end;
+        fReplacementIds := fReplacementIds + [JsonText(lResponse, 'operationId')];
+      finally
+        lResponse.Free;
+      end;
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lStatusRequest + ',"consume":false}'));
+      try
+        if JsonText(lResponse, 'ok') <> 'true' then
+        begin
+          fRemovedStatus := JsonText(lResponse, 'errorCode');
+          Exit;
+        end;
+      finally
+        lResponse.Free;
+      end;
+    end;
+  end else begin
+    fRemovedStatus := TAccessibilityAgentBridge.Execute(lStatusRequest + '}');
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.QueuedInvokeRetainsOperationDuringReentrantRemoval(aEvict: Boolean);
+var
+  lButton: TButton;
+  lForm: TForm;
+  lMenuItem: TMenuItem;
+  lOperationId: string;
+  lProbe: TAgentBridgeOperationLifetimeProbe;
+  lRequest: string;
+  lResponse: TJSONObject;
+  lTarget: TComponent;
+begin
+  lForm := TForm.Create(nil);
+  lProbe := TAgentBridgeOperationLifetimeProbe.Create(nil);
+  try
+    lForm.Name := 'BridgeLifetimeForm';
+    lButton := TButton.Create(lForm);
+    lButton.Name := 'Replacement';
+    lButton.Parent := lForm;
+    if aEvict then
+    begin
+      lMenuItem := TMenuItem.Create(lForm);
+      lMenuItem.Name := 'LifetimeTarget';
+      lMenuItem.OnClick := lProbe.Click;
+      lTarget := lMenuItem;
+      lRequest := '{"cmd":"action.invoke","target":{"formName":"BridgeLifetimeForm","componentName":"LifetimeTarget"}}';
+    end else begin
+      lButton := TButton.Create(lForm);
+      lButton.Name := 'LifetimeTarget';
+      lButton.OnClick := lProbe.Click;
+      lButton.Parent := lForm;
+      lTarget := lButton;
+      lRequest := '{"cmd":"control.invoke","target":{"formName":"BridgeLifetimeForm","controlName":"LifetimeTarget"}}';
+    end;
+    lProbe.fEvict := aEvict;
+    lForm.Show;
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest));
+      try
+        AssertOk(lResponse);
+        lProbe.fOperationId := JsonText(lResponse, 'operationId');
+      finally
+        lResponse.Free;
+      end;
+      lProbe.Watch(lTarget);
+      CheckSynchronize;
+
+      if aEvict then
+      begin
+        Assert.AreEqual('operation_not_found', lProbe.fRemovedStatus, 'The nested submissions must evict the record.');
+      end else begin
+        lResponse := JsonObjectFrom(lProbe.fRemovedStatus);
+        try
+          AssertOk(lResponse);
+          Assert.AreEqual('failed', JsonText(lResponse, 'status'));
+          Assert.AreEqual('target_destroyed', JsonText(lResponse, 'operationErrorCode'));
+          Assert.AreEqual('true', JsonText(lResponse, 'consumed'));
+        finally
+          lResponse.Free;
+        end;
+      end;
+      Assert.AreEqual(0, lProbe.fReleasedInCallback, 'Operation released before its VCL callback returned.');
+      Assert.AreEqual(1, lProbe.fReleased, 'Dispatcher must release the operation after its VCL callback returns.');
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"operation.status","operationId":"' + lProbe.fOperationId + '"}'));
+      try
+        Assert.AreEqual('operation_not_found', JsonText(lResponse, 'errorCode'));
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+      for lOperationId in lProbe.fReplacementIds do
+      begin
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"operation.status","operationId":"' + lOperationId + '"}'));
+        lResponse.Free;
+      end;
+    end;
+  finally
+    lProbe.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.QueuedInvokePreservesTargetDestructionWhenCallbackRaises;
+var
+  lButton: TAgentBridgeDestroyingClickButton;
+  lForm: TForm;
+  lId: string;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.Name := 'BridgeDestructionForm';
+    lButton := TAgentBridgeDestroyingClickButton.Create(lForm);
+    lButton.Name := 'DestroyingTarget';
+    lButton.Parent := lForm;
+    lForm.Show;
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.invoke","target":{"formName":"BridgeDestructionForm","controlName":"DestroyingTarget"}}'));
+      try
+        AssertOk(lResponse);
+        lId := JsonText(lResponse, 'operationId');
+      finally
+        lResponse.Free;
+      end;
+      CheckSynchronize;
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"operation.status","operationId":"' + lId + '"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('failed', JsonText(lResponse, 'status'));
+        Assert.AreEqual('target_destroyed', JsonText(lResponse, 'operationErrorCode'));
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
 procedure TAccessibilityAgentBridgeTests.QueuedInvokeBoundsRegistryAndPreservesOtherCallbacks;
 const
   cOperationCount = 33;
@@ -3329,6 +3592,70 @@ begin
   finally
     lQueuedProbe.Free;
     lClickRecorder.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.BackgroundInvokeRechecksControlEligibility(
+  const aChange, aErrorCode: string);
+var
+  lButton: TButton;
+  lForm: TForm;
+  lOperationId: string;
+  lPanel: TPanel;
+  lRecorder: TAgentBridgeClickRecorder;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.Create(nil);
+  lRecorder := TAgentBridgeClickRecorder.Create;
+  try
+    lForm.Name := 'BridgeEligibilityForm';
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lButton := TButton.Create(lForm);
+    lButton.Name := 'EligibilityTarget';
+    lButton.Parent := lPanel;
+    lButton.OnClick := lRecorder.Click;
+    lForm.Show;
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.invoke","target":{"formName":"BridgeEligibilityForm","controlName":"EligibilityTarget"}}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('queued', JsonText(lResponse, 'status'));
+        lOperationId := JsonText(lResponse, 'operationId');
+      finally
+        lResponse.Free;
+      end;
+
+      if aChange = 'disabled' then
+      begin
+        lButton.Enabled := False;
+      end else if aChange = 'hidden' then
+      begin
+        lPanel.Hide;
+      end else begin
+        lButton.Parent := nil;
+      end;
+      CheckSynchronize;
+
+      Assert.AreEqual(0, lRecorder.Clicks, 'An ineligible target must not be clicked.');
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"operation.status","operationId":"' + lOperationId + '"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('failed', JsonText(lResponse, 'status'));
+        Assert.AreEqual('true', JsonText(lResponse, 'terminal'));
+        Assert.AreEqual(aErrorCode, JsonText(lResponse, 'operationErrorCode'));
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lRecorder.Free;
     lForm.Free;
   end;
 end;
@@ -3632,6 +3959,86 @@ begin
     lDataRecorder.Free;
     lFormRecorder.Free;
     lDataModule.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.BackgroundActionInvokeRejectsQuotedFormHandle;
+var
+  lAction: TAction;
+  lForm: TForm;
+  lRecorder: TAgentBridgeClickRecorder;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.Create(nil);
+  lRecorder := TAgentBridgeClickRecorder.Create;
+  try
+    lAction := TAction.Create(lForm);
+    lAction.Name := 'HandleAction';
+    lAction.OnExecute := lRecorder.Click;
+    lForm.Show;
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"action.invoke","target":{"componentName":"HandleAction","formHandle":"' +
+        UIntToStr(NativeUInt(lForm.Handle)) + '"}}'));
+      try
+        CheckSynchronize;
+        AssertFailure(lResponse, 'invalid_request');
+        Assert.AreEqual(0, lRecorder.Clicks);
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lRecorder.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.MutationFormHandleLookupLeavesUnrelatedFormUnallocated;
+var
+  lButton: TButton;
+  lForm: TForm;
+  lNonFormHandle: string;
+  lResponse: TJSONObject;
+  lUnrelatedForm: TForm;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lNonFormHandle := UIntToStr(NativeUInt(lButton.Handle));
+    lUnrelatedForm := TForm.Create(nil);
+    try
+      Assert.IsFalse(lUnrelatedForm.HandleAllocated, 'The unrelated form must begin without a window.');
+      TAccessibilityAgentBridge.SetMutationEnabled(True);
+      try
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"control.invoke","target":{"controlName":"Target","formHandle":' + lNonFormHandle + '}}'));
+        try
+          AssertFailure(lResponse, 'form_not_found');
+          Assert.IsFalse(lUnrelatedForm.HandleAllocated, 'Control lookup must not allocate other HWNDs.');
+        finally
+          lResponse.Free;
+        end;
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"action.invoke","target":{"componentName":"Target","formHandle":' + lNonFormHandle + '}}'));
+        try
+          AssertFailure(lResponse, 'form_not_found');
+          Assert.IsFalse(lUnrelatedForm.HandleAllocated, 'Action lookup must not allocate other HWNDs.');
+        finally
+          lResponse.Free;
+        end;
+      finally
+        TAccessibilityAgentBridge.SetMutationEnabled(False);
+      end;
+    finally
+      lUnrelatedForm.Free;
+    end;
+  finally
     lForm.Free;
   end;
 end;

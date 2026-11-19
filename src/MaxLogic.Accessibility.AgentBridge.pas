@@ -276,7 +276,7 @@ begin
   Dec(fRefCount);
   if fRefCount = 0 then
   begin
-    Free;
+    Free; //FI:W515 - Safe when both the registry and the executing callback have released their references.
   end;
 end;
 

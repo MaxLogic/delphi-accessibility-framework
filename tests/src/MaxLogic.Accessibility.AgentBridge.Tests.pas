@@ -536,7 +536,7 @@ end;
 
 procedure TAgentBridgeDestroyingClickButton.Click;
 begin
-  Free;
+  Free; //FI:W515 - The test destroys the target before raising without accessing it again.
   raise EInvalidOperation.Create('Intentional exception after destroying the queued target.');
 end;
 

@@ -1985,7 +1985,7 @@ begin
   if (fDispatchDepth = 0) and fPassive and
     ((fActionBar = nil) or SameWndMethod(fActionBar.WindowProc, WindowProc)) then
   begin
-    Free;
+    Free; //FI:W515 - Safe after the final dispatch when passive and no longer covered by another hook.
   end;
 end;
 
@@ -2148,11 +2148,12 @@ begin
 
   if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
   begin
-    case aMessage.LParam of
-      LPARAM(UiaRootObjectId):
-        Result := TryHandleUiaRequest(aMessage);
-      LPARAM(OBJID_CLIENT):
-        Result := TryHandleMsaaRequest(aMessage);
+    if aMessage.LParam = LPARAM(UiaRootObjectId) then
+    begin
+      Result := TryHandleUiaRequest(aMessage);
+    end else if aMessage.LParam = LPARAM(OBJID_CLIENT) then
+    begin
+      Result := TryHandleMsaaRequest(aMessage);
     end;
   end;
 end;
@@ -3177,7 +3178,7 @@ begin
   if (fDispatchDepth = 0) and fPassive and
     ((fForm = nil) or SameWndMethod(fForm.WindowProc, WindowProc)) then
   begin
-    Free;
+    Free; //FI:W515 - Safe when the retired form hook is idle and detached or ready to restore its predecessor.
   end;
 end;
 
@@ -3944,7 +3945,7 @@ begin
   if (fDispatchDepth = 0) and fPassive and
     ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
   begin
-    Free;
+    Free; //FI:W515 - Safe when the retired control hook is idle and detached or ready to restore its predecessor.
   end;
 end;
 

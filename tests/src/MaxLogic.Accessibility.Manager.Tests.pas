@@ -1272,11 +1272,12 @@ begin
 
   if aMessage.Msg = WM_GETOBJECT then
   begin
-    case aMessage.LParam of
-      UiaRootObjectId:
-        aMessage.Result := cNativeActionMenuUiaResult;
-      LPARAM(OBJID_CLIENT):
-        aMessage.Result := cNativeActionMenuMsaaResult;
+    if aMessage.LParam = LPARAM(UiaRootObjectId) then
+    begin
+      aMessage.Result := cNativeActionMenuUiaResult;
+    end else if aMessage.LParam = LPARAM(OBJID_CLIENT) then
+    begin
+      aMessage.Result := cNativeActionMenuMsaaResult;
     end;
     Exit;
   end;
@@ -3643,7 +3644,7 @@ begin
     TAccessibilityManager.Uninstall;
     Assert.IsTrue(lProvider.IsDisconnected, 'The retained hook must disconnect its provider immediately.');
     Assert.AreEqual(lReturnCalls + 1, lFixture.fApi.ReturnCalls, 'Uninstall must clear the UIA window mapping.');
-    Assert.AreEqual(0, lFixture.fApi.LastLParam);
+    Assert.AreEqual<LPARAM>(0, lFixture.fApi.LastLParam);
     Assert.IsTrue(lFixture.fApi.ReturnedProvider = nil);
     Assert.IsNotNull(lFixture.fHookLifetime.Hook, 'The host still holds the framework WindowProc callback.');
 

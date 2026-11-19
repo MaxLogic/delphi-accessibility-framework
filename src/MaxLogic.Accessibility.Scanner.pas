@@ -1207,7 +1207,7 @@ begin
   if (fDispatchDepth = 0) and fPassive and
     ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
   begin
-    Free;
+    Free; //FI:W515 - Safe when the retired scanner hook is idle and detached or ready to restore its predecessor.
   end;
 end;
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-19
+### Fixed
+- Framework WindowProc hooks still called by an application subclass now forward passively for all controls after uninstall and at shutdown. Uninstall suppresses late action-menu notifications.
+
 ## 2026-10-21
 ### Changed
 - The Windows desktop-control skill now prefers background operations even without a MaxLogic bridge. Necessary foreground control announces takeover and proceeds without confirmation, then releases promptly. A shorter entrypoint links to checked command examples with lease guards, failure handling, and automatic release.

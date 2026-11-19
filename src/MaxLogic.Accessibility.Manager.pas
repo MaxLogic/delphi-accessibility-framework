@@ -3,7 +3,8 @@ unit MaxLogic.Accessibility.Manager;
 interface
 
 uses
-  Winapi.Windows,
+  System.Classes,
+  Winapi.oleacc, Winapi.Windows,
   Vcl.Forms,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore;
 
@@ -32,9 +33,16 @@ type
     class procedure Uninstall; static;
   end;
 
+  TActionMenuMsaaMarshal = function(aWParam: WPARAM; const aAccessible: IAccessible): LRESULT of object;
+
   TAccessibilityManagerInternals = record
   public
+    class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
     class function InstalledFormCount: Integer; static;
+    class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
+      out aFormHook, aChildHook: TComponent); static;
+    class procedure ReleaseRetainedWindowHooks; static;
+    class procedure SetActionMenuMsaaMarshal(const aMarshal: TActionMenuMsaaMarshal); static;
     class procedure SetFormInstaller(const aInstaller: IAccessibilityFormInstaller); static;
     class procedure SetUiaApi(const aApi: IAccessibilityUiaApi); static;
     class procedure SetWinEventSink(const aSink: IAccessibilityWinEventSink); static;
@@ -45,8 +53,9 @@ type
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
-  Winapi.Messages, Winapi.oleacc, Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Grids,
+  System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
+  Winapi.Messages,
+  Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Grids,
   Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
@@ -146,23 +155,32 @@ type
   private
     fActionBar: TCustomActionBar;
     fApi: IAccessibilityUiaApi;
+    fDispatchDepth: Integer;
     fFocusEventPending: Boolean;
     fHwnd: HWND;
     fMsaaAccessible: IAccessible;
     fOriginalWindowProc: TWndMethod;
+    fOwnerHooks: TObjectList<TAccessibilityActionMenuWindowHook>;
+    fPassive: Boolean;
     fProvider: IAccessibilityProviderNode;
     fUiaProviderReturned: Boolean;
     procedure Detach;
+    procedure EndDispatch;
     procedure EnsureProvider;
     procedure ReleaseProvider;
     procedure ScheduleFocusEvent;
+    function TryHandleAccessibilityMessage(var aMessage: TMessage): Boolean;
+    function TryHandleMsaaRequest(var aMessage: TMessage): Boolean;
+    function TryHandleUiaRequest(var aMessage: TMessage): Boolean;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
-    constructor Create(aActionBar: TCustomActionBar; const aApi: IAccessibilityUiaApi); reintroduce;
+    constructor Create(aActionBar: TCustomActionBar; const aApi: IAccessibilityUiaApi;
+      aOwnerHooks: TObjectList<TAccessibilityActionMenuWindowHook>); reintroduce;
     destructor Destroy; override;
     function Matches(aActionBar: TCustomActionBar): Boolean;
-    procedure PublishSelection(const aCaption: string; aEnabled: Boolean);
+    procedure Passivate;
+    function PublishSelection(const aCaption: string; aEnabled: Boolean): Boolean;
     procedure WindowProc(var aMessage: TMessage);
   end;
 
@@ -181,12 +199,15 @@ type
     fPassive: Boolean;
     fProvider: IAccessibilityProviderNode;
     fRetained: Boolean;
+    fDispatchDepth: Integer;
     fRuntimeGridNames: TDictionary<IUnknown, string>;
     fRuntimeGridVisited: TDictionary<IUnknown, Byte>;
     fRuntimeProperties: TDictionary<Pointer, TRuntimeProviderSnapshot>;
     fUiaProviderReturned: Boolean;
     function ControlIsHooked(aControl: TWinControl): Boolean;
     procedure Detach;
+    procedure HandleActiveWindowMessage(var aMessage: TMessage);
+    procedure ReleaseIfUnchained;
     procedure DisconnectProvider;
     procedure HookChildProviderWindows;
     procedure HookControlWindow(aControl: TWinControl; const aProvider: IRawElementProviderSimple;
@@ -246,9 +267,12 @@ type
     fProviderPublishesNativeWindowHandle: Boolean;
     fProviderStateMessageDepth: Integer;
     fRetained: Boolean;
+    fDispatchDepth: Integer;
     fRootProvider: IRawElementProviderSimple;
     fUiaProviderReturned: Boolean;
     procedure Detach;
+    procedure HandleActiveWindowMessage(var aMessage: TMessage);
+    procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
     procedure InitializeGridCellTracking;
@@ -287,6 +311,7 @@ type
   TAccessibilityManagerState = class
   private
     fApplicationAdapterRegistrars: TArray<TAccessibilityAdapterRegistrar>;
+    fActionMenuGeneration: UInt64;
     fActionMenuHooks: TObjectList<TAccessibilityActionMenuWindowHook>;
     fActionMenuWinEventDispatching: Boolean;
     fActionMenuWinEventHook: THandle;
@@ -309,6 +334,7 @@ type
     procedure EnsureFormRegistryAllowed(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureInstalledFormsRegistry(const aRegistry: IAccessibilityAdapterRegistry);
     function GetActionMenuHook(aActionBar: TCustomActionBar): TAccessibilityActionMenuWindowHook;
+    function HasMappedActionMenuProvider(aHwnd: HWND): Boolean;
     procedure HookActionMenuWinEvents;
     procedure HookScreen;
     procedure HookApplicationIdle;
@@ -339,6 +365,7 @@ type
   end;
 
 var
+  gActionMenuMsaaMarshal: TActionMenuMsaaMarshal;
   gManagerState: TAccessibilityManagerState;
   gRetainedControlHooks: TList<TAccessibilityControlWindowHook>;
   gRetainedFormHooks: TList<TAccessibilityFormWindowHook>;
@@ -1911,7 +1938,7 @@ begin
 end;
 
 constructor TAccessibilityActionMenuWindowHook.Create(aActionBar: TCustomActionBar;
-  const aApi: IAccessibilityUiaApi);
+  const aApi: IAccessibilityUiaApi; aOwnerHooks: TObjectList<TAccessibilityActionMenuWindowHook>);
 begin
   inherited Create(nil);
   if aActionBar = nil then
@@ -1921,6 +1948,7 @@ begin
 
   fActionBar := aActionBar;
   fApi := aApi;
+  fOwnerHooks := aOwnerHooks;
   fActionBar.FreeNotification(Self);
   fOriginalWindowProc := fActionBar.WindowProc;
   fActionBar.WindowProc := WindowProc;
@@ -1929,7 +1957,11 @@ end;
 destructor TAccessibilityActionMenuWindowHook.Destroy;
 begin
   Detach;
-  inherited Destroy;
+  try
+    ReleaseProvider;
+  finally
+    inherited Destroy;
+  end;
 end;
 
 procedure TAccessibilityActionMenuWindowHook.Detach;
@@ -1943,7 +1975,18 @@ begin
     fActionBar.RemoveFreeNotification(Self);
     fActionBar := nil;
   end;
-  ReleaseProvider;
+end;
+
+procedure TAccessibilityActionMenuWindowHook.EndDispatch;
+begin
+  Dec(fDispatchDepth);
+  // The host can restore its saved procedure between calls. A covered hook
+  // stays alive through the action bar's FreeNotification, including shutdown.
+  if (fDispatchDepth = 0) and fPassive and
+    ((fActionBar = nil) or SameWndMethod(fActionBar.WindowProc, WindowProc)) then
+  begin
+    Free;
+  end;
 end;
 
 procedure TAccessibilityActionMenuWindowHook.EnsureProvider;
@@ -1962,6 +2005,11 @@ begin
   end;
 
   ReleaseProvider;
+  if fPassive or (fActionBar = nil) or not fActionBar.HandleAllocated or (fActionBar.Handle <> lHwnd) then
+  begin
+    Exit;
+  end;
+
   fHwnd := lHwnd;
   fProvider := TAccessibilityProviderFactory.CreateRoot([4], fHwnd, fApi);
   fProvider.SetProperty(UIA_ControlTypePropertyId, UIA_MenuItemControlTypeId);
@@ -1983,47 +2031,88 @@ begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent = fActionBar) then
   begin
-    if SameWndMethod(fActionBar.WindowProc, WindowProc) then
-    begin
-      fActionBar.WindowProc := fOriginalWindowProc;
+    Inc(fDispatchDepth);
+    try
+      if fOwnerHooks <> nil then
+      begin
+        fOwnerHooks.Extract(Self); //PALOFF WARN44 transfer ownership to the dispatch lifetime
+        fOwnerHooks := nil;
+      end;
+      fPassive := True;
+      Detach;
+      ReleaseProvider;
+    finally
+      EndDispatch;
     end;
-    fActionBar := nil;
-    ReleaseProvider;
   end;
 end;
 
-procedure TAccessibilityActionMenuWindowHook.PublishSelection(const aCaption: string; aEnabled: Boolean);
+procedure TAccessibilityActionMenuWindowHook.Passivate;
 begin
-  EnsureProvider;
-  if fProvider = nil then
-  begin
-    Exit;
+  Inc(fDispatchDepth);
+  try
+    fPassive := True;
+    fOwnerHooks := nil;
+    try
+      ReleaseProvider;
+    finally
+      fApi := nil;
+    end;
+  finally
+    EndDispatch;
   end;
+end;
 
-  fProvider.SetProperty(UIA_NamePropertyId, aCaption);
-  fProvider.SetProperty(UIA_IsEnabledPropertyId, aEnabled);
-  fProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, True);
+function TAccessibilityActionMenuWindowHook.PublishSelection(const aCaption: string; aEnabled: Boolean): Boolean;
+begin
+  Result := False;
+  Inc(fDispatchDepth);
+  try
+    EnsureProvider;
+    if fProvider = nil then
+    begin
+      Exit;
+    end;
+
+    fProvider.SetProperty(UIA_NamePropertyId, aCaption);
+    fProvider.SetProperty(UIA_IsEnabledPropertyId, aEnabled);
+    fProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, True);
+    ScheduleFocusEvent;
+    Result := not fPassive and (fActionBar <> nil);
+  finally
+    EndDispatch;
+  end;
 end;
 
 procedure TAccessibilityActionMenuWindowHook.ReleaseProvider;
+var
+  lHwnd: HWND;
+  lProvider: IAccessibilityProviderNode;
+  lUiaProviderReturned: Boolean;
 begin
   if fFocusEventPending and (fHwnd <> 0) then
   begin
     KillTimer(fHwnd, UINT_PTR(Self));
   end;
   fFocusEventPending := False;
-  if fUiaProviderReturned and (fHwnd <> 0) then
-  begin
-    ReleaseUiaProviderWindowMapping(fApi, fHwnd);
-  end;
-  fUiaProviderReturned := False;
-  fMsaaAccessible := nil;
-  if fProvider <> nil then
-  begin
-    fProvider.Disconnect;
-    fProvider := nil;
-  end;
+  lHwnd := fHwnd;
   fHwnd := 0;
+  lUiaProviderReturned := fUiaProviderReturned;
+  fUiaProviderReturned := False;
+  lProvider := fProvider;
+  fProvider := nil;
+  fMsaaAccessible := nil;
+  try
+    if lUiaProviderReturned then
+    begin
+      ReleaseUiaProviderWindowMapping(fApi, lHwnd);
+    end;
+  finally
+    if lProvider <> nil then
+    begin
+      lProvider.Disconnect;
+    end;
+  end;
 end;
 
 procedure TAccessibilityActionMenuWindowHook.ScheduleFocusEvent;
@@ -2042,10 +2131,9 @@ begin
   end;
 end;
 
-procedure TAccessibilityActionMenuWindowHook.WindowProc(var aMessage: TMessage);
-var
-  lResult: Winapi.Windows.LRESULT;
+function TAccessibilityActionMenuWindowHook.TryHandleAccessibilityMessage(var aMessage: TMessage): Boolean;
 begin
+  Result := False;
   if (aMessage.Msg = WM_TIMER) and (aMessage.WParam = UINT_PTR(Self)) then
   begin
     KillTimer(fHwnd, UINT_PTR(Self));
@@ -2055,36 +2143,125 @@ begin
       NotifyAccessibilityWinEvent(EVENT_OBJECT_FOCUS, fHwnd, cMsaaObjIdClient, CHILDID_SELF);
     end;
     aMessage.Result := 0;
-    Exit;
+    Exit(True);
   end;
 
-  if (fProvider <> nil) and (fActionBar <> nil) and (aMessage.Msg = WM_GETOBJECT) then
+  if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
   begin
-    if (aMessage.LParam = LPARAM(UiaRootObjectId)) and
-      TAccessibilityProviderWindowMessages.TryHandleGetObject(fActionBar.Handle, aMessage.WParam,
-      aMessage.LParam, fProvider.RawElementProvider, fApi, lResult) then
-    begin
-      fUiaProviderReturned := True;
-      aMessage.Result := lResult;
-      Exit;
-    end;
-
-    if (aMessage.LParam = LPARAM(OBJID_CLIENT)) and
-      TAccessibilityMsaaBridge.TryHandleGetObject(aMessage.WParam, aMessage.LParam,
-      fProvider.RawElementProvider, fMsaaAccessible, lResult) then
-    begin
-      aMessage.Result := lResult;
-      Exit;
+    case aMessage.LParam of
+      LPARAM(UiaRootObjectId):
+        Result := TryHandleUiaRequest(aMessage);
+      LPARAM(OBJID_CLIENT):
+        Result := TryHandleMsaaRequest(aMessage);
     end;
   end;
+end;
 
-  try
-    fOriginalWindowProc(aMessage);
-  finally
-    if aMessage.Msg = WM_NCDESTROY then
+procedure DiscardActionMenuMsaaResult(aResult: LRESULT; aWParam: WPARAM);
+var
+  lAccessible: IAccessible;
+begin
+  // Consume the marshal token instead of returning it to the client.
+  ObjectFromLresult(aResult, IID_IAccessible, aWParam, lAccessible); //PALOFF WARN44 best-effort release
+end;
+
+function TAccessibilityActionMenuWindowHook.TryHandleMsaaRequest(var aMessage: TMessage): Boolean;
+var
+  lAccessible: IAccessible;
+  lMarshal: TActionMenuMsaaMarshal;
+  lProvider: IAccessibilityProviderNode;
+  lResult: Winapi.Windows.LRESULT;
+begin
+  lProvider := fProvider;
+  lAccessible := fMsaaAccessible;
+  lMarshal := gActionMenuMsaaMarshal;
+  if Assigned(lMarshal) then
+  begin
+    if lAccessible = nil then
     begin
-      ReleaseProvider;
+      lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider);
     end;
+    lResult := lMarshal(aMessage.WParam, lAccessible);
+  end else if not TAccessibilityMsaaBridge.TryHandleGetObject(aMessage.WParam, aMessage.LParam,
+    lProvider.RawElementProvider, lAccessible, lResult) then
+  begin
+    Exit(False);
+  end;
+
+  if fProvider <> lProvider then
+  begin
+    if not Assigned(lMarshal) and (lResult > 0) then
+    begin
+      DiscardActionMenuMsaaResult(lResult, aMessage.WParam);
+    end;
+    Exit(False);
+  end;
+
+  Result := lResult <> 0;
+  if Result then
+  begin
+    fMsaaAccessible := lAccessible;
+    aMessage.Result := lResult;
+  end;
+end;
+
+function TAccessibilityActionMenuWindowHook.TryHandleUiaRequest(var aMessage: TMessage): Boolean;
+var
+  lApi: IAccessibilityUiaApi;
+  lHwnd: HWND;
+  lProvider: IAccessibilityProviderNode;
+  lResult: Winapi.Windows.LRESULT;
+begin
+  lApi := fApi;
+  lHwnd := fHwnd;
+  lProvider := fProvider;
+  if not TAccessibilityProviderWindowMessages.TryHandleGetObject(lHwnd, aMessage.WParam, aMessage.LParam,
+    lProvider.RawElementProvider, lApi, lResult) then
+  begin
+    Exit(False);
+  end;
+
+  if fProvider <> lProvider then
+  begin
+    // Teardown can occur mid-handout. Preserve any mapping already returned
+    // by a fresh hook on the same HWND.
+    if (gManagerState = nil) or not gManagerState.HasMappedActionMenuProvider(lHwnd) then
+    begin
+      ReleaseUiaProviderWindowMapping(lApi, lHwnd);
+    end;
+    Exit(False);
+  end;
+
+  fUiaProviderReturned := True;
+  aMessage.Result := lResult;
+  Result := True;
+end;
+
+procedure TAccessibilityActionMenuWindowHook.WindowProc(var aMessage: TMessage);
+var
+  lDestroyingHandle: Boolean;
+begin
+  Inc(fDispatchDepth);
+  try
+    if not fPassive and TryHandleAccessibilityMessage(aMessage) then
+    begin
+      Exit;
+    end;
+
+    lDestroyingHandle := aMessage.Msg = WM_NCDESTROY;
+    try
+      if fActionBar <> nil then
+      begin
+        fOriginalWindowProc(aMessage);
+      end;
+    finally
+      if lDestroyingHandle and not fPassive then
+      begin
+        ReleaseProvider;
+      end;
+    end;
+  finally
+    EndDispatch;
   end;
 end;
 
@@ -2122,10 +2299,11 @@ end;
 
 destructor TAccessibilityFormWindowHook.Destroy;
 begin
-  if not fPassive then
+  if fRetained then
   begin
-    Detach;
+    gRetainedFormHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
   end;
+  Detach;
 
   fObservedScan := nil;
   DisconnectProvider;
@@ -2409,23 +2587,26 @@ begin
     fForm := nil;
     fObservedScan := nil;
     DisconnectProvider;
+    ReleaseIfUnchained;
   end;
 end;
 
 function TAccessibilityFormWindowHook.Passivate: Boolean;
 begin
-  Result := False;
   DisconnectProvider;
   ReleaseChildHooks;
   fApi := nil;
   if fForm = nil then
   begin
-    Exit;
+    fPassive := fDispatchDepth > 0;
+    Exit(fPassive);
   end;
 
   if SameWndMethod(fForm.WindowProc, WindowProc) then
   begin
     Detach;
+    fPassive := fDispatchDepth > 0;
+    Result := fPassive;
   end else begin
     fObservedScan := nil;
     fPassive := True;
@@ -2480,9 +2661,9 @@ begin
     lHook := gRetainedFormHooks[Pred(gRetainedFormHooks.Count)];
     gRetainedFormHooks.Delete(Pred(gRetainedFormHooks.Count));
     lHook.fRetained := False;
-    lHook.fPassive := False;
-    lHook.Detach;
-    lHook.Free;
+    // VCL destroys live windows after this unit finalizes. A retained
+    // predecessor stays callable until its control dies or its chain unwinds.
+    lHook.ReleaseIfUnchained;
   end;
 end;
 
@@ -2991,7 +3172,32 @@ begin
   end;
 end;
 
+procedure TAccessibilityFormWindowHook.ReleaseIfUnchained;
+begin
+  if (fDispatchDepth = 0) and fPassive and
+    ((fForm = nil) or SameWndMethod(fForm.WindowProc, WindowProc)) then
+  begin
+    Free;
+  end;
+end;
+
 procedure TAccessibilityFormWindowHook.WindowProc(var aMessage: TMessage);
+begin
+  Inc(fDispatchDepth);
+  try
+    if fPassive then
+    begin
+      fOriginalWindowProc(aMessage);
+    end else begin
+      HandleActiveWindowMessage(aMessage);
+    end;
+  finally
+    Dec(fDispatchDepth);
+    ReleaseIfUnchained;
+  end;
+end;
+
+procedure TAccessibilityFormWindowHook.HandleActiveWindowMessage(var aMessage: TMessage);
 var
   lClientsAreListening: Boolean;
   lDestroyedHwnd: HWND;
@@ -3134,10 +3340,11 @@ end;
 
 destructor TAccessibilityControlWindowHook.Destroy;
 begin
-  if not fPassive then
+  if fRetained then
   begin
-    Detach;
+    gRetainedControlHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
   end;
+  Detach;
 
   inherited Destroy;
 end;
@@ -3483,12 +3690,19 @@ begin
     fProvider := nil;
     fProviderIsGrid := False;
     fRootProvider := nil;
+    if fFormHook <> nil then
+    begin
+      fFormHook.fChildHooksByControl.Remove(fControlKey);
+      fFormHook.fChildHooks.Remove(Self); //PALOFF WARN44 control destruction ends form ownership
+      fFormHook := nil;
+      fPassive := True;
+    end;
+    ReleaseIfUnchained;
   end;
 end;
 
 function TAccessibilityControlWindowHook.Passivate: Boolean;
 begin
-  Result := False;
   fUiaProviderReturned := False;
   fMsaaAccessible := nil;
   fHoverCache.Clear;
@@ -3500,12 +3714,15 @@ begin
   fRootProvider := nil;
   if fControl = nil then
   begin
-    Exit;
+    fPassive := fDispatchDepth > 0;
+    Exit(fPassive);
   end;
 
   if SameWndMethod(fControl.WindowProc, WindowProc) then
   begin
     Detach;
+    fPassive := fDispatchDepth > 0;
+    Result := fPassive;
   end else begin
     fPassive := True;
     Result := True;
@@ -3716,13 +3933,38 @@ begin
     lHook := gRetainedControlHooks[Pred(gRetainedControlHooks.Count)];
     gRetainedControlHooks.Delete(Pred(gRetainedControlHooks.Count));
     lHook.fRetained := False;
-    lHook.fPassive := False;
-    lHook.Detach;
-    lHook.Free;
+    // VCL destroys live windows after this unit finalizes. A retained
+    // predecessor stays callable until its control dies or its chain unwinds.
+    lHook.ReleaseIfUnchained;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.ReleaseIfUnchained;
+begin
+  if (fDispatchDepth = 0) and fPassive and
+    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
+  begin
+    Free;
   end;
 end;
 
 procedure TAccessibilityControlWindowHook.WindowProc(var aMessage: TMessage);
+begin
+  Inc(fDispatchDepth);
+  try
+    if fPassive then
+    begin
+      fOriginalWindowProc(aMessage);
+    end else begin
+      HandleActiveWindowMessage(aMessage);
+    end;
+  finally
+    Dec(fDispatchDepth);
+    ReleaseIfUnchained;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleActiveWindowMessage(var aMessage: TMessage);
 var
   lDestroyedHwnd: HWND;
   lHasOldProviderState: Boolean;
@@ -4063,8 +4305,10 @@ var
   lActionControl: TCustomActionControl;
   lActionMenuHook: TAccessibilityActionMenuWindowHook;
   lAnnouncementText: string;
+  lApi: IAccessibilityUiaApi;
   lControl: TWinControl;
   lForm: TCustomForm;
+  lGeneration: UInt64;
   lMarker: TAccessibilityInstalledFormMarker;
   lRootControl: TWinControl;
   lRootHwnd: HWND;
@@ -4083,7 +4327,8 @@ begin
   end;
 
   lActionBar := TCustomActionBar(lControl);
-  if (lActionBar.ActionClient = nil) or (aChildId > lActionBar.ActionClient.Items.Count) then
+  if (csDestroying in lActionBar.ComponentState) or (lActionBar.ActionClient = nil) or
+    (aChildId > lActionBar.ActionClient.Items.Count) then
   begin
     Exit;
   end;
@@ -4099,13 +4344,18 @@ begin
     Exit;
   end;
 
+  lGeneration := fActionMenuGeneration;
   fActionMenuWinEventDispatching := True;
   try
     lActionMenuHook := GetActionMenuHook(lActionBar);
-    lActionMenuHook.PublishSelection(lAnnouncementText, lActionControl.Enabled);
-    lActionMenuHook.ScheduleFocusEvent;
+    if not lActionMenuHook.PublishSelection(lAnnouncementText, lActionControl.Enabled) then
+    begin
+      Exit;
+    end;
 
-    if not TAccessibilityProviderEvents.ClientsAreListening(fUiaApi) then
+    lApi := fUiaApi;
+    if not TAccessibilityProviderEvents.ClientsAreListening(lApi) or
+      (lGeneration <> fActionMenuGeneration) or (FindControl(aHwnd) <> lActionBar) then
     begin
       Exit;
     end;
@@ -4135,9 +4385,16 @@ begin
       Exit;
     end;
 
-    TAccessibilityProviderEvents.RaiseNotification(lMarker.fHook.fProvider.RawElementProvider,
-      NotificationKind_Other, NotificationProcessing_MostRecent, lAnnouncementText, 'vcl-action-menu-selection',
-      fUiaApi); //PALOFF WARN53 intentional object-to-interface bridge
+    // Reuse the checked client state. Querying it again can retire this installation
+    // after the generation check and before the notification is published.
+    TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(True);
+    try
+      TAccessibilityProviderEvents.RaiseNotification(lMarker.fHook.fProvider.RawElementProvider,
+        NotificationKind_Other, NotificationProcessing_MostRecent, lAnnouncementText, 'vcl-action-menu-selection',
+        lApi); //PALOFF WARN53 intentional object-to-interface bridge
+    finally
+      TAccessibilityProviderEvents.EndEventBatch;
+    end;
   finally
     fActionMenuWinEventDispatching := False;
   end;
@@ -4217,8 +4474,22 @@ begin
     end;
   end;
 
-  Result := TAccessibilityActionMenuWindowHook.Create(aActionBar, fUiaApi);
+  Result := TAccessibilityActionMenuWindowHook.Create(aActionBar, fUiaApi, fActionMenuHooks);
   fActionMenuHooks.Add(Result);
+end;
+
+function TAccessibilityManagerState.HasMappedActionMenuProvider(aHwnd: HWND): Boolean;
+var
+  lHook: TAccessibilityActionMenuWindowHook;
+begin
+  for lHook in fActionMenuHooks do
+  begin
+    if (lHook.fHwnd = aHwnd) and lHook.fUiaProviderReturned then
+    begin
+      Exit(True);
+    end;
+  end;
+  Result := False;
 end;
 
 procedure TAccessibilityManagerState.HookScreen;
@@ -4493,8 +4764,14 @@ begin
 end;
 
 procedure TAccessibilityManagerState.ReleaseActionMenuHooks;
+var
+  lHook: TAccessibilityActionMenuWindowHook;
 begin
-  fActionMenuHooks.Clear;
+  while fActionMenuHooks.Count > 0 do
+  begin
+    lHook := fActionMenuHooks.ExtractAt(Pred(fActionMenuHooks.Count));
+    lHook.Passivate;
+  end;
 end;
 
 procedure TAccessibilityManagerState.ReleaseHintController;
@@ -4584,6 +4861,7 @@ end;
 
 procedure TAccessibilityManagerState.Uninstall;
 begin
+  Inc(fActionMenuGeneration);
   fAppInstalled := False;
   RestoreActionMenuWinEventHook;
   ReleaseActionMenuHooks;
@@ -4644,9 +4922,64 @@ begin
   ManagerState.Uninstall;
 end;
 
+class procedure TAccessibilityManagerInternals.DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer);
+begin
+  AccessibilityActionMenuWinEventProc(0, EVENT_OBJECT_FOCUS, aHwnd, Longint(OBJID_CLIENT), aChildId, 0, 0);
+end;
+
 class function TAccessibilityManagerInternals.InstalledFormCount: Integer;
 begin
   Result := ManagerState.InstalledFormCount;
+end;
+
+class procedure TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
+  out aFormHook, aChildHook: TComponent);
+var
+  lChildHook: TAccessibilityControlWindowHook;
+  lFormHook: TAccessibilityFormWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  aFormHook := nil;
+  aChildHook := nil;
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(aForm);
+  if lMarker = nil then
+  begin
+    Exit;
+  end;
+
+  lFormHook := lMarker.fHook;
+  aFormHook := lFormHook;
+  if (lFormHook = nil) or (aChild = nil) then
+  begin
+    Exit;
+  end;
+
+  for lChildHook in lFormHook.fChildHooks do
+  begin
+    if lChildHook.fControl = aChild then
+    begin
+      aChildHook := lChildHook;
+      Exit;
+    end;
+  end;
+end;
+
+procedure ReleaseRetainedManagerWindowHooks;
+begin
+  TAccessibilityControlWindowHook.ReleaseRetainedHooks;
+  TAccessibilityFormWindowHook.ReleaseRetainedHooks;
+end;
+
+class procedure TAccessibilityManagerInternals.ReleaseRetainedWindowHooks;
+begin
+  ReleaseRetainedManagerWindowHooks;
+  TAccessibilityHintControllerInternals.ReleaseRetainedControlHooks;
+  TAccessibilityScanner.ReleaseRetainedControlHooks;
+end;
+
+class procedure TAccessibilityManagerInternals.SetActionMenuMsaaMarshal(const aMarshal: TActionMenuMsaaMarshal);
+begin
+  gActionMenuMsaaMarshal := aMarshal;
 end;
 
 class procedure TAccessibilityManagerInternals.SetFormInstaller(const aInstaller: IAccessibilityFormInstaller);
@@ -4683,9 +5016,8 @@ initialization
 
 finalization
   gManagerState.Free;
-  TAccessibilityControlWindowHook.ReleaseRetainedHooks;
-  TAccessibilityFormWindowHook.ReleaseRetainedHooks;
-  gRetainedControlHooks.Free;
-  gRetainedFormHooks.Free;
+  ReleaseRetainedManagerWindowHooks;
+  FreeAndNil(gRetainedControlHooks);
+  FreeAndNil(gRetainedFormHooks);
 
 end.

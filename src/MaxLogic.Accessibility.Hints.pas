@@ -57,6 +57,7 @@ type
     class function ObserverCount(aController: TAccessibilityHintController): Integer; static;
     class function ObserverHookCount(aController: TAccessibilityHintController): Integer; static;
     class function ObserverRefreshCount(aController: TAccessibilityHintController): Integer; static;
+    class procedure ReleaseRetainedControlHooks; static;
   end;
 
 implementation
@@ -75,12 +76,12 @@ type
     fObserver: TAccessibilityHintFormObserver;
     fOriginalWindowProc: TWndMethod;
     fPassive: Boolean;
-    fReleaseAfterDispatch: Boolean;
     fRetained: Boolean;
     procedure BeginDispatch;
     procedure Detach;
     procedure EndDispatch;
     function Passivate: Boolean;
+    procedure ReleaseIfUnchained;
     procedure RetainPassively;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
@@ -194,10 +195,14 @@ begin
     lHook := gRetainedHintControlHooks[Pred(gRetainedHintControlHooks.Count)];
     gRetainedHintControlHooks.Delete(Pred(gRetainedHintControlHooks.Count));
     lHook.fRetained := False;
-    lHook.fPassive := False;
-    lHook.Detach;
-    lHook.Free;
+    // A later WindowProc can still call this hook while VCL destroys the control.
+    lHook.ReleaseIfUnchained;
   end;
+end;
+
+class procedure TAccessibilityHintControllerInternals.ReleaseRetainedControlHooks;
+begin
+  ReleaseRetainedHintControlHooks;
 end;
 
 procedure ReleaseRetainedHintControllers;
@@ -232,11 +237,11 @@ end;
 
 destructor TAccessibilityHintControlHook.Destroy;
 begin
-  if not fPassive then
+  if fRetained then
   begin
-    Detach;
+    gRetainedHintControlHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
   end;
-
+  Detach;
   inherited Destroy;
 end;
 
@@ -260,14 +265,17 @@ begin
 end;
 
 procedure TAccessibilityHintControlHook.EndDispatch;
-var
-  lReleaseAfterDispatch: Boolean;
 begin
   Dec(fDispatchDepth);
-  lReleaseAfterDispatch := (fDispatchDepth = 0) and fReleaseAfterDispatch;
-  if lReleaseAfterDispatch then
+  ReleaseIfUnchained;
+end;
+
+procedure TAccessibilityHintControlHook.ReleaseIfUnchained;
+begin
+  if (fDispatchDepth = 0) and fPassive and
+    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
   begin
-    Free; //FI:W515 - Safe after the detached hook's final dispatch returns.
+    Free; //FI:W515 - Safe after the hook's final dispatch returns.
   end;
 end;
 
@@ -286,7 +294,14 @@ begin
       fControl.WindowProc := fOriginalWindowProc;
     end;
 
+    if (fObserver <> nil) and (fObserver.fForm <> nil) then
+    begin
+      fObserver.fHooks.Remove(fControl);
+      fObserver := nil;
+      fPassive := True;
+    end;
     fControl := nil;
+    ReleaseIfUnchained;
   end;
 end;
 
@@ -306,7 +321,6 @@ begin
       end;
 
       fPassive := True;
-      fReleaseAfterDispatch := True;
     end;
 
     Result := True;
@@ -1001,7 +1015,7 @@ initialization
 finalization
   ReleaseRetainedHintControlHooks;
   ReleaseRetainedHintControllers;
-  gRetainedHintControlHooks.Free;
+  FreeAndNil(gRetainedHintControlHooks);
   gRetainedHintControllers.Free;
 
 end.

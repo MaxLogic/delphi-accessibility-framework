@@ -85,6 +85,7 @@ type
   public
     class function ObserveForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
       IAccessibilityObservedFormScan; static;
+    class procedure ReleaseRetainedControlHooks; static;
     class function ScanForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
       IAccessibilityScanTree; static;
   end;
@@ -178,12 +179,14 @@ type
   TAccessibilityControlHook = class(TComponent)
   private
     fControl: TWinControl;
+    fDispatchDepth: Integer;
     fObservedScan: TAccessibilityObservedFormScan;
     fOriginalWindowProc: TWndMethod;
     fPassive: Boolean;
     fRetained: Boolean;
     procedure Detach;
     function Passivate: Boolean;
+    procedure ReleaseIfUnchained;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
@@ -1132,10 +1135,11 @@ end;
 
 destructor TAccessibilityControlHook.Destroy;
 begin
-  if not fPassive then
+  if fRetained then
   begin
-    Detach;
+    gRetainedHooks.Remove(Self); //PALOFF WARN44 retention list does not own hooks
   end;
+  Detach;
 
   inherited Destroy;
 end;
@@ -1170,34 +1174,40 @@ begin
     end;
 
     fControl := nil;
+    ReleaseIfUnchained;
   end;
 end;
 
 function TAccessibilityControlHook.Passivate: Boolean;
 begin
-  Result := False;
   fObservedScan := nil;
+  fPassive := True;
   if fControl = nil then
   begin
-    Exit;
+    Exit(fDispatchDepth > 0);
   end;
 
   if SameWndMethod(fControl.WindowProc, WindowProc) then
   begin
     Detach;
-  end else begin
-    fPassive := True;
-    Result := True;
-    if gRetainedHooks = nil then
-    begin
-      gRetainedHooks := TList<TAccessibilityControlHook>.Create;
-    end;
+    Exit(fDispatchDepth > 0);
+  end;
 
-    if not fRetained then
-    begin
-      gRetainedHooks.Add(Self);
-      fRetained := True;
-    end;
+  if gRetainedHooks = nil then
+  begin
+    gRetainedHooks := TList<TAccessibilityControlHook>.Create;
+  end;
+  gRetainedHooks.Add(Self);
+  fRetained := True;
+  Result := True;
+end;
+
+procedure TAccessibilityControlHook.ReleaseIfUnchained;
+begin
+  if (fDispatchDepth = 0) and fPassive and
+    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
+  begin
+    Free;
   end;
 end;
 
@@ -1215,20 +1225,34 @@ begin
     lHook := gRetainedHooks[Pred(gRetainedHooks.Count)];
     gRetainedHooks.Delete(Pred(gRetainedHooks.Count));
     lHook.fRetained := False;
-    lHook.fPassive := False;
-    lHook.Detach;
-    lHook.Free;
+    // VCL destroys live controls after this unit finalizes. Covered hooks
+    // stay callable until the control is destroyed or the chain unwinds.
+    lHook.ReleaseIfUnchained;
   end;
 end;
 
 procedure TAccessibilityControlHook.WindowProc(var aMessage: TMessage);
 begin
-  fOriginalWindowProc(aMessage);
-  if (not fPassive) and (fObservedScan <> nil) and
-    (((aMessage.Msg = CM_CONTROLCHANGE) and (aMessage.LParam <> 0)) or
-    ((aMessage.Msg = CM_CONTROLLISTCHANGE) and (aMessage.LParam = 0))) then
+  // Ordinary active messages, including native list navigation, only forward.
+  // There is no access to the hook after the predecessor returns on that path.
+  if not fPassive and (aMessage.Msg <> CM_CONTROLCHANGE) and (aMessage.Msg <> CM_CONTROLLISTCHANGE) then
   begin
-    fObservedScan.ControlChanged;
+    fOriginalWindowProc(aMessage);
+    Exit;
+  end;
+
+  Inc(fDispatchDepth);
+  try
+    fOriginalWindowProc(aMessage);
+    if (not fPassive) and (fObservedScan <> nil) and
+      (((aMessage.Msg = CM_CONTROLCHANGE) and (aMessage.LParam <> 0)) or
+      ((aMessage.Msg = CM_CONTROLLISTCHANGE) and (aMessage.LParam = 0))) then
+    begin
+      fObservedScan.ControlChanged;
+    end;
+  finally
+    Dec(fDispatchDepth);
+    ReleaseIfUnchained;
   end;
 end;
 
@@ -1456,10 +1480,15 @@ begin
   end;
 end;
 
+class procedure TAccessibilityScanner.ReleaseRetainedControlHooks;
+begin
+  TAccessibilityControlHook.ReleaseRetainedHooks;
+end;
+
 initialization
 
 finalization
-  TAccessibilityControlHook.ReleaseRetainedHooks;
-  gRetainedHooks.Free;
+  TAccessibilityScanner.ReleaseRetainedControlHooks;
+  FreeAndNil(gRetainedHooks);
 
 end.

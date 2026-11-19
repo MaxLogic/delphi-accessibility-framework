@@ -6,6 +6,9 @@ uses
   DUnitX.TestFramework;
 
 type
+  TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
+    rpProviderDisconnect);
+
   [TestFixture]
   [Category('AccessibilityManager')]
   TAccessibilityManagerTests = class
@@ -40,6 +43,44 @@ type
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
     procedure ApplicationInstallAnnouncesActionBarSelectionAndUnhooksCleanly;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ChainedActionMenuHookPassivatesAndForwards;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure TopActionMenuHookRestoresPreviousWindowProc;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ChainedActionMenuHookIsFreedWithControl;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ReinstallAddsFreshActionMenuHookAbovePassiveChain;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ActionMenuHookSurvivesReentrantUninstallDuringForwarding;
+    [TestCase('BareInstalled', 'False,False')]
+    [TestCase('BareUninstalled', 'False,True')]
+    [TestCase('CoveredInstalled', 'True,False')]
+    [TestCase('CoveredUninstalled', 'True,True')]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure FrameworkWindowHooksSurviveFinalization(aCovered, aUninstallFirst: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure PassiveScannerHookSurvivesNestedDispatch;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ActionMenuSelectionChecksClientsOnce;
+    [TestCase('UIA', 'rpUia')]
+    [TestCase('MSAA', 'rpMsaa')]
+    [TestCase('Listener', 'rpListener')]
+    [TestCase('Forward', 'rpForward')]
+    [TestCase('Timer', 'rpTimer')]
+    [TestCase('Notification', 'rpNotification')]
+    [TestCase('MappingRelease', 'rpMappingRelease')]
+    [TestCase('ProviderDisconnect', 'rpProviderDisconnect')]
+    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    procedure ActionMenuReentrySequences(aPoint: TActionMenuReentryPoint);
+
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
     procedure ApplicationInstallPublishesActionPopupSelectionThroughMsaa;
@@ -367,14 +408,22 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.SysUtils,
-  System.Types, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList,
-  Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids,
-  Vcl.StdCtrls, Vcl.StdStyleActnCtrls, AdvGrid, AccessibilityDemoMainForm,
-  MaxLogic.Accessibility.Manager,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
+  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Rtti,
+  System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
+  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids,
+  Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
+  AdvGrid,
+  AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
+
+const
+  cActionMenuProbeMessage = WM_APP + 115;
+  cNativeActionMenuUiaResult = 531;
+  cNativeActionMenuMsaaResult = 532;
+  cNativeActionMenuTimerResult = 533;
 
 type
   TWinControlAccess = class(TWinControl);
@@ -397,9 +446,12 @@ type
     procedure FailNextInstall;
   end;
 
+
   IManagerTestUiaApi = interface(IAccessibilityUiaApi)
     ['{40F38FD9-3290-4894-A855-082E2884C0C1}']
+    function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
+    procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectCalls: Integer;
     function EventCalls: Integer;
     function HostCalls: Integer;
@@ -434,6 +486,11 @@ type
   private
     fClientsAreListening: Boolean;
     fClientsAreListeningCalls: Integer;
+    fActionMenuHwnd: HWND;
+    fActionMenuMapping: IRawElementProviderSimple;
+    fActionMenuDisconnectTarget: IRawElementProviderSimple;
+    fOnActionMenuReentry: TProc;
+    fWatchPoint: TActionMenuReentryPoint;
     fDisconnectCalls: Integer;
     fEventCalls: Integer;
     fHostCalls: Integer;
@@ -462,7 +519,9 @@ type
     fStructureChangedCalls: Integer;
   public
     function ClientsAreListening: Boolean;
+    function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
+    procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function DisconnectCalls: Integer;
     function EventCalls: Integer;
@@ -526,14 +585,23 @@ type
     procedure InstallForm(aForm: TCustomForm);
   end;
 
-  TWinEventRecorder = class(TInterfacedObject, IAccessibilityWinEventSink)
+  IWinEventRecorder = interface(IAccessibilityWinEventSink)
+    ['{1E3DBEBB-AB58-4B83-B10A-C7B7C5051814}']
+    function CallCount: Integer;
+    procedure SetNotifyCallback(const aNotify: TProc);
+  end;
+
+  TWinEventRecorder = class(TInterfacedObject, IAccessibilityWinEventSink, IWinEventRecorder)
   private
     fCalls: Integer;
     fLastChildId: Cardinal;
     fLastEvent: DWORD;
     fLastHwnd: HWND;
     fLastObjectId: Cardinal;
+    fOnNotify: TProc;
   public
+    function CallCount: Integer;
+    procedure SetNotifyCallback(const aNotify: TProc);
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     property Calls: Integer read fCalls;
     property LastChildId: Cardinal read fLastChildId;
@@ -573,12 +641,114 @@ type
 
   TWindowProcProbe = class
   private
+    fBeforeForward: TProc;
     fCalls: Integer;
     fPrior: TWndMethod;
   public
     procedure WindowProc(var aMessage: TMessage);
     property Calls: Integer read fCalls;
     property Prior: TWndMethod read fPrior write fPrior;
+  end;
+
+  TActionMenuHookLifetimeProbe = class(TComponent)
+  private
+    fHook: TComponent;
+    fReleaseCount: Integer;
+    fHookClassName: string;
+    fIsMenuHook: Boolean;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    procedure Watch(const aWindowProc: TWndMethod); overload;
+    procedure Watch(aHook: TComponent); overload;
+    property Hook: TComponent read fHook;
+    property ReleaseCount: Integer read fReleaseCount;
+  end;
+
+  TWindowHookShutdownProbe = class
+  private
+    fControl: TWinControl;
+    fHooks: TObjectList<TActionMenuHookLifetimeProbe>;
+    fNative: TWindowProcProbe;
+    fHost: TWindowProcProbe;
+  public
+    constructor Create(aControl: TWinControl);
+    destructor Destroy; override;
+    procedure AddHost;
+    procedure CheckDispatch(aCovered: Boolean);
+    procedure CheckReleased;
+    procedure GuardTeardown;
+    procedure WatchChain(aClasses: TStrings);
+  end;
+
+  TActionMenuWindowProbe = class(TActionMainMenuBar)
+  private
+    fProbeCalls: Integer;
+    fOnForward: TProc;
+    fTimerProbeId: WPARAM;
+    fUninstallDuringProbe: TActionMenuHookLifetimeProbe;
+    fHookAliveAfterReentrantUninstall: Boolean;
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
+  end;
+
+  TActionMenuHookFixture = class
+  private
+    fApi: IManagerTestUiaApi;
+    fForm: TForm;
+    fHookLifetime: TActionMenuHookLifetimeProbe;
+    fHostHook: TWindowProcProbe;
+    fMenuBar: TActionMenuWindowProbe;
+    fOriginalWindowProc: TWndMethod;
+    fPriorActionMenuWindowProc: TWndMethod;
+    fWinEvents: IWinEventRecorder;
+  public
+    constructor Create(aInstall: Boolean = True);
+    destructor Destroy; override;
+    procedure ChainHostHook;
+    procedure Install;
+    procedure DispatchSelection(aIndex: Integer);
+    procedure ReadUiaProvider(out aProvider: IAccessibilityProviderNode);
+  end;
+
+  TActionMenuReentryOperation = (roUninstall, roReinstall, roAddHost, roRemoveHost, roDestroy);
+
+  TActionMenuSequenceFixture = class(TActionMenuHookFixture)
+  private
+    fPoint: TActionMenuReentryPoint;
+    fOperations: TArray<TActionMenuReentryOperation>;
+    fActive: Boolean;
+    fExecuted: Integer;
+    fCompletedReentry: Boolean;
+    fListenChecksToSkip: Integer;
+    fListenerCallsBeforeOuter: Integer;
+    fListenerCallsAtNotification: Integer;
+    fOldHookSurvived: Boolean;
+    fOldControlHookSurvived: Boolean;
+    fRetiredDuringReentry: Boolean;
+    fNotificationsAtReturn: Integer;
+    fEventsAtReturn: Integer;
+    fWatchedHooks: TObjectList<TActionMenuHookLifetimeProbe>;
+    fPredecessorHook: TActionMenuHookLifetimeProbe;
+    fHosts: TObjectList<TWindowProcProbe>;
+    fExpectedMapping: IRawElementProviderSimple;
+    fMsaaName: string;
+    procedure AddHost;
+    procedure Apply(aOperation: TActionMenuReentryOperation);
+    procedure CheckHooksReleased;
+    procedure CheckRoutes;
+    procedure Enter;
+    function MarshalMsaa(aWParam: WPARAM; const aAccessible: IAccessible): LRESULT;
+    function RunOuterCall: LRESULT;
+    function FindWatchedHook(aHook: Pointer): TActionMenuHookLifetimeProbe;
+    procedure Watch(aHook: TComponent; aIsMenuHook: Boolean);
+    procedure WatchInstalledPredecessors;
+    procedure WatchMenuProcedure;
+  public
+    constructor Create(aPoint: TActionMenuReentryPoint);
+    destructor Destroy; override;
+    procedure CheckSingleListenerQuery;
+    procedure Run(const aOperations: array of TActionMenuReentryOperation; aInitiallyCovered: Boolean);
   end;
 
   TMsaaControlSnapshot = record
@@ -875,6 +1045,16 @@ begin
   fForms.Add(aForm);
 end;
 
+function TWinEventRecorder.CallCount: Integer;
+begin
+  Result := fCalls;
+end;
+
+procedure TWinEventRecorder.SetNotifyCallback(const aNotify: TProc);
+begin
+  fOnNotify := aNotify;
+end;
+
 procedure TWinEventRecorder.NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
 begin
   Inc(fCalls);
@@ -882,6 +1062,10 @@ begin
   fLastHwnd := aHwnd;
   fLastObjectId := aObjectId;
   fLastChildId := aChildId;
+  if Assigned(fOnNotify) then
+  begin
+    fOnNotify;
+  end;
 end;
 
 procedure TActiveFormChangeProbe.HandleActiveFormChange(aSender: TObject);
@@ -914,11 +1098,190 @@ end;
 
 procedure TWindowProcProbe.WindowProc(var aMessage: TMessage);
 begin
+  if Assigned(fBeforeForward) then
+  begin
+    fBeforeForward;
+  end;
   Inc(fCalls);
   if Assigned(fPrior) then
   begin
     fPrior(aMessage);
   end;
+end;
+
+procedure TActionMenuHookLifetimeProbe.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent = fHook) then
+  begin
+    fHook := nil;
+    Inc(fReleaseCount);
+  end;
+end;
+
+procedure TActionMenuHookLifetimeProbe.Watch(const aWindowProc: TWndMethod);
+begin
+  Watch(TComponent(TMethod(aWindowProc).Data));
+end;
+
+procedure TActionMenuHookLifetimeProbe.Watch(aHook: TComponent);
+begin
+  fHook := aHook;
+  fHookClassName := fHook.ClassName;
+  fHook.FreeNotification(Self);
+end;
+
+constructor TWindowHookShutdownProbe.Create(aControl: TWinControl);
+begin
+  inherited Create;
+  fControl := aControl;
+  fHooks := TObjectList<TActionMenuHookLifetimeProbe>.Create(True);
+  fNative := TWindowProcProbe.Create;
+  fNative.Prior := fControl.WindowProc;
+  fControl.WindowProc := fNative.WindowProc;
+end;
+
+destructor TWindowHookShutdownProbe.Destroy;
+begin
+  fHooks.Free;
+  fHost.Free;
+  fNative.Free;
+  inherited Destroy;
+end;
+
+procedure TWindowHookShutdownProbe.AddHost;
+begin
+  fHost := TWindowProcProbe.Create;
+  fHost.Prior := fControl.WindowProc;
+  fControl.WindowProc := fHost.WindowProc;
+end;
+
+procedure TWindowHookShutdownProbe.CheckDispatch(aCovered: Boolean);
+var
+  lBefore: Integer;
+  lHook: TActionMenuHookLifetimeProbe;
+  lNative: TWndMethod;
+  lTop: TWndMethod;
+begin
+  if aCovered then
+  begin
+    // Check each actual predecessor before dispatch. On RED, the assertion
+    // fires before VCL can call the freed object, even if its bytes still look valid.
+    for lHook in fHooks do
+    begin
+      Assert.IsNotNull(lHook.Hook, fControl.ClassName + ' still calls released ' + lHook.fHookClassName);
+    end;
+  end else begin
+    lTop := fControl.WindowProc;
+    lNative := fNative.WindowProc;
+    Assert.IsTrue((TMethod(lTop).Code = TMethod(lNative).Code) and (TMethod(lTop).Data = TMethod(lNative).Data),
+      'Bare control must restore its pre-install WindowProc.');
+    CheckReleased;
+  end;
+  lBefore := fNative.Calls;
+  fControl.Perform(cActionMenuProbeMessage, 0, 0);
+  Assert.AreEqual(lBefore + 1, fNative.Calls, fControl.ClassName + ' must reach its original VCL procedure once.');
+end;
+
+procedure TWindowHookShutdownProbe.CheckReleased;
+var
+  lHook: TActionMenuHookLifetimeProbe;
+begin
+  for lHook in fHooks do
+  begin
+    Assert.AreEqual(1, lHook.ReleaseCount, lHook.fHookClassName + ' must be destroyed exactly once.');
+  end;
+end;
+
+procedure TWindowHookShutdownProbe.GuardTeardown;
+var
+  lHook: TActionMenuHookLifetimeProbe;
+begin
+  if fHost <> nil then
+  begin
+    for lHook in fHooks do
+    begin
+      if lHook.Hook = nil then
+      begin
+        // Restore the native entry point before VCL destroys a failing fixture.
+        fControl.WindowProc := fNative.WindowProc;
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+procedure TWindowHookShutdownProbe.WatchChain(aClasses: TStrings);
+var
+  lContext: TRttiContext;
+  lComponent: TComponent;
+  lField: TRttiField;
+  lHook: TActionMenuHookLifetimeProbe;
+  lProc: TWndMethod;
+begin
+  lContext := TRttiContext.Create;
+  try
+    lProc := fControl.WindowProc;
+    while TMethod(lProc).Data <> Pointer(fNative) do
+    begin
+      Assert.IsTrue(fHooks.Count < 8, 'WindowProc chain did not reach the pre-install procedure.');
+      Assert.IsTrue(TObject(TMethod(lProc).Data) is TComponent, 'WindowProc chain contains an unknown object.');
+      lComponent := TComponent(TMethod(lProc).Data);
+      lField := lContext.GetType(lComponent.ClassType).GetField('fOriginalWindowProc');
+      Assert.IsNotNull(lField, lComponent.ClassName + ' must expose its predecessor to the test.');
+      lHook := TActionMenuHookLifetimeProbe.Create(nil);
+      fHooks.Add(lHook);
+      lHook.Watch(lComponent);
+      aClasses.Add(lHook.fHookClassName);
+      lField.GetValue(lComponent).ExtractRawData(@@lProc);
+    end;
+    Assert.IsTrue(fHooks.Count > 0, fControl.ClassName + ' must exercise an installed framework hook.');
+  finally
+    lContext.Free;
+  end;
+end;
+
+procedure TActionMenuWindowProbe.WndProc(var aMessage: TMessage);
+begin
+  if (aMessage.Msg = WM_NCDESTROY) and (aMessage.WParam = cActionMenuProbeMessage) then
+  begin
+    // Exercise the framework's handle-loss path without destroying the test HWND.
+    Exit;
+  end;
+
+  if aMessage.Msg = cActionMenuProbeMessage then
+  begin
+    Inc(fProbeCalls);
+    if Assigned(fOnForward) then
+    begin
+      fOnForward;
+    end;
+    if fUninstallDuringProbe <> nil then
+    begin
+      TAccessibilityManager.Uninstall;
+      fHookAliveAfterReentrantUninstall := fUninstallDuringProbe.Hook <> nil;
+    end;
+    Exit;
+  end;
+
+  if (aMessage.Msg = WM_TIMER) and (aMessage.WParam = fTimerProbeId) then
+  begin
+    aMessage.Result := cNativeActionMenuTimerResult;
+    Exit;
+  end;
+
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    case aMessage.LParam of
+      UiaRootObjectId:
+        aMessage.Result := cNativeActionMenuUiaResult;
+      LPARAM(OBJID_CLIENT):
+        aMessage.Result := cNativeActionMenuMsaaResult;
+    end;
+    Exit;
+  end;
+
+  inherited WndProc(aMessage);
 end;
 
 procedure TDestroyControlOnRecreateProbe.WindowProc(var aMessage: TMessage);
@@ -1223,6 +1586,471 @@ begin
   TAccessibilityManagerInternals.SetWinEventSink(nil);
 end;
 
+constructor TActionMenuHookFixture.Create(aInstall: Boolean);
+var
+  lAction: TAction;
+  lBarItem: TActionBarItem;
+  lManager: TActionManager;
+begin
+  inherited Create;
+  ResetManager;
+  fApi := TManagerTestUiaApi.Create;
+  fApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(fApi);
+  fWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(fWinEvents);
+  fHookLifetime := TActionMenuHookLifetimeProbe.Create(nil);
+
+  fForm := TForm.Create(nil);
+  lManager := TActionManager.Create(fForm);
+  fMenuBar := TActionMenuWindowProbe.Create(fForm);
+  fMenuBar.Parent := fForm;
+  lBarItem := lManager.ActionBars.Add;
+  lBarItem.ActionBar := fMenuBar;
+  lAction := TAction.Create(fForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&File';
+  lBarItem.Items.Add.Action := lAction;
+  lAction := TAction.Create(fForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&Edit';
+  lBarItem.Items.Add.Action := lAction;
+  fMenuBar.RecreateControls;
+  fMenuBar.HandleNeeded;
+  fOriginalWindowProc := fMenuBar.WindowProc;
+  if aInstall then
+  begin
+    Install;
+  end;
+end;
+
+procedure TActionMenuHookFixture.Install;
+begin
+  TAccessibilityManager.Install(Application);
+  fPriorActionMenuWindowProc := fMenuBar.WindowProc;
+  DispatchSelection(0);
+  Assert.IsTrue(TMethod(fPriorActionMenuWindowProc).Data <> TMethod(fMenuBar.WindowProc).Data,
+    'Direct focus dispatch must install the action-menu hook.');
+  fHookLifetime.Watch(fMenuBar.WindowProc);
+end;
+
+destructor TActionMenuHookFixture.Destroy;
+begin
+  TAccessibilityManager.Uninstall;
+  if (fMenuBar <> nil) and (fHostHook <> nil) and (fHookLifetime.Hook = nil) then
+  begin
+    // A failing lifetime assertion must leave a callable procedure for VCL destruction.
+    fMenuBar.WindowProc := fOriginalWindowProc;
+  end;
+  fForm.Free;
+  fHostHook.Free;
+  fHookLifetime.Free;
+  ResetManager;
+  inherited Destroy;
+end;
+
+procedure TActionMenuHookFixture.ChainHostHook;
+begin
+  fHostHook := TWindowProcProbe.Create;
+  fHostHook.Prior := fMenuBar.WindowProc;
+  fMenuBar.WindowProc := fHostHook.WindowProc;
+end;
+
+procedure TActionMenuHookFixture.DispatchSelection(aIndex: Integer);
+begin
+  TAccessibilityManagerInternals.DispatchActionMenuFocus(fMenuBar.Handle, Succ(aIndex));
+end;
+
+procedure TActionMenuHookFixture.ReadUiaProvider(out aProvider: IAccessibilityProviderNode);
+begin
+  Assert.AreEqual<LRESULT>(2468, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+  Assert.IsTrue(Supports(fApi.ReturnedProvider, IAccessibilityProviderNode, aProvider));
+end;
+
+constructor TActionMenuSequenceFixture.Create(aPoint: TActionMenuReentryPoint);
+begin
+  inherited Create;
+  fPoint := aPoint;
+  fActive := True;
+  fWatchedHooks := TObjectList<TActionMenuHookLifetimeProbe>.Create(True);
+  fHosts := TObjectList<TWindowProcProbe>.Create(True);
+  Watch(TComponent(TMethod(fPriorActionMenuWindowProc).Data), True);
+  fPredecessorHook := fWatchedHooks[0];
+  WatchInstalledPredecessors;
+  TAccessibilityManagerInternals.SetActionMenuMsaaMarshal(MarshalMsaa);
+end;
+
+destructor TActionMenuSequenceFixture.Destroy;
+begin
+  TAccessibilityManagerInternals.SetActionMenuMsaaMarshal(nil);
+  if fApi <> nil then
+  begin
+    fApi.WatchActionMenu(0, fPoint, nil);
+  end;
+  if fWinEvents <> nil then
+  begin
+    fWinEvents.SetNotifyCallback(nil);
+  end;
+  try
+    inherited Destroy;
+  finally
+    fWatchedHooks.Free;
+    fHosts.Free;
+  end;
+end;
+
+function TActionMenuSequenceFixture.FindWatchedHook(aHook: Pointer): TActionMenuHookLifetimeProbe;
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  if Pointer(fHookLifetime.Hook) = aHook then
+  begin
+    Exit(fHookLifetime);
+  end;
+  for lProbe in fWatchedHooks do
+  begin
+    if Pointer(lProbe.Hook) = aHook then
+    begin
+      Exit(lProbe);
+    end;
+  end;
+  Result := nil;
+end;
+
+procedure TActionMenuSequenceFixture.Watch(aHook: TComponent; aIsMenuHook: Boolean);
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  if FindWatchedHook(Pointer(aHook)) = nil then
+  begin
+    lProbe := TActionMenuHookLifetimeProbe.Create(nil);
+    fWatchedHooks.Add(lProbe);
+    lProbe.Watch(aHook);
+    lProbe.fIsMenuHook := aIsMenuHook;
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.WatchInstalledPredecessors;
+var
+  lControlHook: TComponent;
+  lFormHook: TComponent;
+begin
+  TAccessibilityManagerInternals.ReadInstalledWindowHooks(fForm, fMenuBar, lFormHook, lControlHook);
+  Assert.IsNotNull(lFormHook, 'Installed form must have a framework hook.');
+  Watch(lFormHook, False);
+  Watch(TComponent(TMethod(fForm.WindowProc).Data), False);
+  if lControlHook <> nil then
+  begin
+    Watch(lControlHook, True);
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.WatchMenuProcedure;
+begin
+  Watch(TComponent(TMethod(fMenuBar.WindowProc).Data), True);
+end;
+
+procedure TActionMenuSequenceFixture.AddHost;
+var
+  lHost: TWindowProcProbe;
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  lHost := TWindowProcProbe.Create;
+  fHosts.Add(lHost);
+  lHost.Prior := fMenuBar.WindowProc;
+  lProbe := FindWatchedHook(TMethod(lHost.Prior).Data);
+  if lProbe <> nil then
+  begin
+    lHost.fBeforeForward :=
+      procedure
+      begin
+        Assert.IsNotNull(lProbe.Hook, 'The host is about to call a released framework hook.');
+      end;
+  end;
+  fMenuBar.WindowProc := lHost.WindowProc;
+end;
+
+procedure TActionMenuSequenceFixture.Apply(aOperation: TActionMenuReentryOperation);
+var
+  lCurrent: TWndMethod;
+  lHost: TWindowProcProbe;
+begin
+  case aOperation of
+    roUninstall, roReinstall:
+      begin
+        TAccessibilityManager.Uninstall;
+        fActive := False;
+        fExpectedMapping := nil;
+        fRetiredDuringReentry := True;
+        if (aOperation = roReinstall) and (fMenuBar <> nil) then
+        begin
+          TAccessibilityManager.Install(Application);
+          fActive := True;
+          WatchInstalledPredecessors;
+          WatchMenuProcedure;
+          if not (fPoint in [rpListener, rpNotification]) then
+          begin
+            DispatchSelection(1);
+            WatchMenuProcedure;
+            Assert.AreEqual<LRESULT>(2468, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+              'Nested lookup must return the fresh provider.');
+            fExpectedMapping := fApi.ActionMenuMapping;
+            Assert.IsTrue(fExpectedMapping <> nil, 'Nested lookup must map the fresh provider.');
+          end;
+        end;
+      end;
+    roAddHost:
+      if fMenuBar <> nil then
+      begin
+        AddHost;
+      end;
+    roRemoveHost:
+      if fMenuBar <> nil then
+      begin
+        lCurrent := fMenuBar.WindowProc;
+        for lHost in fHosts do
+        begin
+          if TMethod(lCurrent).Data = Pointer(lHost) then
+          begin
+            fMenuBar.WindowProc := lHost.Prior;
+            Break;
+          end;
+        end;
+      end;
+    roDestroy:
+      begin
+        FreeAndNil(fMenuBar);
+        fExpectedMapping := nil;
+        fRetiredDuringReentry := True;
+      end;
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.Enter;
+var
+  lOperation: TActionMenuReentryOperation;
+begin
+  if fListenChecksToSkip > 0 then
+  begin
+    Dec(fListenChecksToSkip);
+    Exit;
+  end;
+  if fExecuted > 0 then
+  begin
+    Exit;
+  end;
+  Inc(fExecuted);
+  if fPoint = rpNotification then
+  begin
+    fListenerCallsAtNotification := fApi.ClientsAreListeningCalls;
+  end else if fPoint in [rpMappingRelease, rpProviderDisconnect] then
+  begin
+    // A synchronous client can query the retiring HWND from inside either callout.
+    Assert.AreEqual<LRESULT>(cNativeActionMenuUiaResult, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+      'The retired UIA provider must already be withdrawn on entering the callout.');
+    Assert.AreEqual<LRESULT>(cNativeActionMenuMsaaResult, fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)),
+      'The retired MSAA provider must already be withdrawn on entering the callout.');
+  end;
+  fExpectedMapping := fApi.ActionMenuMapping;
+  for lOperation in fOperations do
+  begin
+    Apply(lOperation);
+  end;
+  fOldHookSurvived := fHookLifetime.Hook <> nil;
+  fOldControlHookSurvived := fPredecessorHook.Hook <> nil;
+  fNotificationsAtReturn := fApi.NotificationCalls;
+  fEventsAtReturn := fWinEvents.CallCount;
+  fCompletedReentry := True;
+end;
+
+function TActionMenuSequenceFixture.MarshalMsaa(aWParam: WPARAM; const aAccessible: IAccessible): LRESULT;
+var
+  lChild: OleVariant;
+  lName: WideString;
+begin
+  lChild := CHILDID_SELF;
+  Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accName(lChild, lName));
+  fMsaaName := lName;
+  if fPoint = rpMsaa then
+  begin
+    Enter;
+  end;
+  Result := 2469;
+end;
+
+function TActionMenuSequenceFixture.RunOuterCall: LRESULT;
+begin
+  Result := 0;
+  fApi.WatchActionMenu(fMenuBar.Handle, fPoint, Enter);
+  case fPoint of
+    rpUia:
+      Result := fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
+    rpMsaa:
+      Result := fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT));
+    rpListener, rpNotification:
+      begin
+        fListenerCallsBeforeOuter := fApi.ClientsAreListeningCalls;
+        DispatchSelection(0);
+      end;
+    rpMappingRelease, rpProviderDisconnect:
+      begin
+        Assert.AreEqual<LRESULT>(2468, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+          'Provider must be mapped before simulating handle loss.');
+        fMenuBar.Perform(WM_NCDESTROY, cActionMenuProbeMessage, 0);
+      end;
+    rpForward:
+      begin
+        fMenuBar.fOnForward := Enter;
+        fMenuBar.Perform(cActionMenuProbeMessage, 0, 0);
+      end;
+    rpTimer:
+      begin
+        fWinEvents.SetNotifyCallback(Enter);
+        fMenuBar.Perform(WM_TIMER, WPARAM(fHookLifetime.Hook), 0);
+      end;
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.CheckRoutes;
+begin
+  if fMenuBar = nil then
+  begin
+    Exit;
+  end;
+  if fActive then
+  begin
+    // Activate any replacement after the old focus-dispatch guard is clear.
+    if fRetiredDuringReentry and (fPoint in [rpListener, rpNotification]) then
+    begin
+      DispatchSelection(1);
+      WatchMenuProcedure;
+    end else if not fRetiredDuringReentry and (fPoint in [rpMappingRelease, rpProviderDisconnect]) then
+    begin
+      DispatchSelection(0);
+    end;
+    Assert.AreEqual<LRESULT>(2468, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    Assert.IsTrue(fApi.ActionMenuMapping <> nil, 'Current UIA provider must be mapped.');
+    if fExpectedMapping <> nil then
+    begin
+      Assert.IsTrue(fExpectedMapping = fApi.ActionMenuMapping, 'Lookup must keep the same current provider.');
+    end;
+    Assert.AreEqual<LRESULT>(2469, fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+    if fRetiredDuringReentry then
+    begin
+      Assert.AreEqual('Edit', fMsaaName, 'MSAA must expose the fresh selection.');
+    end else begin
+      Assert.AreEqual('File', fMsaaName, 'MSAA must expose the original selection.');
+    end;
+  end else begin
+    Assert.AreEqual<LRESULT>(cNativeActionMenuUiaResult, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    Assert.AreEqual<LRESULT>(cNativeActionMenuMsaaResult, fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.CheckHooksReleased;
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  TAccessibilityManager.Uninstall;
+  FreeAndNil(fMenuBar);
+  FreeAndNil(fForm);
+  Assert.AreEqual(1, fHookLifetime.ReleaseCount, 'Original action-menu hook must be destroyed exactly once.');
+  for lProbe in fWatchedHooks do
+  begin
+    Assert.AreEqual(1, lProbe.ReleaseCount, lProbe.fHookClassName + ' must be destroyed exactly once.');
+  end;
+end;
+
+procedure TActionMenuSequenceFixture.Run(const aOperations: array of TActionMenuReentryOperation;
+  aInitiallyCovered: Boolean);
+var
+  lOuterResult: LRESULT;
+  lOperation: TActionMenuReentryOperation;
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  for lOperation in aOperations do
+  begin
+    fOperations := fOperations + [lOperation];
+  end;
+  if aInitiallyCovered then
+  begin
+    AddHost;
+  end;
+  lOuterResult := RunOuterCall;
+  Assert.AreEqual(1, fExecuted, 'The requested reentry point must be reached.');
+  // The WinEvent entry point logs exceptions raised inside callbacks.
+  Assert.IsTrue(fCompletedReentry, 'Every operation in the reentry callback must complete.');
+  if fPoint = rpNotification then
+  begin
+    Assert.AreEqual(fListenerCallsBeforeOuter + 1, fListenerCallsAtNotification,
+      'Entering publication must reuse the listener check for the current installation.');
+  end;
+  if fRetiredDuringReentry then
+  begin
+    Assert.AreEqual(fNotificationsAtReturn, fApi.NotificationCalls, 'Retired selection was published.');
+    Assert.AreEqual(fEventsAtReturn, fWinEvents.CallCount, 'Retired MSAA event was published.');
+  end;
+  if fExpectedMapping <> nil then
+  begin
+    Assert.IsTrue(fApi.ActionMenuMapping = fExpectedMapping, 'Retired UIA call erased the fresh HWND mapping.');
+  end else if not fActive or (fMenuBar = nil) then
+  begin
+    Assert.IsTrue(fApi.ActionMenuMapping = nil, 'A retired HWND mapping survived.');
+  end;
+  if not (fPoint in [rpListener, rpNotification]) then
+  begin
+    Assert.IsTrue(fOldHookSurvived, 'Action-menu hook was released while its callback was running.');
+  end;
+  if fPoint = rpForward then
+  begin
+    Assert.IsTrue(fOldControlHookSurvived, 'Predecessor control hook was released while forwarding.');
+  end;
+  if fRetiredDuringReentry and (fMenuBar <> nil) then
+  begin
+    if fPoint = rpUia then
+    begin
+      Assert.AreEqual<LRESULT>(cNativeActionMenuUiaResult, lOuterResult, 'Retired UIA request must return native result.');
+    end else if fPoint = rpMsaa then
+    begin
+      Assert.AreEqual<LRESULT>(cNativeActionMenuMsaaResult, lOuterResult, 'Retired MSAA request must return native result.');
+    end;
+  end;
+  if fMenuBar = nil then
+  begin
+    Assert.AreEqual(1, fHookLifetime.ReleaseCount, 'Control destruction must release the action-menu hook.');
+    for lProbe in fWatchedHooks do
+    begin
+      if lProbe.fIsMenuHook then
+      begin
+        Assert.AreEqual(1, lProbe.ReleaseCount, lProbe.fHookClassName + ' is released at control destruction.');
+      end;
+    end;
+  end;
+  CheckRoutes;
+  CheckHooksReleased;
+end;
+
+procedure TActionMenuSequenceFixture.CheckSingleListenerQuery;
+var
+  lChecks: Integer;
+  lNotifications: Integer;
+begin
+  AddHost;
+  fOperations := [roUninstall];
+  fListenChecksToSkip := 1;
+  lChecks := fApi.ClientsAreListeningCalls;
+  lNotifications := fApi.NotificationCalls;
+  fApi.WatchActionMenu(fMenuBar.Handle, rpListener, Enter);
+  DispatchSelection(0);
+  if fExecuted > 0 then
+  begin
+    Assert.AreEqual(fNotificationsAtReturn, fApi.NotificationCalls,
+      'Selection was published after the second listener query completed uninstall.');
+  end;
+  Assert.AreEqual(lChecks + 1, fApi.ClientsAreListeningCalls, 'Selection needs one listener query.');
+  Assert.AreEqual(lNotifications + 1, fApi.NotificationCalls, 'Current selection must publish exactly once.');
+end;
+
 type
   TFanoutExpectation = record
     UiaFocusCount: Integer;
@@ -1433,9 +2261,26 @@ begin
   WriteT112Artifact(lSamples, aInactiveFormCount, aFirstActivationTicks);
 end;
 
+function TManagerTestUiaApi.ActionMenuMapping: IRawElementProviderSimple;
+begin
+  Result := fActionMenuMapping;
+end;
+
+procedure TManagerTestUiaApi.WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
+begin
+  fActionMenuHwnd := aHwnd;
+  fActionMenuDisconnectTarget := nil;
+  fWatchPoint := aPoint;
+  fOnActionMenuReentry := aReenter;
+end;
+
 function TManagerTestUiaApi.ClientsAreListening: Boolean;
 begin
   Inc(fClientsAreListeningCalls);
+  if (fWatchPoint = rpListener) and Assigned(fOnActionMenuReentry) then
+  begin
+    fOnActionMenuReentry;
+  end;
   Result := fClientsAreListening;
 end;
 
@@ -1447,6 +2292,11 @@ end;
 function TManagerTestUiaApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
 begin
   Inc(fDisconnectCalls);
+  if (fWatchPoint = rpProviderDisconnect) and (aProvider = fActionMenuDisconnectTarget) and
+    Assigned(fOnActionMenuReentry) then
+  begin
+    fOnActionMenuReentry;
+  end;
   Result := S_OK;
 end;
 
@@ -1612,6 +2462,10 @@ begin
   fLastNotificationProcessing := aNotificationProcessing;
   fLastNotificationProvider := aProvider;
   fLastNotificationText := aDisplayString;
+  if (fWatchPoint = rpNotification) and Assigned(fOnActionMenuReentry) then
+  begin
+    fOnActionMenuReentry;
+  end;
   Result := S_OK;
 end;
 
@@ -1647,6 +2501,19 @@ begin
   fLastLParam := aLParam;
   fLastWParam := aWParam;
   fReturnedProvider := aProvider;
+  if (aHwnd <> 0) and (aHwnd = fActionMenuHwnd) then
+  begin
+    fActionMenuMapping := aProvider;
+    if (fWatchPoint = rpProviderDisconnect) and (aProvider <> nil) then
+    begin
+      fActionMenuDisconnectTarget := aProvider;
+    end;
+    if Assigned(fOnActionMenuReentry) and (((fWatchPoint = rpUia) and (aProvider <> nil)) or
+      ((fWatchPoint = rpMappingRelease) and (aProvider = nil))) then
+    begin
+      fOnActionMenuReentry;
+    end;
+  end;
   Result := 2468;
 end;
 
@@ -2742,6 +3609,357 @@ begin
   finally
     lForm.Free;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ChainedActionMenuHookPassivatesAndForwards;
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lFixture: TActionMenuHookFixture;
+  lHookTimer: WPARAM;
+  lMessage: TMsg;
+  lName: WideString;
+  lNotificationCalls: Integer;
+  lProvider: IAccessibilityProviderNode;
+  lReturnCalls: Integer;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lFixture.ChainHostHook;
+    lFixture.ReadUiaProvider(lProvider);
+    Assert.IsFalse(lProvider.IsDisconnected);
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lFixture.fMenuBar.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    lChild := CHILDID_SELF;
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(lChild, lName));
+    Assert.AreEqual('File', string(lName));
+    lNotificationCalls := lFixture.fApi.NotificationCalls;
+    Assert.IsTrue(lNotificationCalls > 0, 'Selection must reach the notification recorder while installed.');
+    Assert.AreEqual(0, lFixture.fWinEvents.CallCount, 'MSAA focus is still scheduled.');
+    lHookTimer := WPARAM(lFixture.fHookLifetime.Hook);
+    lReturnCalls := lFixture.fApi.ReturnCalls;
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(lProvider.IsDisconnected, 'The retained hook must disconnect its provider immediately.');
+    Assert.AreEqual(lReturnCalls + 1, lFixture.fApi.ReturnCalls, 'Uninstall must clear the UIA window mapping.');
+    Assert.AreEqual(0, lFixture.fApi.LastLParam);
+    Assert.IsTrue(lFixture.fApi.ReturnedProvider = nil);
+    Assert.IsNotNull(lFixture.fHookLifetime.Hook, 'The host still holds the framework WindowProc callback.');
+
+    lFixture.fMenuBar.Perform(cActionMenuProbeMessage, 0, 0);
+    Assert.AreEqual(1, lFixture.fMenuBar.fProbeCalls, 'The host chain must forward the message exactly once.');
+    Assert.AreEqual<LRESULT>(cNativeActionMenuUiaResult, lFixture.fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    Assert.AreEqual<LRESULT>(cNativeActionMenuMsaaResult, lFixture.fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+    Assert.AreEqual(lReturnCalls + 1, lFixture.fApi.ReturnCalls);
+
+    lFixture.fMenuBar.ActionControls[1].Selected := True;
+    lFixture.DispatchSelection(1);
+    TThread.Sleep(100);
+    Assert.IsFalse(PeekMessage(lMessage, lFixture.fMenuBar.Handle, WM_TIMER, WM_TIMER, PM_NOREMOVE) and
+      (lMessage.wParam = lHookTimer), 'The action-menu timer must stop while the control is still alive.');
+    // A timer message already retrieved by the host can outlive KillTimer.
+    lFixture.fMenuBar.fTimerProbeId := lHookTimer;
+    Assert.AreEqual<LRESULT>(cNativeActionMenuTimerResult, lFixture.fMenuBar.Perform(WM_TIMER, lHookTimer, 0));
+    Assert.AreEqual(lNotificationCalls, lFixture.fApi.NotificationCalls);
+    Assert.AreEqual(0, lFixture.fWinEvents.CallCount);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.TopActionMenuHookRestoresPreviousWindowProc;
+var
+  lFixture: TActionMenuHookFixture;
+  lWindowProc: TWndMethod;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    TAccessibilityManager.Uninstall;
+    Assert.IsNull(lFixture.fHookLifetime.Hook);
+    lWindowProc := lFixture.fMenuBar.WindowProc;
+    Assert.IsTrue((TMethod(lFixture.fOriginalWindowProc).Code = TMethod(lWindowProc).Code) and
+      (TMethod(lFixture.fOriginalWindowProc).Data = TMethod(lWindowProc).Data));
+    Assert.AreEqual<LRESULT>(cNativeActionMenuUiaResult, lFixture.fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    Assert.AreEqual<LRESULT>(cNativeActionMenuMsaaResult, lFixture.fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ChainedActionMenuHookIsFreedWithControl;
+var
+  lFixture: TActionMenuHookFixture;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lFixture.ChainHostHook;
+    TAccessibilityManager.Uninstall;
+    Assert.IsNotNull(lFixture.fHookLifetime.Hook, 'The chained hook must live until the control is freed.');
+    FreeAndNil(lFixture.fMenuBar);
+    Assert.IsNull(lFixture.fHookLifetime.Hook, 'Control destruction must release the passive hook.');
+    TAccessibilityManager.Uninstall;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ReinstallAddsFreshActionMenuHookAbovePassiveChain;
+var
+  lFixture: TActionMenuHookFixture;
+  lHookBeforeReinstall: TComponent;
+  lNewHook: TActionMenuHookLifetimeProbe;
+  lNotificationCalls: Integer;
+  lWindowProc: TWndMethod;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  lNewHook := TActionMenuHookLifetimeProbe.Create(nil);
+  try
+    lFixture.ChainHostHook;
+    TAccessibilityManager.Uninstall;
+    lHookBeforeReinstall := lFixture.fHookLifetime.Hook;
+    Assert.IsNotNull(lHookBeforeReinstall, 'Reinstall needs a live passive hook below the host hook.');
+    lNotificationCalls := lFixture.fApi.NotificationCalls;
+    TAccessibilityManager.Install(Application);
+    lFixture.DispatchSelection(1);
+    Assert.AreEqual(lNotificationCalls + 1, lFixture.fApi.NotificationCalls);
+    Assert.AreEqual('Edit', lFixture.fApi.LastNotificationText);
+    lNewHook.Watch(lFixture.fMenuBar.WindowProc);
+    Assert.IsTrue(lHookBeforeReinstall <> lNewHook.Hook, 'Reinstall takes a fresh action-menu hook.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsNull(lNewHook.Hook, 'The new top hook must be freed at the second uninstall.');
+    Assert.IsNotNull(lFixture.fHookLifetime.Hook, 'The old host callback must still be live.');
+    lFixture.fMenuBar.Perform(cActionMenuProbeMessage, 0, 0);
+    Assert.AreEqual(1, lFixture.fMenuBar.fProbeCalls);
+
+    lFixture.fMenuBar.WindowProc := lFixture.fHostHook.Prior;
+    lFixture.fMenuBar.Perform(cActionMenuProbeMessage, 0, 0);
+    Assert.AreEqual(2, lFixture.fMenuBar.fProbeCalls);
+    Assert.IsNull(lFixture.fHookLifetime.Hook, 'The passive hook must detach after the host restores it to the top.');
+    lWindowProc := lFixture.fMenuBar.WindowProc;
+    // The prior procedure may be the separately retained VCL control hook.
+    Assert.IsTrue((TMethod(lFixture.fPriorActionMenuWindowProc).Code = TMethod(lWindowProc).Code) and
+      (TMethod(lFixture.fPriorActionMenuWindowProc).Data = TMethod(lWindowProc).Data),
+      'The passive menu hook must restore the procedure it actually replaced.');
+  finally
+    lNewHook.Free;
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuHookSurvivesReentrantUninstallDuringForwarding;
+var
+  lFixture: TActionMenuHookFixture;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lFixture.fMenuBar.fUninstallDuringProbe := lFixture.fHookLifetime;
+    lFixture.fMenuBar.Perform(cActionMenuProbeMessage, 0, 0);
+    Assert.AreEqual(1, lFixture.fMenuBar.fProbeCalls);
+    Assert.IsTrue(lFixture.fMenuBar.fHookAliveAfterReentrantUninstall,
+      'The hook must survive until the original WindowProc returns.');
+    Assert.IsNull(lFixture.fHookLifetime.Hook, 'The top hook must be freed when its callback unwinds.');
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FrameworkWindowHooksSurviveFinalization(aCovered, aUninstallFirst: Boolean);
+var
+  lClasses: TStringList;
+  lEdit: TEdit;
+  lFixture: TActionMenuHookFixture;
+  lList: TListBox;
+  lProbe: TWindowHookShutdownProbe;
+  lProbes: TObjectList<TWindowHookShutdownProbe>;
+begin
+  lFixture := TActionMenuHookFixture.Create(False);
+  lProbes := TObjectList<TWindowHookShutdownProbe>.Create(True);
+  lClasses := TStringList.Create;
+  try
+    lClasses.Sorted := True;
+    lClasses.Duplicates := dupIgnore;
+    lEdit := TEdit.Create(lFixture.fForm);
+    lEdit.Parent := lFixture.fForm;
+    lEdit.Hint := 'Shutdown edit hint';
+    lEdit.ShowHint := True;
+    lList := TListBox.Create(lFixture.fForm);
+    lList.Parent := lFixture.fForm;
+    lProbes.Add(TWindowHookShutdownProbe.Create(lFixture.fMenuBar));
+    lProbes.Add(TWindowHookShutdownProbe.Create(lEdit));
+    lProbes.Add(TWindowHookShutdownProbe.Create(lList));
+    lProbes.Add(TWindowHookShutdownProbe.Create(lFixture.fForm));
+
+    lFixture.Install;
+    for lProbe in lProbes do
+    begin
+      lProbe.WatchChain(lClasses);
+      if aCovered then
+      begin
+        lProbe.AddHost;
+      end;
+    end;
+    Assert.AreEqual(
+      'TAccessibilityActionMenuWindowHook,TAccessibilityControlHook,TAccessibilityControlWindowHook,' +
+      'TAccessibilityFormWindowHook,TAccessibilityHintControlHook', lClasses.CommaText,
+      'The exercised chains must cover every framework WindowProc class.');
+
+    if aUninstallFirst then
+    begin
+      TAccessibilityManager.Uninstall;
+    end;
+    // Manager state destruction uninstalls before Manager, Hints and Scanner release retained hooks.
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.ReleaseRetainedWindowHooks;
+    for lProbe in lProbes do
+    begin
+      lProbe.CheckDispatch(aCovered);
+    end;
+    lFixture.fMenuBar := nil;
+    FreeAndNil(lFixture.fForm);
+    for lProbe in lProbes do
+    begin
+      lProbe.CheckReleased;
+    end;
+  finally
+    if lFixture.fForm <> nil then
+    begin
+      for lProbe in lProbes do
+      begin
+        lProbe.GuardTeardown;
+      end;
+    end;
+    lFixture.Free;
+    lClasses.Free;
+    lProbes.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.PassiveScannerHookSurvivesNestedDispatch;
+var
+  lForm: TForm;
+  lLifetime: TActionMenuHookLifetimeProbe;
+  lNativeCalls: Integer;
+  lNestedStarted: Boolean;
+  lProbe: TWindowHookShutdownProbe;
+  lReleasedAfterNested: Integer;
+  lScan: IAccessibilityObservedFormScan;
+begin
+  lForm := TForm.Create(nil);
+  lProbe := nil;
+  try
+    lProbe := TWindowHookShutdownProbe.Create(lForm);
+    lScan := TAccessibilityScanner.ObserveForm(lForm);
+    Assert.IsTrue(lScan <> nil, 'The observed scan must exist before the host covers its hook.');
+    lLifetime := TActionMenuHookLifetimeProbe.Create(nil);
+    lProbe.fHooks.Add(lLifetime);
+    lLifetime.Watch(lForm.WindowProc);
+    Assert.AreEqual('TAccessibilityControlHook', lLifetime.fHookClassName);
+    lProbe.AddHost;
+
+    lScan := nil;
+    Assert.IsNotNull(lLifetime.Hook, 'The host must retain a callable Scanner hook after scan teardown.');
+    lForm.WindowProc := lProbe.fHost.Prior;
+
+    lNativeCalls := lProbe.fNative.Calls;
+    lNestedStarted := False;
+    lReleasedAfterNested := 0;
+    lProbe.fNative.fBeforeForward :=
+      procedure
+      begin
+        if not lNestedStarted then
+        begin
+          lNestedStarted := True;
+          lForm.Perform(cActionMenuProbeMessage, 0, 0);
+          lReleasedAfterNested := lLifetime.ReleaseCount;
+        end;
+      end;
+    try
+      lForm.Perform(cActionMenuProbeMessage, 0, 0);
+    finally
+      lProbe.fNative.fBeforeForward := nil;
+      // Use the notification observed on the stack even if the outer unwind faults.
+      Assert.AreEqual(0, lReleasedAfterNested, 'The Scanner hook was released before the outer dispatch returned.');
+    end;
+    Assert.AreEqual(lNativeCalls + 2, lProbe.fNative.Calls, 'Both dispatches must reach the pre-install procedure.');
+    lProbe.CheckReleased;
+    FreeAndNil(lForm);
+    lProbe.CheckReleased;
+  finally
+    lScan := nil;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuSelectionChecksClientsOnce;
+var
+  lFixture: TActionMenuSequenceFixture;
+begin
+  lFixture := TActionMenuSequenceFixture.Create(rpListener);
+  try
+    lFixture.CheckSingleListenerQuery;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure RunActionMenuSequence(aPoint: TActionMenuReentryPoint; aInitiallyCovered: Boolean;
+  const aOperations: array of TActionMenuReentryOperation; aFailures: TStrings);
+var
+  lFixture: TActionMenuSequenceFixture;
+  lOperation: TActionMenuReentryOperation;
+  lSequence: string;
+begin
+  lSequence := Format('%s covered=%s', [GetEnumName(TypeInfo(TActionMenuReentryPoint), Ord(aPoint)),
+    BoolToStr(aInitiallyCovered, True)]);
+  for lOperation in aOperations do
+  begin
+    lSequence := lSequence + ' ' + GetEnumName(TypeInfo(TActionMenuReentryOperation), Ord(lOperation));
+  end;
+  try
+    lFixture := TActionMenuSequenceFixture.Create(aPoint);
+    try
+      lFixture.Run(aOperations, aInitiallyCovered);
+    finally
+      lFixture.Free;
+    end;
+  except
+    on E: Exception do
+    begin
+      aFailures.Add(lSequence + ': ' + E.ClassName + ': ' + E.Message);
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuReentrySequences(aPoint: TActionMenuReentryPoint);
+var
+  lFirst, lSecond: TActionMenuReentryOperation;
+  lInitiallyCovered: Boolean;
+  lFailures: TStringList;
+  lCount: Integer;
+begin
+  lFailures := TStringList.Create;
+  try
+    lCount := 0;
+    for lInitiallyCovered := False to True do
+    begin
+      for lFirst := Low(TActionMenuReentryOperation) to High(TActionMenuReentryOperation) do
+      begin
+        Inc(lCount);
+        RunActionMenuSequence(aPoint, lInitiallyCovered, [lFirst], lFailures);
+        for lSecond := Low(TActionMenuReentryOperation) to High(TActionMenuReentryOperation) do
+        begin
+          Inc(lCount);
+          RunActionMenuSequence(aPoint, lInitiallyCovered, [lFirst, lSecond], lFailures);
+        end;
+      end;
+    end;
+    Assert.AreEqual(60, lCount, 'Every single operation and ordered pair runs in both chain states.');
+    Assert.AreEqual(0, lFailures.Count, lFailures.Text);
+  finally
+    lFailures.Free;
   end;
 end;
 

@@ -331,11 +331,11 @@ type
     fApplicationUsesAdapterRegistrars: Boolean;
     fHintController: TAccessibilityHintController;
     fHintControllerAppWide: Boolean;
-    fIdleDispatching: Boolean;
     fIdleHookInstalled: Boolean;
     fFormInstaller: IAccessibilityFormInstaller;
     fOperation: TManagerOperation;
-    fPreviousIdle: TIdleEvent;
+    // Set when unit finalization released the state while an operation was in flight; that operation frees it.
+    fReleaseWhenOperationEnds: Boolean;
     fScreenHookInstalled: Boolean;
     fUiaApi: IAccessibilityUiaApi;
     fUninstallDeferred: Boolean;
@@ -352,7 +352,7 @@ type
     procedure DoUninstall;
     procedure EndInstall;
     procedure InstallPendingActiveForms;
-    procedure HandleApplicationIdle(aSender: TObject; var aDone: Boolean);
+    class procedure ForwardIdleBelow(aSender: TObject; var aDone: Boolean); static;
     procedure EnsureApplicationRegistry(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureFormRegistryAllowed(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureInstalledFormsRegistry(const aRegistry: IAccessibilityAdapterRegistry);
@@ -364,11 +364,13 @@ type
     procedure InstallHintController(aApplication: TApplication; aAppWide: Boolean);
     procedure RemoveInstalledMarkers;
     procedure ReleaseActionMenuHooks;
+    procedure ReleaseAtFinalization;
     procedure ReleaseHintController;
     procedure RestoreActionMenuWinEventHook;
     procedure RestoreScreenHook;
     procedure RestoreApplicationIdleHook;
     procedure ScanCurrentForms;
+    class procedure SynchronizeInstalledFormProperties; static;
   public
     constructor Create;
     destructor Destroy; override;
@@ -386,9 +388,42 @@ type
     procedure Uninstall;
   end;
 
+const
+  // Bounds the idle chain. A handler assigned again cuts the chain above it, so only distinct handlers count; when
+  // the chain is full, the oldest (bottom) handler is dropped.
+  cMaxIdleHandlers = 32;
+
+type
+  // Unmanaged on purpose: a fixed array of method pointers is not finalized with the unit, so the class idle handler
+  // still reaches the handlers below a foreign top during VCL shutdown after this unit has finalized.
+  TIdleHandlerChain = record
+    Count: Integer;
+    Items: array[0..Pred(cMaxIdleHandlers)] of TIdleEvent;
+  end;
+
 var
   gActionMenuMsaaMarshal: TActionMenuMsaaMarshal;
+  // The application's idle handlers that the framework's handler sits above, oldest (bottom) first. Item 0 is
+  // usually the handler that preceded the framework; the others covered the framework's handler and were displaced
+  // from the top by a later install. Per idle event the class handler calls the top one; a handler that forwards
+  // back into it continues one step down, and one that does not forward drops everything below it.
+  gIdleHandlers: TIdleHandlerChain;
+  // Incremented on every change of gIdleHandlers, so a dispatch knows whether its snapshot is still current.
+  gIdleGeneration: Cardinal;
+  // The dispatch in progress: a snapshot of gIdleHandlers and its generation, the next index to call (-1: done), a
+  // count of nested entries, and the lowest index a non-forwarding handler keeps.
+  gIdleSnapshot: TIdleHandlerChain;
+  gIdleSnapshotGeneration: Cardinal;
+  gIdleEntries: Integer;
+  // Guards the class idle handler: a nested entry continues the running dispatch instead of starting another.
+  gIdleForwarding: Boolean;
+  gIdleKeepFrom: Integer;
+  gIdleNext: Integer;
+  // Set as the first statement of finalization. Afterwards every public entry point does nothing.
+  gManagerFinalized: Boolean;
   gManagerState: TAccessibilityManagerState;
+  // The handler that preceded the framework's active-form handler. It outlives the state, so the class handler keeps
+  // forwarding to it after an uninstall under a covering handler and after unit finalization.
   gPreviousActiveFormChange: TNotifyEvent;
   gRetainedControlHooks: TList<TAccessibilityControlWindowHook>;
   gRetainedFormHooks: TList<TAccessibilityFormWindowHook>;
@@ -444,6 +479,84 @@ end;
 function SameIdleEvent(const aLeft: TIdleEvent; const aRight: TIdleEvent): Boolean;
 begin
   Result := (TMethod(aLeft).Code = TMethod(aRight).Code) and (TMethod(aLeft).Data = TMethod(aRight).Data);
+end;
+
+function IndexOfIdleHandler(const aHandler: TIdleEvent): Integer;
+var
+  i: Integer;
+begin
+  for i := Pred(gIdleHandlers.Count) downto 0 do
+  begin
+    if SameIdleEvent(gIdleHandlers.Items[i], aHandler) then
+    begin
+      Exit(i);
+    end;
+  end;
+  Result := -1;
+end;
+
+// Keeps only the handlers at aFirst and above; the ones below are dropped and their references cleared.
+procedure KeepIdleHandlersFrom(aFirst: Integer);
+var
+  i: Integer;
+  lFirst: Integer;
+begin
+  lFirst := aFirst;
+  if lFirst > gIdleHandlers.Count then
+  begin
+    lFirst := gIdleHandlers.Count;
+  end;
+  if lFirst <= 0 then
+  begin
+    Exit;
+  end;
+  for i := lFirst to Pred(gIdleHandlers.Count) do
+  begin
+    gIdleHandlers.Items[i - lFirst] := gIdleHandlers.Items[i];
+  end;
+  for i := gIdleHandlers.Count - lFirst to Pred(gIdleHandlers.Count) do
+  begin
+    gIdleHandlers.Items[i] := nil;
+  end;
+  gIdleHandlers.Count := gIdleHandlers.Count - lFirst;
+  Inc(gIdleGeneration);
+end;
+
+// Keeps only the handlers below aCount; the ones at aCount and above are dropped and their references cleared.
+procedure TruncateIdleHandlers(aCount: Integer);
+var
+  i: Integer;
+begin
+  for i := aCount to Pred(gIdleHandlers.Count) do
+  begin
+    gIdleHandlers.Items[i] := nil;
+  end;
+  if aCount < gIdleHandlers.Count then
+  begin
+    gIdleHandlers.Count := aCount;
+  end;
+  Inc(gIdleGeneration);
+end;
+
+procedure PushIdleHandler(const aHandler: TIdleEvent);
+var
+  lIndex: Integer;
+begin
+  // A handler of the chain assigned again becomes the top: the handlers above it are no longer reachable (the
+  // application replaced them), so they are dropped instead of being called below it.
+  lIndex := IndexOfIdleHandler(aHandler);
+  if lIndex >= 0 then
+  begin
+    TruncateIdleHandlers(Succ(lIndex));
+    Exit;
+  end;
+  if gIdleHandlers.Count = cMaxIdleHandlers then
+  begin
+    KeepIdleHandlersFrom(1);
+  end;
+  gIdleHandlers.Items[gIdleHandlers.Count] := aHandler;
+  gIdleHandlers.Count := Succ(gIdleHandlers.Count);
+  Inc(gIdleGeneration);
 end;
 
 function SameWndMethod(const aLeft: TWndMethod; const aRight: TWndMethod): Boolean;
@@ -1867,14 +1980,16 @@ begin
   Result := Format('%s(%s)', [aControl.Name, aControl.ClassName]);
 end;
 
-function ManagerState: TAccessibilityManagerState;
+function TryGetManagerState(out aState: TAccessibilityManagerState): Boolean;
 begin
-  if gManagerState = nil then
+  // Never creates a state: after finalization a new one would install hooks that no unit finalization releases.
+  if gManagerFinalized then
   begin
-    gManagerState := TAccessibilityManagerState.Create;
+    aState := nil;
+    Exit(False);
   end;
-
-  Result := gManagerState;
+  aState := gManagerState;
+  Result := aState <> nil;
 end;
 
 destructor TAccessibilityInstalledFormMarker.Destroy;
@@ -4301,22 +4416,33 @@ end;
 
 destructor TAccessibilityManagerState.Destroy;
 begin
-  if fOperation = TManagerOperation.moInstall then
+  // Only an idle state is freed directly (ReleaseAtFinalization). A state released while an operation was in flight
+  // is freed by the Uninstall gate after that operation's teardown has run, so it must not tear down again.
+  if not fReleaseWhenOperationEnds then
   begin
-    // Destroyed from an install callout (unit finalization): a deferred uninstall would never run, so tear down
-    // now. The install frame that is still on the stack is not made safe by this; see A11Y-168 slice 3.
-    fUninstallDeferred := False;
-    fOperation := TManagerOperation.moUninstall;
-    try
-      DoUninstall;
-    finally
-      fOperation := TManagerOperation.moNone;
-    end;
-  end else begin
     Uninstall;
   end;
   fActionMenuHooks.Free;
   inherited Destroy;
+end;
+
+procedure TAccessibilityManagerState.ReleaseAtFinalization;
+begin
+  if fOperation = TManagerOperation.moNone then
+  begin
+    Free; //FI:W515 - Safe: no operation frame holds the state and the global no longer references it.
+    Exit;
+  end;
+
+  // Finalization ran from a callout of an install or uninstall body that is still on the stack. Freeing now would
+  // leave that frame on a freed object, and tearing down now would free markers and hooks an install body still
+  // uses. The outermost operation frame finishes, runs the teardown (an install defers it to its end) and then frees
+  // the state. If that frame never resumes (Halt ends the process), the state is left to process exit.
+  fReleaseWhenOperationEnds := True;
+  if fOperation = TManagerOperation.moInstall then
+  begin
+    fUninstallDeferred := True;
+  end;
 end;
 
 class procedure TAccessibilityManagerState.ActiveFormChanged(aSender: TObject);
@@ -4330,8 +4456,8 @@ begin
     gPreviousActiveFormChange(aSender);
   end;
 
-  lState := gManagerState;
-  if (lState = nil) or (not lState.fAppInstalled) or (lState.fOperation = TManagerOperation.moUninstall) then
+  if (not TryGetManagerState(lState)) or (not lState.fAppInstalled) or
+    (lState.fOperation = TManagerOperation.moUninstall) then
   begin
     Exit;
   end;
@@ -4460,46 +4586,108 @@ begin
 end;
 
 class procedure TAccessibilityManagerState.ApplicationIdle(aSender: TObject; var aDone: Boolean);
+var
+  i: Integer;
+  lState: TAccessibilityManagerState;
+  lTopIndex: Integer;
 begin
-  if gManagerState <> nil then
+  // A handler in the chain that forwards back here re-enters this method: continue the running dispatch one step
+  // down. Any other nested entry, for example a handler that dispatches OnIdle again, finds the chain done.
+  if gIdleForwarding then
   begin
-    gManagerState.HandleApplicationIdle(aSender, aDone);
+    Inc(gIdleEntries);
+    ForwardIdleBelow(aSender, aDone);
+    Exit;
+  end;
+
+  // Per idle event: the chain from its top down, each handler at most once and only while every handler above it
+  // forwarded, then one runtime sync. The same aDone passes through the handlers in call order, so the value the
+  // last one leaves wins, as in a plain forwarding chain. The chain is unit-level storage that outlives the state,
+  // so it is still served after an uninstall under a covering handler and after unit finalization.
+  gIdleForwarding := True;
+  try
+    gIdleSnapshot.Count := gIdleHandlers.Count;
+    for i := 0 to Pred(gIdleHandlers.Count) do
+    begin
+      gIdleSnapshot.Items[i] := gIdleHandlers.Items[i];
+    end;
+    gIdleSnapshotGeneration := gIdleGeneration;
+    gIdleNext := Pred(gIdleSnapshot.Count);
+    if not SameIdleEvent(Application.OnIdle, ApplicationIdle) then
+    begin
+      // Reached through a foreign top. If that top is itself in the chain, start below it, so it is not called twice.
+      lTopIndex := IndexOfIdleHandler(Application.OnIdle);
+      if lTopIndex >= 0 then
+      begin
+        gIdleNext := Pred(lTopIndex);
+      end;
+    end;
+    gIdleEntries := 0;
+    gIdleKeepFrom := 0;
+    ForwardIdleBelow(aSender, aDone);
+    // A handler that did not forward replaced the handlers below it, as it would in a plain VCL chain: drop them,
+    // unless an install or uninstall changed the chain during this dispatch.
+    if (gIdleKeepFrom > 0) and (gIdleSnapshotGeneration = gIdleGeneration) then
+    begin
+      KeepIdleHandlersFrom(gIdleKeepFrom);
+    end;
+
+    // Read the state after the callouts. A modal loop inside an install or uninstall callout can run idle
+    // processing; its markers are in flux.
+    if TryGetManagerState(lState) and lState.fIdleHookInstalled and
+      (lState.fOperation = TManagerOperation.moNone) then
+    begin
+      SynchronizeInstalledFormProperties;
+    end;
+  finally
+    gIdleNext := -1;
+    gIdleForwarding := False;
   end;
 end;
 
-procedure TAccessibilityManagerState.HandleApplicationIdle(aSender: TObject; var aDone: Boolean);
+class procedure TAccessibilityManagerState.ForwardIdleBelow(aSender: TObject; var aDone: Boolean);
 var
   i: Integer;
-  lMarker: TAccessibilityInstalledFormMarker;
+  lEntries: Integer;
+  lHandler: TIdleEvent;
 begin
-  if fIdleDispatching then
+  i := gIdleNext;
+  if (i < 0) or (i >= gIdleSnapshot.Count) then
   begin
     Exit;
   end;
 
-  fIdleDispatching := True;
-  try
-    if Assigned(fPreviousIdle) then
+  gIdleNext := i - 1;
+  lHandler := gIdleSnapshot.Items[i];
+  lEntries := gIdleEntries;
+  if Assigned(lHandler) then
+  begin
+    lHandler(aSender, aDone);
+  end;
+  if gIdleEntries = lEntries then
+  begin
+    // It did not forward back into the framework handler: the handlers below it are not called, and are dropped
+    // after this dispatch.
+    if gIdleKeepFrom < i then
     begin
-      fPreviousIdle(aSender, aDone);
+      gIdleKeepFrom := i;
     end;
+    gIdleNext := -1;
+  end;
+end;
 
-    // A modal loop inside an install or uninstall callout can run idle processing; its markers are in flux.
-    if fOperation <> TManagerOperation.moNone then
+class procedure TAccessibilityManagerState.SynchronizeInstalledFormProperties;
+var
+  i: Integer;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  for i := 0 to Pred(Screen.CustomFormCount) do
+  begin
+    lMarker := TAccessibilityInstalledFormMarker.FindOn(Screen.CustomForms[i]);
+    if (lMarker <> nil) and (lMarker.fHook <> nil) then
     begin
-      Exit;
+      lMarker.fHook.SynchronizeRuntimeProperties;
     end;
-
-    for i := 0 to Pred(Screen.CustomFormCount) do
-    begin
-      lMarker := TAccessibilityInstalledFormMarker.FindOn(Screen.CustomForms[i]);
-      if (lMarker <> nil) and (lMarker.fHook <> nil) then
-      begin
-        lMarker.fHook.SynchronizeRuntimeProperties;
-      end;
-    end;
-  finally
-    fIdleDispatching := False;
   end;
 end;
 
@@ -4590,18 +4778,23 @@ end;
 
 procedure TAccessibilityManagerState.HookApplicationIdle;
 begin
-  if fIdleHookInstalled then
+  if fIdleHookInstalled and SameIdleEvent(Application.OnIdle, ApplicationIdle) then
   begin
-    if SameIdleEvent(Application.OnIdle, ApplicationIdle) then
-    begin
-      Exit;
-    end;
-
-    fPreviousIdle := nil;
-    fIdleHookInstalled := False;
+    Exit;
   end;
 
-  fPreviousIdle := Application.OnIdle;
+  // Not hooked yet, or the application cleared OnIdle: nothing is below the framework's handler.
+  if (not fIdleHookInstalled) or (not Assigned(Application.OnIdle)) then
+  begin
+    TruncateIdleHandlers(0);
+  end;
+  // The current handler goes on top of the chain: the predecessor on a first hook, or a foreign handler that covers
+  // the framework's, forwarding or not. The framework retakes the top above it, so runtime sync keeps running under
+  // a handler that does not forward. Such a handler still drops everything below it (see ApplicationIdle).
+  if Assigned(Application.OnIdle) and not SameIdleEvent(Application.OnIdle, ApplicationIdle) then
+  begin
+    PushIdleHandler(Application.OnIdle);
+  end;
   Application.OnIdle := ApplicationIdle;
   fIdleHookInstalled := True;
 end;
@@ -4668,11 +4861,12 @@ begin
   fOperation := TManagerOperation.moNone;
   // A pending activation is only served after a body that succeeded; after a failure it is dropped.
   fActiveFormInstallPending := False;
-  if fUninstallDeferred then
+  if fUninstallDeferred or fReleaseWhenOperationEnds then
   begin
     fUninstallDeferred := False;
     // This runs in the install's finally block: if the install body raised and this uninstall raises too, the
-    // uninstall's exception replaces the install's.
+    // uninstall's exception replaces the install's. When finalization released the state during the install, this
+    // Uninstall frees Self, so nothing may follow it.
     Uninstall;
   end;
 end;
@@ -4994,6 +5188,9 @@ begin
 end;
 
 procedure TAccessibilityManagerState.RestoreApplicationIdleHook;
+var
+  lIndex: Integer;
+  lTop: TIdleEvent;
 begin
   if not fIdleHookInstalled then
   begin
@@ -5002,10 +5199,29 @@ begin
 
   if SameIdleEvent(Application.OnIdle, ApplicationIdle) then
   begin
-    Application.OnIdle := fPreviousIdle;
+    // Hand the top back to the newest handler of the chain: the predecessor, or the latest handler that covered the
+    // framework's. If it forwards, it reaches the class handler, which serves the rest of the chain as a passive
+    // forwarder.
+    lTop := nil;
+    if gIdleHandlers.Count > 0 then
+    begin
+      lTop := gIdleHandlers.Items[Pred(gIdleHandlers.Count)];
+      TruncateIdleHandlers(Pred(gIdleHandlers.Count));
+    end;
+    Application.OnIdle := lTop;
+  end else begin
+    // A foreign handler is on top and the framework's handler stays reachable only through it. If the application
+    // put back a handler of the chain itself, the class handler can only be reached below that handler.
+    lIndex := IndexOfIdleHandler(Application.OnIdle);
+    if lIndex >= 0 then
+    begin
+      TruncateIdleHandlers(lIndex);
+    end;
   end;
-  fPreviousIdle := nil;
-  fIdleHookInstalled := False;
+  if gIdleHandlers.Count = 0 then
+  begin
+    fIdleHookInstalled := False;
+  end;
 end;
 
 procedure TAccessibilityManagerState.RestoreActionMenuWinEventHook;
@@ -5089,6 +5305,12 @@ begin
     DoUninstall;
   finally
     fOperation := TManagerOperation.moNone;
+    if fReleaseWhenOperationEnds then
+    begin
+      // Unit finalization released the state while this operation was in flight; the teardown above was its last
+      // use. Nothing on this frame or its callers touches Self after this.
+      Free; //FI:W515 - Safe: finalization released the state and this outermost operation frame was its last user.
+    end;
   end;
 end;
 
@@ -5108,36 +5330,66 @@ begin
 end;
 
 class procedure TAccessibilityManager.Install(aApplication: TApplication);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallApplication(aApplication);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallApplication(aApplication);
+  end;
 end;
 
 class procedure TAccessibilityManager.Install(aApplication: TApplication;
   const aRegistry: IAccessibilityAdapterRegistry);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallApplication(aApplication, aRegistry);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallApplication(aApplication, aRegistry);
+  end;
 end;
 
 class procedure TAccessibilityManager.Install(aApplication: TApplication;
   const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallApplication(aApplication, aAdditionalAdapters);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallApplication(aApplication, aAdditionalAdapters);
+  end;
 end;
 
 class procedure TAccessibilityManager.Install(aForm: TCustomForm);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallForm(aForm);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallForm(aForm);
+  end;
 end;
 
 class procedure TAccessibilityManager.Install(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallForm(aForm, aRegistry);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallForm(aForm, aRegistry);
+  end;
 end;
 
 class procedure TAccessibilityManager.Install(aForm: TCustomForm;
   const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.InstallForm(aForm, aAdditionalAdapters);
+  if TryGetManagerState(lState) then
+  begin
+    lState.InstallForm(aForm, aAdditionalAdapters);
+  end;
 end;
 
 class procedure TAccessibilityManager.Run(aApplication: TApplication);
@@ -5151,27 +5403,36 @@ begin
 end;
 
 class procedure TAccessibilityManager.ShowBalloonHint(aControl: TControl; aHint: TCustomHint);
+var
+  lState: TAccessibilityManagerState;
 begin
   if (aControl = nil) or (aHint = nil) then
   begin
     Exit;
   end;
-  if (gManagerState <> nil) and (gManagerState.fHintController <> nil) then
+  if TryGetManagerState(lState) and (lState.fHintController <> nil) then
   begin
-    gManagerState.fHintController.ShowBalloonHint(aControl, aHint);
+    lState.fHintController.ShowBalloonHint(aControl, aHint);
   end else begin
     aHint.ShowHint(aControl);
   end;
 end;
 
 class procedure TAccessibilityManager.Uninstall;
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.Uninstall;
+  if TryGetManagerState(lState) then
+  begin
+    lState.Uninstall;
+  end;
 end;
 
 class function TAccessibilityManagerInternals.ApplicationInstalled: Boolean;
+var
+  lState: TAccessibilityManagerState;
 begin
-  Result := ManagerState.fAppInstalled;
+  Result := TryGetManagerState(lState) and lState.fAppInstalled;
 end;
 
 class procedure TAccessibilityManagerInternals.DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer);
@@ -5180,13 +5441,25 @@ begin
 end;
 
 class function TAccessibilityManagerInternals.InstalledFormCount: Integer;
+var
+  lState: TAccessibilityManagerState;
 begin
-  Result := ManagerState.InstalledFormCount;
+  if not TryGetManagerState(lState) then
+  begin
+    Exit(0);
+  end;
+  Result := lState.InstalledFormCount;
 end;
 
 class function TAccessibilityManagerInternals.ReadHintController: TComponent;
+var
+  lState: TAccessibilityManagerState;
 begin
-  Result := ManagerState.fHintController;
+  if not TryGetManagerState(lState) then
+  begin
+    Exit(nil);
+  end;
+  Result := lState.fHintController;
 end;
 
 class procedure TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
@@ -5240,13 +5513,23 @@ begin
 end;
 
 class procedure TAccessibilityManagerInternals.SetFormInstaller(const aInstaller: IAccessibilityFormInstaller);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.SetFormInstaller(aInstaller);
+  if TryGetManagerState(lState) then
+  begin
+    lState.SetFormInstaller(aInstaller);
+  end;
 end;
 
 class procedure TAccessibilityManagerInternals.SetUiaApi(const aApi: IAccessibilityUiaApi);
+var
+  lState: TAccessibilityManagerState;
 begin
-  ManagerState.SetUiaApi(aApi);
+  if TryGetManagerState(lState) then
+  begin
+    lState.SetUiaApi(aApi);
+  end;
 end;
 
 class procedure TAccessibilityManagerInternals.SetWinEventSink(const aSink: IAccessibilityWinEventSink);
@@ -5268,11 +5551,25 @@ begin
   end;
 end;
 
+procedure ReleaseManagerStateAtFinalization;
+var
+  lState: TAccessibilityManagerState;
+begin
+  // Clear the global first: public calls from the teardown's callouts then see no state and do nothing.
+  lState := gManagerState;
+  gManagerState := nil;
+  if lState <> nil then
+  begin
+    lState.ReleaseAtFinalization;
+  end;
+end;
+
 initialization
   gManagerState := TAccessibilityManagerState.Create;
 
 finalization
-  FreeAndNil(gManagerState);
+  gManagerFinalized := True;
+  ReleaseManagerStateAtFinalization;
   ReleaseRetainedManagerWindowHooks;
   FreeAndNil(gRetainedControlHooks);
   FreeAndNil(gRetainedFormHooks);

@@ -70,6 +70,12 @@ type
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownChainedChild,ManagerEventShutdownBareChild')]
     procedure ApplicationEventsSurviveManagerFinalization;
     [Test]
+    [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownPreFrameworkChild')]
+    procedure PreFrameworkHandlersSurviveManagerFinalization;
+    [Test]
+    [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownHaltChild')]
+    procedure HaltDuringInstallCalloutExitsCleanly;
+    [Test]
     [Category('AccessibilityManager,ActionMenuHookLifetime')]
     procedure PassiveScannerHookSurvivesNestedDispatch;
     [Test]
@@ -215,6 +221,30 @@ type
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeIdleReplacementAllowsReinstall')]
     procedure RuntimeIdleReplacementAllowsReinstall;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleNonForwardingReplacementKeepsRuntimeSync;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleCoveringHandlersAreEachCalledOnce;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleCoveringHandlerExceptionLeavesChainUsable;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleCoveringHandlerCanReinstallDuringDispatch;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleRestoredChainHandlerDropsHandlersAboveIt;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleDroppedHandlersStayDroppedAfterUninstall;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleForeignTopInChainIsCalledOnce;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleHandlerChain')]
+    procedure IdleChainOverflowDropsOldestHandlers;
     [Test]
     [Category('AccessibilityManager,RuntimeGridMutation')]
     procedure RuntimeStringGridCellMutationPublishesNameOnce;
@@ -522,6 +552,23 @@ const
   cShutdownProbeReleasedScreen = 1;
   cShutdownProbeReleasedIdle = 2;
   cShutdownProbeReleasedBase = 80;
+  cPreFrameworkShutdownChild = '--include:ManagerEventShutdownPreFrameworkChild';
+  // The pre-framework child exits with this base plus the failure flags below, or 0 when every check passed.
+  cPreFrameworkResultBase = $1000;
+  cPreFrameworkScreenFirst = $1;
+  cPreFrameworkIdleFirst = $2;
+  cPreFrameworkCallRaised = $4;
+  cPreFrameworkHandlerChanged = $8;
+  cPreFrameworkFormInstalled = $10;
+  cPreFrameworkScreenSecond = $20;
+  cPreFrameworkIdleSecond = $40;
+  cPreFrameworkRecursion = $80;
+  cPreFrameworkReceiverReleased = $100;
+  cPreFrameworkStateVisible = $200;
+  cPreFrameworkAllFlags = $3FF;
+  cHaltDuringInstallChild = '--include:ManagerEventShutdownHaltChild';
+  // The child calls Halt with this code from an adapter callout of Install(Application).
+  cHaltDuringInstallExitCode = 93;
   cReentryCalloutDisconnect = 'Disconnect';
   cReentryCalloutMappingRelease = 'MappingRelease';
   cReentryWatchCapacity = 1024;
@@ -744,6 +791,24 @@ type
     property Prior: TIdleEvent read fPrior write fPrior;
   end;
 
+  // A forwarding idle handler that can run an action before it forwards, or raise instead of forwarding.
+  TIdleActionProbe = class
+  private
+    fBeforeForward: TProc;
+    fCalls: Integer;
+    fPrior: TIdleEvent;
+    fRaiseNext: Boolean;
+  public
+    procedure HandleIdle(aSender: TObject; var aDone: Boolean);
+    property BeforeForward: TProc read fBeforeForward write fBeforeForward;
+    property Calls: Integer read fCalls;
+    property Prior: TIdleEvent read fPrior write fPrior;
+    property RaiseNext: Boolean read fRaiseNext write fRaiseNext;
+  end;
+
+  // Raised by TIdleActionProbe to model an application idle handler that fails.
+  EIdleProbeFailure = class(Exception);
+
   TChainedActiveFormChangeProbe = class
   private
     fCalls: Integer;
@@ -765,6 +830,37 @@ type
   public
     destructor Destroy; override;
     procedure Install(aChained: Boolean);
+  end;
+
+  // One application handler pair in the pre-framework shutdown chain. A receiver forwards to its priors and records
+  // a nested call as recursion instead of forwarding again.
+  TShutdownChainReceiver = class
+  private
+    fIdleCalls: Integer;
+    fIdleDepth: Integer;
+    fPriorActiveFormChange: TNotifyEvent;
+    fPriorIdle: TIdleEvent;
+    fRecursed: Boolean;
+    fScreenCalls: Integer;
+    fScreenDepth: Integer;
+  public
+    procedure ActiveFormChanged(aSender: TObject);
+    procedure Idle(aSender: TObject; var aDone: Boolean);
+  end;
+
+  // Receiver A is installed before the framework and receiver B on top of it. Application owns the probe, so its
+  // destructor runs after the Manager unit has finalized.
+  TPreFrameworkShutdownProbe = class(TComponent)
+  private
+    fForm: TForm;
+    fReceiverA: TShutdownChainReceiver;
+    fReceiverB: TShutdownChainReceiver;
+    function ChainIsIntact: Boolean;
+    function DispatchRound(aScreenFlag, aIdleFlag: Integer): Integer;
+    function RunChecks: Integer;
+  public
+    destructor Destroy; override;
+    procedure Install;
   end;
 
   TWindowProcProbe = class
@@ -1450,6 +1546,256 @@ begin
   end;
 end;
 
+procedure TShutdownChainReceiver.ActiveFormChanged(aSender: TObject);
+begin
+  Inc(fScreenCalls);
+  if fScreenDepth > 0 then
+  begin
+    fRecursed := True;
+    Exit;
+  end;
+  if Assigned(fPriorActiveFormChange) then
+  begin
+    Inc(fScreenDepth);
+    try
+      fPriorActiveFormChange(aSender);
+    finally
+      Dec(fScreenDepth);
+    end;
+  end;
+end;
+
+procedure TShutdownChainReceiver.Idle(aSender: TObject; var aDone: Boolean);
+begin
+  Inc(fIdleCalls);
+  if fIdleDepth > 0 then
+  begin
+    fRecursed := True;
+    Exit;
+  end;
+  if Assigned(fPriorIdle) then
+  begin
+    Inc(fIdleDepth);
+    try
+      fPriorIdle(aSender, aDone);
+    finally
+      Dec(fIdleDepth);
+    end;
+  end;
+end;
+
+destructor TPreFrameworkShutdownProbe.Destroy;
+begin
+  // Vcl.Forms destroys Application-owned components after the Manager unit finalizes.
+  if ExitCode = cShutdownProbePending then
+  begin
+    ExitCode := RunChecks;
+  end;
+  Screen.OnActiveFormChange := nil;
+  Application.OnIdle := nil;
+  if Assigned(gShutdownMemoryManager.FreeMem) then
+  begin
+    SetMemoryManager(gShutdownMemoryManager);
+  end;
+  fReceiverB.Free;
+  fReceiverA.Free;
+  inherited Destroy;
+end;
+
+function TPreFrameworkShutdownProbe.ChainIsIntact: Boolean;
+var
+  lExpectedIdle: TIdleEvent;
+  lExpectedScreen: TNotifyEvent;
+begin
+  lExpectedScreen := fReceiverB.ActiveFormChanged;
+  lExpectedIdle := fReceiverB.Idle;
+  Result := (TMethod(Screen.OnActiveFormChange).Code = TMethod(lExpectedScreen).Code) and
+    (TMethod(Screen.OnActiveFormChange).Data = TMethod(lExpectedScreen).Data) and
+    (TMethod(Application.OnIdle).Code = TMethod(lExpectedIdle).Code) and
+    (TMethod(Application.OnIdle).Data = TMethod(lExpectedIdle).Data);
+end;
+
+function TPreFrameworkShutdownProbe.DispatchRound(aScreenFlag, aIdleFlag: Integer): Integer;
+var
+  lDone: Boolean;
+  lIdleA: Integer;
+  lIdleB: Integer;
+  lScreenA: Integer;
+  lScreenB: Integer;
+begin
+  Result := 0;
+  // Counts are relative to this snapshot, so VCL events delivered outside this dispatch cannot fail the round.
+  lScreenA := fReceiverA.fScreenCalls;
+  lScreenB := fReceiverB.fScreenCalls;
+  Screen.OnActiveFormChange(Screen);
+  if ((fReceiverB.fScreenCalls - lScreenB) <> 1) or ((fReceiverA.fScreenCalls - lScreenA) <> 1) then
+  begin
+    Result := Result or aScreenFlag;
+  end;
+  lIdleA := fReceiverA.fIdleCalls;
+  lIdleB := fReceiverB.fIdleCalls;
+  lDone := True;
+  Application.OnIdle(Application, lDone);
+  if ((fReceiverB.fIdleCalls - lIdleB) <> 1) or ((fReceiverA.fIdleCalls - lIdleA) <> 1) or not lDone then
+  begin
+    Result := Result or aIdleFlag;
+  end;
+  if fReceiverA.fRecursed or fReceiverB.fRecursed then
+  begin
+    Result := Result or cPreFrameworkRecursion;
+  end;
+end;
+
+function TPreFrameworkShutdownProbe.RunChecks: Integer;
+var
+  lFlags: Integer;
+  lProvider: IRawElementProviderSimple;
+begin
+  if not ChainIsIntact then
+  begin
+    Exit(cShutdownProbeWrongHandler);
+  end;
+
+  lFlags := 0;
+  try
+    if TAccessibilityManagerInternals.ApplicationInstalled or (TAccessibilityManagerInternals.InstalledFormCount <> 0) then
+    begin
+      lFlags := lFlags or cPreFrameworkStateVisible;
+    end;
+    lFlags := lFlags or DispatchRound(cPreFrameworkScreenFirst, cPreFrameworkIdleFirst);
+    // Public calls after Manager finalization must do nothing, raise nothing and leave every handler in place.
+    try
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManager.Install(Application);
+      TAccessibilityManager.Install(fForm);
+    except
+      on Exception do
+      begin
+        lFlags := lFlags or cPreFrameworkCallRaised;
+      end;
+    end;
+    if not ChainIsIntact then
+    begin
+      lFlags := lFlags or cPreFrameworkHandlerChanged;
+    end;
+    if TAccessibilityManagerInternals.TryGetInstalledFormProvider(fForm, lProvider) then
+    begin
+      lFlags := lFlags or cPreFrameworkFormInstalled;
+    end;
+    lProvider := nil;
+    if TAccessibilityManagerInternals.ApplicationInstalled or (TAccessibilityManagerInternals.InstalledFormCount <> 0) then
+    begin
+      lFlags := lFlags or cPreFrameworkStateVisible;
+    end;
+    lFlags := lFlags or DispatchRound(cPreFrameworkScreenSecond, cPreFrameworkIdleSecond);
+  except
+    on Exception do
+    begin
+      lFlags := lFlags or cPreFrameworkCallRaised;
+    end;
+  end;
+  if gShutdownReleasedReceivers <> 0 then
+  begin
+    lFlags := lFlags or cPreFrameworkReceiverReleased;
+  end;
+
+  if lFlags = 0 then
+  begin
+    Exit(0);
+  end;
+  Result := cPreFrameworkResultBase + lFlags;
+end;
+
+procedure TPreFrameworkShutdownProbe.Install;
+var
+  lMemoryManager: TMemoryManagerEx;
+begin
+  fReceiverA := TShutdownChainReceiver.Create;
+  fReceiverB := TShutdownChainReceiver.Create;
+  Screen.OnActiveFormChange := fReceiverA.ActiveFormChanged;
+  Application.OnIdle := fReceiverA.Idle;
+  fForm := TForm.Create(Self);
+  fForm.Name := 'ManagerEventShutdownPreFrameworkForm';
+  TAccessibilityManager.Install(Application);
+  Assert.IsTrue(Assigned(Screen.OnActiveFormChange) and (TMethod(Screen.OnActiveFormChange).Data <> fReceiverA),
+    'The manager must install the active-form handler above receiver A.');
+  Assert.IsTrue(Assigned(Application.OnIdle) and (TMethod(Application.OnIdle).Data <> fReceiverA),
+    'The manager must install the idle handler above receiver A.');
+  fReceiverB.fPriorActiveFormChange := Screen.OnActiveFormChange;
+  fReceiverB.fPriorIdle := Application.OnIdle;
+  Screen.OnActiveFormChange := fReceiverB.ActiveFormChanged;
+  Application.OnIdle := fReceiverB.Idle;
+  // The two watch slots of the shared FreeMem recorder observe receivers A and B here.
+  gShutdownScreenReceiver := Pointer(fReceiverA);
+  gShutdownIdleReceiver := Pointer(fReceiverB);
+  GetMemoryManager(gShutdownMemoryManager);
+  lMemoryManager := gShutdownMemoryManager;
+  lMemoryManager.FreeMem := RecordShutdownFree;
+  SetMemoryManager(lMemoryManager);
+  AddExitProc(MarkShutdownProbePending);
+end;
+
+function DescribePreFrameworkShutdownResult(aExitCode: DWORD): string;
+var
+  lFlags: DWORD;
+begin
+  case aExitCode of
+    cShutdownProbePending:
+      Exit('The probe destructor did not run after Manager finalization.');
+    cShutdownProbeWrongHandler:
+      Exit('Receiver B was not the top Screen and idle handler when the probe ran.');
+  end;
+  // Decode flags only inside the defined range; anything else (a runtime error, a crash) is reported as is.
+  if (aExitCode <= DWORD(cPreFrameworkResultBase)) or
+    (aExitCode > DWORD(cPreFrameworkResultBase + cPreFrameworkAllFlags)) then
+  begin
+    Exit(Format('The pre-framework shutdown child failed with exit code %d.', [aExitCode]));
+  end;
+
+  lFlags := aExitCode and not DWORD(cPreFrameworkResultBase);
+  Result := Format('Pre-framework shutdown child failed (exit code %d):', [aExitCode]);
+  if (lFlags and cPreFrameworkScreenFirst) <> 0 then
+  begin
+    Result := Result + ' first Screen.OnActiveFormChange dispatch did not call B and A once;';
+  end;
+  if (lFlags and cPreFrameworkIdleFirst) <> 0 then
+  begin
+    Result := Result + ' first Application.OnIdle dispatch did not call B and A once;';
+  end;
+  if (lFlags and cPreFrameworkCallRaised) <> 0 then
+  begin
+    Result := Result + ' a manager call or dispatch after finalization raised;';
+  end;
+  if (lFlags and cPreFrameworkHandlerChanged) <> 0 then
+  begin
+    Result := Result + ' manager calls after finalization replaced a top-level handler;';
+  end;
+  if (lFlags and cPreFrameworkFormInstalled) <> 0 then
+  begin
+    Result := Result + ' Install(Form) after finalization installed a provider;';
+  end;
+  if (lFlags and cPreFrameworkScreenSecond) <> 0 then
+  begin
+    Result := Result + ' second Screen.OnActiveFormChange dispatch did not call B and A once;';
+  end;
+  if (lFlags and cPreFrameworkIdleSecond) <> 0 then
+  begin
+    Result := Result + ' second Application.OnIdle dispatch did not call B and A once;';
+  end;
+  if (lFlags and cPreFrameworkRecursion) <> 0 then
+  begin
+    Result := Result + ' a receiver was re-entered through the framework handler (recursion);';
+  end;
+  if (lFlags and cPreFrameworkReceiverReleased) <> 0 then
+  begin
+    Result := Result + ' a receiver was freed before the probe released it;';
+  end;
+  if (lFlags and cPreFrameworkStateVisible) <> 0 then
+  begin
+    Result := Result + ' after finalization ApplicationInstalled was True or InstalledFormCount was not 0;';
+  end;
+end;
+
 procedure TIdleProbe.HandleIdle(aSender: TObject; var aDone: Boolean);
 begin
   Inc(fCalls);
@@ -1461,6 +1807,29 @@ begin
     finally
       fCallingPrior := False;
     end;
+  end;
+end;
+
+procedure TIdleActionProbe.HandleIdle(aSender: TObject; var aDone: Boolean);
+var
+  lAction: TProc;
+begin
+  Inc(fCalls);
+  if fRaiseNext then
+  begin
+    fRaiseNext := False;
+    raise EIdleProbeFailure.Create('Idle probe failure.');
+  end;
+  if Assigned(fBeforeForward) then
+  begin
+    // Run the action once.
+    lAction := fBeforeForward;
+    fBeforeForward := nil;
+    lAction;
+  end;
+  if Assigned(fPrior) then
+  begin
+    fPrior(aSender, aDone);
   end;
 end;
 
@@ -4264,6 +4633,26 @@ begin
   Assert.AreEqual<DWORD>(0, lExitCode, 'Application handlers must stay installed and callable during VCL shutdown.');
 end;
 
+procedure TAccessibilityManagerTests.PreFrameworkHandlersSurviveManagerFinalization;
+var
+  lExitCode: DWORD;
+  lProbe: TPreFrameworkShutdownProbe;
+begin
+  if ParamStr(1) = cPreFrameworkShutdownChild then
+  begin
+    // Application owns the probe and invokes it during Vcl.Forms finalization.
+    lProbe := TPreFrameworkShutdownProbe.Create(Application);
+    lProbe.Install;
+    Exit;
+  end;
+
+  lExitCode := RunManagerEventShutdownChild(cPreFrameworkShutdownChild);
+  if lExitCode <> 0 then
+  begin
+    Assert.Fail(DescribePreFrameworkShutdownResult(lExitCode));
+  end;
+end;
+
 procedure TAccessibilityManagerTests.PassiveScannerHookSurvivesNestedDispatch;
 var
   lForm: TForm;
@@ -5963,6 +6352,37 @@ begin
   Result.Caption := aCaption;
   lPanel := TReentryPanel.Create(Result);
   lPanel.Parent := Result;
+end;
+
+procedure TAccessibilityManagerTests.HaltDuringInstallCalloutExitsCleanly;
+var
+  lExitCode: DWORD;
+  lForm: TForm;
+  lPanel: TReentryPanel;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  if ParamStr(1) = cHaltDuringInstallChild then
+  begin
+    // Halt runs unit finalization while Install(Application) is on the stack and never returns into it. Application
+    // owns the form, so Vcl.Forms finalization destroys it and its marker after the Manager unit has finalized.
+    lForm := TForm.Create(Application);
+    lForm.Caption := 'Halt during install';
+    lPanel := TReentryPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+      RegisterReentryPanelAdapter]);
+    gReentryAdapterObserver :=
+      procedure
+      begin
+        Halt(cHaltDuringInstallExitCode);
+      end;
+    TAccessibilityManager.Install(Application, lRegistry);
+    Exit;
+  end;
+
+  lExitCode := RunManagerEventShutdownChild(cHaltDuringInstallChild);
+  Assert.AreEqual<DWORD>(cHaltDuringInstallExitCode, lExitCode,
+    'Halt from an install callout must exit with its own code, without a runtime error during finalization.');
 end;
 
 procedure TAccessibilityManagerTests.ApplicationScanInstallsFormShiftedByDestroyedForm;
@@ -7808,6 +8228,611 @@ begin
     lSecondForm.Free;
     lFirstForm.Free;
     lProbe.Free;
+  end;
+end;
+
+function CreateIdleSyncForm(out aButton: TButton): TForm;
+begin
+  Result := TForm.Create(nil);
+  aButton := TButton.Create(Result);
+  aButton.Parent := Result;
+  aButton.Caption := 'Initial action';
+  Result.HandleNeeded;
+  aButton.HandleNeeded;
+end;
+
+procedure RealizeIdleSyncProvider(aForm: TForm);
+var
+  lButtonProvider: IRawElementProviderSimple;
+  lRootProvider: IRawElementProviderSimple;
+begin
+  Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(aForm, lRootProvider),
+    'The form must be installed before its runtime properties are synchronized.');
+  lButtonProvider := SimpleProvider(FirstChildFragment(FragmentFromSimple(lRootProvider)));
+  Assert.IsTrue(lButtonProvider <> nil, 'The button provider must exist before its caption changes.');
+end;
+
+procedure DispatchApplicationIdle;
+var
+  lDone: Boolean;
+begin
+  lDone := True;
+  Application.OnIdle(Application, lDone);
+end;
+
+function IsIdleHandler(const aHandler: TIdleEvent; aProbe: TIdleProbe): Boolean;
+var
+  lExpected: TIdleEvent;
+begin
+  lExpected := aProbe.HandleIdle;
+  Result := (TMethod(aHandler).Code = TMethod(lExpected).Code) and (TMethod(aHandler).Data = TMethod(lExpected).Data);
+end;
+
+// Leaves no idle chain state behind: an uninstall with the framework's predecessor on top clears the chain.
+procedure ResetIdleChain(aPrevious: TIdleProbe; const aOriginalIdle: TIdleEvent);
+begin
+  Application.OnIdle := aPrevious.HandleIdle;
+  ResetManager;
+  Application.OnIdle := aOriginalIdle;
+end;
+
+procedure TAccessibilityManagerTests.IdleNonForwardingReplacementKeepsRuntimeSync;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lFirstButton: TButton;
+  lFirstForm: TForm;
+  lMine: TIdleProbe;
+  lOriginalIdle: TIdleEvent;
+  lSecondButton: TButton;
+  lSecondForm: TForm;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lMine := TIdleProbe.Create;
+  lFirstForm := nil;
+  lSecondForm := nil;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lFirstForm := CreateIdleSyncForm(lFirstButton);
+    TAccessibilityManager.Install(lFirstForm);
+    // The application replaces OnIdle without forwarding, as a main form's OnCreate often does.
+    Application.OnIdle := lMine.HandleIdle;
+
+    lSecondForm := CreateIdleSyncForm(lSecondButton);
+    TAccessibilityManager.Install(lSecondForm);
+    Assert.IsFalse(IsIdleHandler(Application.OnIdle, lMine), 'A form install must put the framework back on top.');
+    RealizeIdleSyncProvider(lSecondForm);
+    lSecondButton.Caption := 'Updated action';
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lMine.Calls, 'The non-forwarding replacement must be called once per idle event.');
+    Assert.AreEqual(0, lBase.Calls, 'A handler replaced without forwarding must not be called again.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls, 'Runtime synchronization must run again after the form install.');
+
+    lSecondButton.Caption := 'Second update';
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lMine.Calls, 'The replacement must be called once on the next idle event.');
+    Assert.AreEqual(0, lBase.Calls, 'The replaced handler must stay dropped on the next idle event.');
+    Assert.AreEqual(2, lApi.PropertyChangedCalls, 'Runtime synchronization must run on the next idle event.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lMine), 'Uninstall must hand OnIdle back to the replacement.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(3, lMine.Calls, 'The restored replacement must be called once.');
+    Assert.AreEqual(0, lBase.Calls, 'The restored replacement does not forward, so the replaced handler is not called.');
+
+    TAccessibilityManager.Install(lSecondForm);
+    Assert.IsFalse(IsIdleHandler(Application.OnIdle, lMine), 'A re-install must put the framework back on top.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(4, lMine.Calls, 'After a re-install the replacement must be called exactly once.');
+    Assert.AreEqual(0, lBase.Calls, 'After a re-install the replaced handler must not be called.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lMine), 'The final uninstall must leave the replacement on top.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    lSecondForm.Free;
+    lFirstForm.Free;
+    lMine.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleCoveringHandlersAreEachCalledOnce;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lFirstButton: TButton;
+  lFirstForm: TForm;
+  lFourthButton: TButton;
+  lFourthForm: TForm;
+  lInner: TIdleProbe;
+  lMine: TIdleProbe;
+  lOriginalIdle: TIdleEvent;
+  lOuter: TIdleProbe;
+  lSecondButton: TButton;
+  lSecondForm: TForm;
+  lThirdButton: TButton;
+  lThirdForm: TForm;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lInner := TIdleProbe.Create;
+  lOuter := TIdleProbe.Create;
+  lMine := TIdleProbe.Create;
+  lFirstForm := nil;
+  lSecondForm := nil;
+  lThirdForm := nil;
+  lFourthForm := nil;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lFirstForm := CreateIdleSyncForm(lFirstButton);
+    TAccessibilityManager.Install(lFirstForm);
+
+    // A forwarding handler covers the framework, then a form install retakes the top.
+    lInner.Prior := Application.OnIdle;
+    Application.OnIdle := lInner.HandleIdle;
+    lSecondForm := CreateIdleSyncForm(lSecondButton);
+    TAccessibilityManager.Install(lSecondForm);
+    RealizeIdleSyncProvider(lSecondForm);
+    lSecondButton.Caption := 'Updated action';
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lInner.Calls, 'The forwarding cover must be called once.');
+    Assert.AreEqual(1, lBase.Calls, 'The predecessor must be called once under a forwarding cover.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls, 'Runtime synchronization must run once under a forwarding cover.');
+
+    // A second forwarding cover: both covers stay in the chain, each called once.
+    lOuter.Prior := Application.OnIdle;
+    Application.OnIdle := lOuter.HandleIdle;
+    lThirdForm := CreateIdleSyncForm(lThirdButton);
+    TAccessibilityManager.Install(lThirdForm);
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lOuter.Calls, 'The second cover must be called once.');
+    Assert.AreEqual(2, lInner.Calls, 'The first cover must still be called once per idle event.');
+    Assert.AreEqual(2, lBase.Calls, 'The predecessor must still be called once per idle event.');
+
+    // Uninstall hands the top back to the latest cover; the framework handler stays a passive forwarder below it.
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lOuter), 'Uninstall must hand OnIdle back to the latest cover.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lOuter.Calls, 'After uninstall the latest cover must be called once.');
+    Assert.AreEqual(3, lInner.Calls, 'After uninstall the first cover must be reached once through the framework.');
+    Assert.AreEqual(3, lBase.Calls, 'After uninstall the predecessor must be reached once through the framework.');
+
+    // A re-install after the covered uninstall must not chain the framework handler to itself.
+    TAccessibilityManager.Install(lSecondForm);
+    Assert.IsFalse(IsIdleHandler(Application.OnIdle, lOuter), 'A re-install must put the framework back on top.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(3, lOuter.Calls, 'After a re-install the latest cover must be called once.');
+    Assert.AreEqual(4, lInner.Calls, 'After a re-install the first cover must be called once.');
+    Assert.AreEqual(4, lBase.Calls, 'After a re-install the predecessor must be called once.');
+
+    // A non-forwarding replacement drops every handler below it, the framework's original predecessor included.
+    Application.OnIdle := lMine.HandleIdle;
+    lFourthForm := CreateIdleSyncForm(lFourthButton);
+    TAccessibilityManager.Install(lFourthForm);
+    DispatchApplicationIdle;
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lMine.Calls, 'The non-forwarding replacement must be called once per idle event.');
+    Assert.AreEqual(3, lOuter.Calls, 'A cover replaced without forwarding must not be called again.');
+    Assert.AreEqual(4, lInner.Calls, 'A cover below a replaced cover must not be called again.');
+    Assert.AreEqual(4, lBase.Calls, 'The original predecessor below a non-forwarding replacement must not be called.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lMine), 'The final uninstall must leave the replacement on top.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    lFourthForm.Free;
+    lThirdForm.Free;
+    lSecondForm.Free;
+    lFirstForm.Free;
+    lMine.Free;
+    lOuter.Free;
+    lInner.Free;
+    lBase.Free;
+  end;
+end;
+
+function IsIdleMethod(const aHandler, aExpected: TIdleEvent): Boolean;
+begin
+  Result := (TMethod(aHandler).Code = TMethod(aExpected).Code) and (TMethod(aHandler).Data = TMethod(aExpected).Data);
+end;
+
+procedure TAccessibilityManagerTests.IdleCoveringHandlerExceptionLeavesChainUsable;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lCover: TIdleActionProbe;
+  lFirstButton: TButton;
+  lFirstForm: TForm;
+  lOriginalIdle: TIdleEvent;
+  lSecondButton: TButton;
+  lSecondForm: TForm;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lCover := TIdleActionProbe.Create;
+  lFirstForm := nil;
+  lSecondForm := nil;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lFirstForm := CreateIdleSyncForm(lFirstButton);
+    TAccessibilityManager.Install(lFirstForm);
+    lCover.Prior := Application.OnIdle;
+    Application.OnIdle := lCover.HandleIdle;
+    lSecondForm := CreateIdleSyncForm(lSecondButton);
+    TAccessibilityManager.Install(lSecondForm);
+    RealizeIdleSyncProvider(lSecondForm);
+
+    lCover.RaiseNext := True;
+    Assert.WillRaise(
+      procedure
+      begin
+        DispatchApplicationIdle;
+      end, EIdleProbeFailure, 'The covering handler''s exception must reach the caller.');
+    Assert.AreEqual(1, lCover.Calls, 'The raising cover must be called once.');
+    Assert.AreEqual(0, lBase.Calls, 'The cover raised before forwarding, so the predecessor is not called.');
+
+    lSecondButton.Caption := 'Updated action';
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lCover.Calls, 'The next idle event must call the cover once.');
+    Assert.AreEqual(1, lBase.Calls, 'The raised dispatch must not drop the predecessor.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls, 'Runtime synchronization must run on the next idle event.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(3, lCover.Calls, 'Each later idle event must call the cover once.');
+    Assert.AreEqual(2, lBase.Calls, 'Each later idle event must call the predecessor once.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleMethod(Application.OnIdle, lCover.HandleIdle), 'Uninstall must hand OnIdle back to the cover.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    lSecondForm.Free;
+    lFirstForm.Free;
+    lCover.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleCoveringHandlerCanReinstallDuringDispatch;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lCover: TIdleActionProbe;
+  lFirstButton: TButton;
+  lFirstForm: TForm;
+  lOriginalIdle: TIdleEvent;
+  lSecondButton: TButton;
+  lSecondForm: TForm;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lCover := TIdleActionProbe.Create;
+  lFirstForm := nil;
+  lSecondForm := nil;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lFirstForm := CreateIdleSyncForm(lFirstButton);
+    TAccessibilityManager.Install(lFirstForm);
+    lCover.Prior := Application.OnIdle;
+    Application.OnIdle := lCover.HandleIdle;
+    lSecondForm := CreateIdleSyncForm(lSecondButton);
+    TAccessibilityManager.Install(lSecondForm);
+
+    // The cover uninstalls and re-installs the second form while the framework's handler is dispatching to it.
+    lCover.BeforeForward :=
+      procedure
+      begin
+        TAccessibilityManager.Uninstall;
+        TAccessibilityManager.Install(lSecondForm);
+      end;
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lCover.Calls, 'The cover must be called once.');
+    Assert.AreEqual(1, lBase.Calls, 'The forwarding cover must still reach the predecessor once.');
+    Assert.IsFalse(IsIdleMethod(Application.OnIdle, lCover.HandleIdle),
+      'The install from inside the dispatch must leave the framework on top.');
+    Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount,
+      'Only the re-installed form must be installed after the dispatch.');
+
+    RealizeIdleSyncProvider(lSecondForm);
+    lSecondButton.Caption := 'Updated action';
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lCover.Calls, 'The next idle event must call the cover once.');
+    Assert.AreEqual(2, lBase.Calls, 'The next idle event must call the predecessor once.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls, 'Runtime synchronization must run for the re-installed form.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleMethod(Application.OnIdle, lCover.HandleIdle), 'Uninstall must hand OnIdle back to the cover.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    lSecondForm.Free;
+    lFirstForm.Free;
+    lCover.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleRestoredChainHandlerDropsHandlersAboveIt;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lButton: TButton;
+  lForms: array[0..3] of TForm;
+  i: Integer;
+  lLater: TIdleProbe;
+  lOriginalIdle: TIdleEvent;
+  lRestored: TIdleProbe;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lRestored := TIdleProbe.Create;
+  lLater := TIdleProbe.Create;
+  for i := Low(lForms) to High(lForms) do
+  begin
+    lForms[i] := nil;
+  end;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lForms[0] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[0]);
+    // Two forwarding covers, each displaced by a form install: the chain is base, restored, later.
+    lRestored.Prior := Application.OnIdle;
+    Application.OnIdle := lRestored.HandleIdle;
+    lForms[1] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[1]);
+    lLater.Prior := Application.OnIdle;
+    Application.OnIdle := lLater.HandleIdle;
+    lForms[2] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[2]);
+
+    // The application puts the earlier cover back, as it would before freeing the later cover's owner.
+    Application.OnIdle := lRestored.HandleIdle;
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lRestored.Calls, 'The restored cover must be called once.');
+    Assert.AreEqual(1, lBase.Calls, 'The restored cover forwards, so the base handler must be called once.');
+    Assert.AreEqual(0, lLater.Calls, 'The later cover is no longer reachable and must not be called.');
+
+    // The next form install retakes the top above the restored cover; the later cover must stay out of the chain.
+    lForms[3] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[3]);
+    Assert.IsFalse(IsIdleHandler(Application.OnIdle, lRestored), 'A form install must put the framework back on top.');
+    RealizeIdleSyncProvider(lForms[3]);
+    lButton.Caption := 'Updated action';
+    DispatchApplicationIdle;
+    Assert.AreEqual(0, lLater.Calls, 'The handler above the restored cover must never be called again.');
+    Assert.AreEqual(2, lRestored.Calls, 'The restored cover must be called once per idle event.');
+    Assert.AreEqual(2, lBase.Calls, 'The base handler must be called once per idle event.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls, 'Runtime synchronization must run once.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lRestored), 'Uninstall must hand OnIdle back to the restored cover.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(0, lLater.Calls, 'After uninstall the dropped cover must not be called.');
+    Assert.AreEqual(3, lRestored.Calls, 'After uninstall the restored cover must be called once.');
+    Assert.AreEqual(3, lBase.Calls, 'After uninstall the base handler must be reached once.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    for i := High(lForms) downto Low(lForms) do
+    begin
+      lForms[i].Free;
+    end;
+    lLater.Free;
+    lRestored.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleDroppedHandlersStayDroppedAfterUninstall;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lButton: TButton;
+  lCover: TIdleProbe;
+  lForms: array[0..2] of TForm;
+  i: Integer;
+  lOriginalIdle: TIdleEvent;
+  lReplacement: TIdleProbe;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lCover := TIdleProbe.Create;
+  lReplacement := TIdleProbe.Create;
+  for i := Low(lForms) to High(lForms) do
+  begin
+    lForms[i] := nil;
+  end;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lForms[0] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[0]);
+    lCover.Prior := Application.OnIdle;
+    Application.OnIdle := lCover.HandleIdle;
+    lForms[1] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[1]);
+    // A replacement that does not forward covers the forwarding cover and the base handler.
+    Application.OnIdle := lReplacement.HandleIdle;
+    lForms[2] := CreateIdleSyncForm(lButton);
+    TAccessibilityManager.Install(lForms[2]);
+
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lReplacement.Calls, 'The replacement must be called once.');
+    Assert.AreEqual(0, lCover.Calls, 'The handlers below a non-forwarding replacement must not be called.');
+    Assert.AreEqual(0, lBase.Calls, 'The base handler below a non-forwarding replacement must not be called.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lReplacement), 'Uninstall must hand OnIdle back to the replacement.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lReplacement.Calls, 'After uninstall the replacement must be called once.');
+
+    TAccessibilityManager.Install(lForms[2]);
+    Assert.IsFalse(IsIdleHandler(Application.OnIdle, lReplacement), 'A re-install must put the framework back on top.');
+    DispatchApplicationIdle;
+    DispatchApplicationIdle;
+    Assert.AreEqual(4, lReplacement.Calls, 'After a re-install the replacement must be called once per idle event.');
+    Assert.AreEqual(0, lCover.Calls, 'The dropped cover must never be called again.');
+    Assert.AreEqual(0, lBase.Calls, 'The dropped base handler must never be called again.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lReplacement),
+      'The final uninstall must hand OnIdle back to the replacement.');
+  finally
+    ResetIdleChain(lReplacement, lOriginalIdle);
+    for i := High(lForms) downto Low(lForms) do
+    begin
+      lForms[i].Free;
+    end;
+    lReplacement.Free;
+    lCover.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleForeignTopInChainIsCalledOnce;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lCover: TIdleProbe;
+  lFirstButton: TButton;
+  lFirstForm: TForm;
+  lOriginalIdle: TIdleEvent;
+  lSecondButton: TButton;
+  lSecondForm: TForm;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lCover := TIdleProbe.Create;
+  lFirstForm := nil;
+  lSecondForm := nil;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lFirstForm := CreateIdleSyncForm(lFirstButton);
+    TAccessibilityManager.Install(lFirstForm);
+    lCover.Prior := Application.OnIdle;
+    Application.OnIdle := lCover.HandleIdle;
+    lSecondForm := CreateIdleSyncForm(lSecondButton);
+    TAccessibilityManager.Install(lSecondForm);
+
+    // The application assigns the displaced cover again: the framework is reached through a top that is in its chain.
+    Application.OnIdle := lCover.HandleIdle;
+    DispatchApplicationIdle;
+    Assert.AreEqual(1, lCover.Calls, 'The foreign top in the chain must be called once per idle event.');
+    Assert.AreEqual(1, lBase.Calls, 'The base handler must be called once per idle event.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(2, lCover.Calls, 'The foreign top must be called once on the next idle event.');
+    Assert.AreEqual(2, lBase.Calls, 'The base handler must be called once on the next idle event.');
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lCover), 'Uninstall under a foreign top must leave it on top.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(3, lCover.Calls, 'After uninstall the foreign top must be called once.');
+    Assert.AreEqual(3, lBase.Calls, 'After uninstall the base handler must be reached once.');
+  finally
+    ResetIdleChain(lBase, lOriginalIdle);
+    lSecondForm.Free;
+    lFirstForm.Free;
+    lCover.Free;
+    lBase.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.IdleChainOverflowDropsOldestHandlers;
+const
+  cCoverCount = 40;
+  // The chain holds 32 handlers: the base handler and the first eight covers are dropped.
+  cFirstKept = 8;
+var
+  lApi: IManagerTestUiaApi;
+  lBase: TIdleProbe;
+  lBaseButton: TButton;
+  lBaseForm: TForm;
+  lButtons: array[0..Pred(cCoverCount)] of TButton;
+  lCovers: array[0..Pred(cCoverCount)] of TIdleProbe;
+  lExpected: Integer;
+  lForms: array[0..Pred(cCoverCount)] of TForm;
+  i: Integer;
+  lOriginalIdle: TIdleEvent;
+begin
+  ResetManager;
+  lOriginalIdle := Application.OnIdle;
+  lBase := TIdleProbe.Create;
+  lBaseForm := nil;
+  for i := 0 to Pred(cCoverCount) do
+  begin
+    lCovers[i] := TIdleProbe.Create;
+    lForms[i] := nil;
+  end;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Application.OnIdle := lBase.HandleIdle;
+    lBaseForm := CreateIdleSyncForm(lBaseButton);
+    TAccessibilityManager.Install(lBaseForm);
+    for i := 0 to Pred(cCoverCount) do
+    begin
+      lCovers[i].Prior := Application.OnIdle;
+      Application.OnIdle := lCovers[i].HandleIdle;
+      lForms[i] := CreateIdleSyncForm(lButtons[i]);
+      TAccessibilityManager.Install(lForms[i]);
+    end;
+
+    DispatchApplicationIdle;
+    Assert.AreEqual(0, lBase.Calls, 'The oldest handler past the capacity must be dropped.');
+    for i := 0 to Pred(cCoverCount) do
+    begin
+      if i < cFirstKept then
+      begin
+        lExpected := 0;
+      end else begin
+        lExpected := 1;
+      end;
+      Assert.AreEqual(lExpected, lCovers[i].Calls, Format('Cover %d must be called %d time(s).', [i, lExpected]));
+    end;
+
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue(IsIdleHandler(Application.OnIdle, lCovers[Pred(cCoverCount)]),
+      'Uninstall must hand OnIdle back to the newest cover.');
+    DispatchApplicationIdle;
+    Assert.AreEqual(0, lBase.Calls, 'The dropped base handler must not be called after uninstall.');
+    Assert.AreEqual(0, lCovers[Pred(cFirstKept)].Calls, 'A dropped cover must not be called after uninstall.');
+    Assert.AreEqual(2, lCovers[cFirstKept].Calls, 'The oldest kept cover must be reached once after uninstall.');
+    Assert.AreEqual(2, lCovers[Pred(cCoverCount)].Calls, 'The newest cover must be called once after uninstall.');
+  finally
+    ResetIdleChain(lCovers[cFirstKept], lOriginalIdle);
+    for i := Pred(cCoverCount) downto 0 do
+    begin
+      lForms[i].Free;
+      lCovers[i].Free;
+    end;
+    lBaseForm.Free;
+    lBase.Free;
   end;
 end;
 

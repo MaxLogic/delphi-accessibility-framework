@@ -2,6 +2,7 @@
 
 ## 2026-11-20
 ### Fixed
+- NVDA announces the newly focused cell or row once when arrow keys move within a TStringGrid.
 - If the named-pipe agent bridge fails to wait for VCL capture, it cancels pending commands and reports whether the command was skipped or may have run.
 - After `Install(Application)`, UI Automation announces regular VCL tooltips on observed forms when they first show or the text changes. Timer refreshes stay silent until cancellation. Control balloons announce once the popup appears.
 - NVDA announces VCL action-menu items once per selection without a preceding "unknown".

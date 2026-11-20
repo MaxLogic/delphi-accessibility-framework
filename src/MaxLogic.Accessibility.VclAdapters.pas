@@ -43,6 +43,7 @@ type
   public
     class function CreateDefaultRegistry: IAccessibilityAdapterRegistry; static;
     class procedure RegisterDefaultAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
+    class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
   end;
 
   TAccessibilityVclProviderBuilder = record
@@ -6018,6 +6019,14 @@ begin
   aRegistry.RegisterAdapter(TCustomStatusBar, TStatusBarAdapter.Create);
   aRegistry.RegisterAdapter(TGraphicControl, TExplicitTextAdapter.Create);
   aRegistry.RegisterAdapter(TStringGrid, TStringGridAdapter.Create);
+end;
+
+class function TAccessibilityVclAdapters.UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean;
+var
+  lNode: IAccessibilityProviderNodeInternal;
+begin
+  Result := Supports(aProvider, IAccessibilityProviderNodeInternal, lNode) and
+    (lNode.ProviderObject is TAccessibilityStringGridProvider);
 end;
 
 class function TAccessibilityVclProviderBuilder.BuildForm(aForm: TCustomForm;

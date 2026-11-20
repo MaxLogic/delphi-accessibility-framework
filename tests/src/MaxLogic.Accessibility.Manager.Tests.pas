@@ -497,6 +497,17 @@ type
     [Test]
     procedure FormInstallRaisesGridCellFocusEventAfterStringGridArrowKey;
     [Test]
+    [Category('AccessibilityManager,GridNavigationNotification')]
+    [TestCase('Cell Down', 'false,true,40,0,2,1,1')]
+    [TestCase('Cell Right into blank', 'false,true,39,1,1,1,1')]
+    [TestCase('Row Down into blank', 'true,true,40,0,2,1,1')]
+    [TestCase('Cell Down with no UIA clients', 'false,false,40,0,2,1,1')]
+    [TestCase('Cell Left boundary', 'false,true,37,0,1,0,1')]
+    [TestCase('Row Up boundary', 'true,true,38,0,1,0,1')]
+    [TestCase('Down boundary after assigning Row', 'false,true,40,0,2,0,2')]
+    procedure StringGridArrowKeyPublishesFocusOnlyOnMovement(aRowSelect, aUiaClients: Boolean;
+      aKey, aExpectedCol, aExpectedRow, aExpectedEvents, aStartRow: Integer);
+    [Test]
     procedure FormInstallRaisesStringGridRowFocusNotificationForRowSelect;
     [Test]
     procedure FormInstallSkipsStringGridFocusTextWhenNoUiaClients;
@@ -14308,6 +14319,61 @@ begin
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lForm.Free;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.StringGridArrowKeyPublishesFocusOnlyOnMovement(aRowSelect,
+  aUiaClients: Boolean; aKey, aExpectedCol, aExpectedRow, aExpectedEvents, aStartRow: Integer);
+var
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(aUiaClients);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+    lGrid.ColCount := 2;
+    lGrid.RowCount := 3;
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 1;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end else begin
+      lGrid.Cells[0, 2] := 'Next cell';
+    end;
+    lGrid.Cells[0, 1] := 'First cell';
+    lGrid.Col := 0;
+    lGrid.Row := 1;
+    lForm.ActiveControl := lGrid;
+    TAccessibilityManager.Install(lForm);
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.IsTrue(lGrid.Focused, 'The grid must own keyboard focus before the arrow key.');
+    lGrid.Row := aStartRow;
+    lWinEvents := TWinEventRecorder.Create;
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+
+    lGrid.Perform(WM_KEYDOWN, aKey, 0);
+
+    Assert.AreEqual(aExpectedCol, lGrid.Col, 'VCL destination column.');
+    Assert.AreEqual(aExpectedRow, lGrid.Row, 'VCL destination row.');
+    Assert.AreEqual(aExpectedEvents, lWinEvents.CallCount, 'One focus WinEvent per changed item.');
+    if aExpectedEvents = 1 then
+    begin
+      Assert.IsTrue(lWinEvents.LastEventWasClientFocus(lGrid.Handle),
+        'The grid HWND must raise EVENT_OBJECT_FOCUS for OBJID_CLIENT and CHILDID_SELF.');
+    end;
+  finally
+    ResetManager;
+    lForm.Free;
   end;
 end;
 

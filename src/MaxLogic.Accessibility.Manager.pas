@@ -289,7 +289,8 @@ type
     function NativeListBoxShouldHandleNavigationMessage(const aMessage: TMessage): Boolean;
     function NativeFocusUsesOnlyNativeStateEvents: Boolean;
     procedure NotifyListBoxSelectionMayHaveChanged;
-    procedure MaybeRaiseGridFocusChanged;
+    function CanPublishStringGridFocus: Boolean;
+    procedure MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
     procedure MaybeRaiseListBoxFocusChanged;
     procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
     procedure MaybeRaiseRadioNavigationChanged(aPreviousRadio: TRadioButton);
@@ -3634,11 +3635,27 @@ begin
   fProviderNativeWindowHandleCheckValid := False;
 end;
 
-procedure TAccessibilityControlWindowHook.MaybeRaiseGridFocusChanged;
+function TAccessibilityControlWindowHook.CanPublishStringGridFocus: Boolean;
 begin
-  if GridCellChanged then
+  Result := (fControl <> nil) and fControl.Focused and TAccessibilityVclAdapters.UsesStringGridProvider(fProvider);
+end;
+
+procedure TAccessibilityControlWindowHook.MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
+begin
+  if (not aUiaClientsListening and not CanPublishStringGridFocus) or not GridCellChanged then
+  begin
+    Exit;
+  end;
+
+  if aUiaClientsListening then
   begin
     RaiseGridFocusChanged;
+  end;
+
+  if CanPublishStringGridFocus then
+  begin
+    // MSAA clients resolve the current virtual item through the grid's accFocus.
+    NotifyAccessibilityWinEvent(EVENT_OBJECT_FOCUS, fControl.Handle, cMsaaObjIdClient, CHILDID_SELF);
   end;
 end;
 
@@ -4218,6 +4235,11 @@ begin
   end;
   lIsGridNavigationMessage := fProviderIsGrid and (aMessage.Msg = WM_KEYDOWN) and
     IsGridNavigationKey(aMessage.WParam);
+  if lIsGridNavigationMessage and CanPublishStringGridFocus then
+  begin
+    // Programmatic Row and Col changes can precede the next keyboard message.
+    InitializeGridCellTracking;
+  end;
   lListBoxSelectionMayChange := (fControl is TCustomListBox) and
     ListBoxMessageMayChangeSelection(aMessage);
   lIsListBoxSelectionMessage := (fControl is TCustomListBox) and
@@ -4344,6 +4366,10 @@ begin
         lUiaOnlyClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
         if not lUiaOnlyClientsListening then
         begin
+          if lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) then
+          begin
+            MaybeRaiseGridFocusChanged(False);
+          end;
           Exit;
         end;
       end;
@@ -4390,7 +4416,7 @@ begin
 
       if lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) then
       begin
-        MaybeRaiseGridFocusChanged;
+        MaybeRaiseGridFocusChanged(True);
       end;
 
       if lIsListBoxSelectionMessage then

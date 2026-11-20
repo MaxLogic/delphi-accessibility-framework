@@ -3,6 +3,9 @@ unit MaxLogic.Accessibility.AgentBridge;
 interface
 
 uses
+{$IFDEF DEBUG}
+  System.SyncObjs,
+{$ENDIF}
   MaxLogic.Accessibility.UIAutomationCore;
 
 type
@@ -13,18 +16,25 @@ type
     class procedure SetMutationEnabled(aValue: Boolean); static;
   end;
 
+{$IFDEF DEBUG}
+  TAgentBridgeCompletionEventClass = class of TEvent;
+{$ENDIF}
+
   TAccessibilityAgentBridgeInternals = record
   public
     class function ExecuteTransportRequest(const aRequestJson: string): string; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
+{$IFDEF DEBUG}
+    class procedure SetCaptureCompletionEventClass(aEventClass: TAgentBridgeCompletionEventClass); static;
+{$ENDIF}
   end;
 
 implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.Generics.Defaults, System.JSON,
-  System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  {$IFNDEF DEBUG}System.SyncObjs,{$ENDIF} System.SysUtils, System.Types, System.TypInfo, System.Variants,
   Winapi.Messages, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms,
   Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager,
@@ -3694,42 +3704,160 @@ begin
   end;
 end;
 
-procedure SynchronizeBridgeCapture(const aCapture: TThreadProcedure);
+{$IFDEF DEBUG}
 var
-  lCaptureException: TObject;
-  lCompleted: TEvent;
-begin
-  lCaptureException := nil;
-  lCompleted := TEvent.Create(nil, True, False, '');
-  try
-    TThread.ForceQueue(nil,
-      procedure
-      begin
-        try
-          try
-            aCapture();
-          except
-            lCaptureException := AcquireExceptionObject;
-          end;
-        finally
-          lCompleted.SetEvent;
-        end;
-      end);
+  gCaptureCompletionEventClass: TAgentBridgeCompletionEventClass;
 
-    // VCL's default wake posts to Application.Handle, which can be zero in a console host.
-    // Post after enqueueing so an idle ShowModal loop wakes and finds the pending capture.
-    if not PostThreadMessage(MainThreadID, WM_NULL, 0, 0) then
+class procedure TAccessibilityAgentBridgeInternals.SetCaptureCompletionEventClass(
+  aEventClass: TAgentBridgeCompletionEventClass);
+begin
+  gCaptureCompletionEventClass := aEventClass;
+end;
+{$ENDIF}
+
+type
+  TAgentBridgeCaptureState = (abcsPending, abcsRunning, abcsCancelled);
+
+  IAgentBridgeCapture = interface
+    ['{9BC9A23E-B7DC-4FEA-81A2-54AF2054E039}']
+    procedure Run;
+    function WaitForCompletion: string;
+    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+  end;
+
+  TAgentBridgeCapture = class(TInterfacedObject, IAgentBridgeCapture)
+  private
+    fCaptureException: TObject;
+    fCaptureTicks: Int64;
+    fCompleted: TEvent;
+    fRequest: TJSONObject;
+    fResponse: TJSONObject;
+    fState: Integer;
+    fSynchronizedTicks: Int64;
+    fThreadId: Cardinal;
+  public
+    constructor Create(var aRequest: TJSONObject);
+    destructor Destroy; override;
+    procedure Run;
+    function WaitForCompletion: string;
+    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+  end;
+
+constructor TAgentBridgeCapture.Create(var aRequest: TJSONObject);
+{$IFDEF DEBUG}
+var
+  lEventClass: TAgentBridgeCompletionEventClass;
+{$ENDIF}
+begin
+  inherited Create;
+{$IFDEF DEBUG}
+  lEventClass := gCaptureCompletionEventClass;
+  if lEventClass = nil then
+  begin
+    lEventClass := TEvent;
+  end;
+  fCompleted := lEventClass.Create(nil, True, False, '');
+{$ELSE}
+  fCompleted := TEvent.Create(nil, True, False, '');
+{$ENDIF}
+  fState := Ord(abcsPending);
+  fRequest := aRequest;
+  aRequest := nil;
+end;
+
+destructor TAgentBridgeCapture.Destroy;
+begin
+  fCaptureException.Free;
+  fResponse.Free;
+  fRequest.Free;
+  fCompleted.Free;
+  inherited Destroy;
+end;
+
+procedure TAgentBridgeCapture.Run;
+var
+  lStartedTicks: Int64;
+begin
+  try
+    if TInterlocked.CompareExchange(fState, Ord(abcsRunning), Ord(abcsPending)) <> Ord(abcsPending) then
     begin
-      OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
+      Exit;
     end;
-    lCompleted.WaitFor(INFINITE);
-    if lCaptureException <> nil then
-    begin
-      raise lCaptureException;
+    try
+      lStartedTicks := TStopwatch.GetTimeStamp;
+      fResponse := CaptureBridgeResponse(fRequest, fCaptureTicks, fThreadId);
+      fSynchronizedTicks := TStopwatch.GetTimeStamp - lStartedTicks; //PALOFF WARN52 same-width tick arithmetic
+    except
+      fCaptureException := AcquireExceptionObject;
     end;
   finally
-    lCompleted.Free;
+    fCompleted.SetEvent;
   end;
+end;
+
+function TAgentBridgeCapture.WaitForCompletion: string;
+begin
+  if fCompleted.WaitFor(INFINITE) = TWaitResult.wrSignaled then
+  begin
+    Exit('');
+  end;
+
+  // Only a pending capture can be cancelled. A running capture keeps its inputs until Run returns.
+  if TInterlocked.CompareExchange(fState, Ord(abcsCancelled), Ord(abcsPending)) = Ord(abcsPending) then
+  begin
+    Result := 'Agent bridge could not wait for VCL capture completion. The command was not run.';
+  end else begin
+    Result := 'Agent bridge could not wait for VCL capture completion. The command may have run.';
+  end;
+end;
+
+function TAgentBridgeCapture.TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64;
+  out aThreadId: Cardinal): TJSONObject;
+var
+  lException: TObject;
+begin
+  if fCaptureException <> nil then
+  begin
+    lException := fCaptureException;
+    fCaptureException := nil;
+    raise lException;
+  end;
+  aCaptureTicks := fCaptureTicks;
+  aSynchronizedTicks := fSynchronizedTicks;
+  aThreadId := fThreadId;
+  Result := fResponse;
+  fResponse := nil;
+end;
+
+function SynchronizeBridgeCapture(var aRequest: TJSONObject; out aCaptureTicks, aSynchronizedTicks: Int64;
+  out aThreadId: Cardinal): TJSONObject;
+var
+  lCapture: IAgentBridgeCapture;
+  lFailureMessage: string;
+begin
+  // The queue and the pipe worker share ownership, including after a failed wait.
+  lCapture := TAgentBridgeCapture.Create(aRequest);
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      lCapture.Run;
+    end);
+
+  // VCL's default wake posts to Application.Handle, which can be zero in a console host.
+  // Post after enqueueing so an idle ShowModal loop wakes and finds the pending capture.
+  if not PostThreadMessage(MainThreadID, WM_NULL, 0, 0) then
+  begin
+    OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
+  end;
+  lFailureMessage := lCapture.WaitForCompletion;
+  if lFailureMessage <> '' then
+  begin
+    aCaptureTicks := 0;
+    aSynchronizedTicks := 0;
+    aThreadId := 0;
+    Exit(FailureJson('exception', lFailureMessage));
+  end;
+  Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
 end;
 
 function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean): string;
@@ -3751,13 +3879,8 @@ begin
     begin
       if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
       begin
-        SynchronizeBridgeCapture(
-          procedure
-          begin
-            lPhaseStartedTicks := TStopwatch.GetTimeStamp;
-            lResponse := CaptureBridgeResponse(lRequest, lTicks[btpCapture], lThreadIds[btpCapture]);
-            lTicks[btpSynchronized] := TStopwatch.GetTimeStamp - lPhaseStartedTicks;
-          end);
+        lResponse := SynchronizeBridgeCapture(lRequest, lTicks[btpCapture], lTicks[btpSynchronized],
+          lThreadIds[btpCapture]);
       end else begin
         lPhaseStartedTicks := TStopwatch.GetTimeStamp;
         lResponse := CaptureBridgeResponse(lRequest, lTicks[btpCapture], lThreadIds[btpCapture]);

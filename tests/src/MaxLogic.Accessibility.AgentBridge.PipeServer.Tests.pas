@@ -3,13 +3,34 @@ unit MaxLogic.Accessibility.AgentBridge.PipeServer.Tests;
 interface
 
 uses
+{$IFDEF DEBUG}
+  System.SyncObjs,
+{$ENDIF}
   DUnitX.TestFramework;
 
 type
   [TestFixture]
   [Category('AgentBridge')]
   TAccessibilityAgentBridgePipeServerTests = class
+{$IFDEF DEBUG}
+  private
+    fFailedWaitClicks: Integer;
+    fFailedWaitClickWait: TWaitResult;
+    fFailedWaitReleasesDuringClick: Integer;
+    fFailedWaitResponseReceived: TEvent;
+    fFailedWaitStarted: TEvent;
+    procedure CountFailedWaitClick(aSender: TObject);
+    procedure CheckCaptureWaitFailure(aCaptureStarted: Boolean);
+{$ENDIF}
   public
+{$IFDEF DEBUG}
+    [Test]
+    [Category('AgentBridge,AgentBridgeFailedCaptureWait')]
+    procedure PipeCaptureWaitFailureCancelsPendingCapture;
+    [Test]
+    [Category('AgentBridge,AgentBridgeFailedCaptureWait')]
+    procedure PipeCaptureWaitFailureKeepsRunningCaptureAlive;
+{$ENDIF}
     [Test]
     procedure LargeRequestReadDoesNotResizeBufferPerByte;
     [Test]
@@ -29,7 +50,8 @@ type
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.JSON, System.SyncObjs, System.SysUtils, Winapi.Messages, Winapi.Windows,
+  System.Classes, System.Diagnostics, System.JSON, {$IFNDEF DEBUG}System.SyncObjs,{$ENDIF} System.SysUtils,
+  Winapi.Messages, Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.PipeServer,
   MaxLogic.Accessibility.Diagnostics;
@@ -724,6 +746,231 @@ begin
     lDone.Free;
   end;
 end;
+
+{$IFDEF DEBUG}
+type
+  TFailedCaptureEvent = class(TEvent)
+  public
+    class var fCaptureStarted: TEvent;
+    class var fDispatches: Integer;
+    class var fDispatchError: string;
+    class var fReleases: Integer;
+    class var fWaits: Integer;
+    class var fStartedWait: TWaitResult;
+    destructor Destroy; override;
+    function WaitFor(aTimeout: Cardinal): TWaitResult; overload; override;
+  end;
+
+destructor TFailedCaptureEvent.Destroy;
+begin
+  Inc(fReleases);
+  inherited Destroy;
+end;
+
+function TFailedCaptureEvent.WaitFor(aTimeout: Cardinal): TWaitResult;
+begin
+  Inc(fWaits);
+  if fCaptureStarted <> nil then
+  begin
+    fStartedWait := fCaptureStarted.WaitFor(5000);
+  end;
+  Result := TWaitResult.wrError;
+end;
+
+function GuardFailedWaitCapture(const aCapture: TThreadProcedure): TThreadProcedure;
+begin
+  Result :=
+    procedure
+    begin
+      Inc(TFailedCaptureEvent.fDispatches);
+      // Report premature destruction without dereferencing a freed test object.
+      if TFailedCaptureEvent.fReleases = 0 then
+      begin
+        try
+          aCapture();
+        except
+          on lException: Exception do
+          begin
+            TFailedCaptureEvent.fDispatchError := lException.ClassName + ': ' + lException.Message;
+          end;
+        end;
+      end;
+    end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.CountFailedWaitClick(aSender: TObject);
+begin
+  Inc(fFailedWaitClicks);
+  if fFailedWaitStarted <> nil then
+  begin
+    fFailedWaitStarted.SetEvent;
+    fFailedWaitClickWait := fFailedWaitResponseReceived.WaitFor(5000);
+    fFailedWaitReleasesDuringClick := TFailedCaptureEvent.fReleases;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.CheckCaptureWaitFailure(aCaptureStarted: Boolean);
+const
+  cRequest = '{"cmd":"control.click","target":{"formName":"FailedCaptureWaitForm",' +
+    '"controlName":"FailedCaptureWaitButton"}}';
+var
+  lButton: TButton;
+  lClient: TThread;
+  lForm: TForm;
+  lPipe: THandle;
+  lPipeName: string;
+  lErrorMessage: string;
+  lReleasesWhileQueuedOrRunning: Integer;
+  lResponse: string;
+
+  procedure StartClient;
+  begin
+    fFailedWaitResponseReceived.ResetEvent;
+    lClient := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        lResponse := ExchangePipeLine(lPipe, cRequest);
+        fFailedWaitResponseReceived.SetEvent;
+      end);
+    lClient.FreeOnTerminate := False;
+    lClient.Start;
+  end;
+
+  procedure CheckClient;
+  begin
+    Assert.AreEqual(DWORD(WAIT_OBJECT_0), WaitForSingleObject(lClient.Handle, 5000),
+      'The pipe client did not finish receiving its response.');
+    Assert.IsNull(lClient.FatalException);
+  end;
+
+begin
+  TFailedCaptureEvent.fDispatches := 0;
+  TFailedCaptureEvent.fDispatchError := '';
+  TFailedCaptureEvent.fReleases := 0;
+  TFailedCaptureEvent.fWaits := 0;
+  TFailedCaptureEvent.fStartedWait := TWaitResult.wrError;
+  fFailedWaitClicks := 0;
+  fFailedWaitClickWait := TWaitResult.wrError;
+  fFailedWaitReleasesDuringClick := -1;
+  Assert.IsFalse(Assigned(TThread.OnSynchronize), 'The test requires the RTL queue hook to be available.');
+  fFailedWaitResponseReceived := TEvent.Create(nil, True, False, '');
+  try
+    if aCaptureStarted then
+    begin
+      fFailedWaitStarted := TEvent.Create(nil, True, False, '');
+    end;
+    lForm := TForm.Create(nil);
+    try
+      lForm.Name := 'FailedCaptureWaitForm';
+      lButton := TButton.Create(lForm);
+      lButton.Name := 'FailedCaptureWaitButton';
+      lButton.OnClick := CountFailedWaitClick;
+      lButton.Parent := lForm;
+      lForm.Show;
+      lPipeName := Format('MaxLogicA11yBridgeFailedCaptureWait.%d.%d', [GetCurrentProcessId, GetTickCount]);
+      lClient := nil;
+      lPipe := INVALID_HANDLE_VALUE;
+      TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+      try
+        lPipe := OpenPipe(lPipeName);
+        TAccessibilityAgentBridge.SetMutationEnabled(True);
+        TFailedCaptureEvent.fCaptureStarted := fFailedWaitStarted;
+        TAccessibilityAgentBridgeInternals.SetCaptureCompletionEventClass(TFailedCaptureEvent);
+        TThread.OnSynchronize :=
+          procedure(aThreadId: TThreadID; var aQueueEvent, aForceQueue: Boolean;
+            var aMethod: TThreadMethod; var aProcedure: TThreadProcedure)
+          begin
+            if aQueueEvent and aForceQueue and Assigned(aProcedure) then
+            begin
+              aProcedure := GuardFailedWaitCapture(aProcedure);
+            end;
+          end;
+        try
+          StartClient;
+          if aCaptureStarted then
+          begin
+            PumpUntilSignaled(fFailedWaitResponseReceived, 5000, 'No pipe response while running the capture.');
+            CheckClient;
+            Assert.AreEqual(Ord(TWaitResult.wrSignaled), Ord(TFailedCaptureEvent.fStartedWait),
+              'The click must start before the injected wait fails.');
+            Assert.AreEqual(Ord(TWaitResult.wrSignaled), Ord(fFailedWaitClickWait),
+              'The response must arrive before the running click returns.');
+            lReleasesWhileQueuedOrRunning := fFailedWaitReleasesDuringClick;
+            Assert.AreEqual(1, fFailedWaitClicks);
+          end else begin
+            // Do not pump the VCL queue until the pipe client has received the error.
+            CheckClient;
+            Assert.AreEqual(0, TFailedCaptureEvent.fDispatches);
+            lReleasesWhileQueuedOrRunning := TFailedCaptureEvent.fReleases;
+          end;
+          CheckSynchronize;
+
+          Assert.AreEqual('false', ResponseText(lResponse, 'ok'), lResponse);
+          Assert.AreEqual('exception', ResponseText(lResponse, 'errorCode'), lResponse);
+          Assert.AreEqual(1, TFailedCaptureEvent.fWaits);
+          Assert.AreEqual(0, lReleasesWhileQueuedOrRunning, 'The callback must still own the completion event.');
+          Assert.AreEqual(1, TFailedCaptureEvent.fDispatches);
+          Assert.AreEqual('', TFailedCaptureEvent.fDispatchError);
+          Assert.AreEqual(1, TFailedCaptureEvent.fReleases, 'Dispatch must release the completion event once.');
+
+          if aCaptureStarted then
+          begin
+            Assert.AreEqual('Agent bridge could not wait for VCL capture completion. The command may have run.',
+              ResponseText(lResponse, 'message'), lResponse);
+          end else begin
+            Assert.AreEqual(0, fFailedWaitClicks, 'A cancelled capture must not run the click.');
+            lErrorMessage := ResponseText(lResponse, 'message');
+          end;
+        finally
+          CancelAndJoinWorker(lClient, True);
+          CheckSynchronize;
+          TThread.OnSynchronize := nil;
+          TAccessibilityAgentBridgeInternals.SetCaptureCompletionEventClass(nil);
+        end;
+
+        if not aCaptureStarted then
+        begin
+          StartClient;
+          PumpUntilSignaled(fFailedWaitResponseReceived, 5000, 'No pipe response for the positive control.');
+          CheckClient;
+          Assert.AreEqual('true', ResponseText(lResponse, 'ok'), lResponse);
+          Assert.AreEqual(1, fFailedWaitClicks, 'The same request should click once after resetting the seam.');
+          Assert.AreEqual('Agent bridge could not wait for VCL capture completion. The command was not run.',
+            lErrorMessage);
+        end;
+      finally
+        CancelAndJoinWorker(lClient, True);
+        TAccessibilityAgentBridge.SetMutationEnabled(False);
+        try
+          // Keep the client connected until stop so the server stays on this pipe instance.
+          StopPipeServerBounded;
+        finally
+          if lPipe <> INVALID_HANDLE_VALUE then
+          begin
+            CloseHandle(lPipe);
+          end;
+        end;
+      end;
+    finally
+      lForm.Free;
+    end;
+  finally
+    TFailedCaptureEvent.fCaptureStarted := nil;
+    FreeAndNil(fFailedWaitStarted);
+    FreeAndNil(fFailedWaitResponseReceived);
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PipeCaptureWaitFailureCancelsPendingCapture;
+begin
+  CheckCaptureWaitFailure(False);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PipeCaptureWaitFailureKeepsRunningCaptureAlive;
+begin
+  CheckCaptureWaitFailure(True);
+end;
+{$ENDIF}
 
 procedure TAccessibilityAgentBridgePipeServerTests.SynchronousPipeClickWaitsForModalDismissal;
 var

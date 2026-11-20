@@ -20,9 +20,15 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Variants, Winapi.ActiveX, MaxLogic.Accessibility.ProviderCore;
+  System.Classes, System.Math, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX,
+  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls, Vcl.Forms,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text;
 
 type
+  TActionBarAccess = class(TCustomActionBar);
+  TActionMenuBarAccess = class(TCustomActionMenuBar);
+
   TAccessibilityMsaaProvider = class(TInterfacedObject, IDispatch, IAccessible)
   private
     fChildAccess: IAccessibilityProviderChildAccess;
@@ -30,6 +36,9 @@ type
     fGeometryAccess: IAccessibilityProviderGeometryAccess;
     fProvider: IRawElementProviderSimple;
     fRootAccess: IAccessibilityProviderRootAccess;
+    function ActionBar: TCustomActionBar;
+    function ActionBarItem(const aChild: OleVariant): TCustomActionControl;
+    function ActionBarDefaultItem(const aChild: OleVariant): TCustomActionControl;
     function ChildAccess: IAccessibilityProviderChildAccess;
     function DirectAccess: IAccessibilityProviderDirectAccess;
     function Fragment: IRawElementProviderFragment;
@@ -135,6 +144,82 @@ end;
 const
   cTabDefaultAction = 'Switch';
 
+resourcestring
+  rsExecuteMenuItem = 'Execute';
+  rsOpenSubmenu = 'Open';
+
+function TryGetChildId(const aChild: OleVariant; out aId: Integer): Boolean;
+var
+  lData: PVarData;
+  lValue: Double;
+begin
+  Result := False;
+  aId := CHILDID_SELF;
+  if not VarIsNumeric(aChild) then
+  begin
+    Exit;
+  end;
+
+  lData := FindVarData(aChild);
+  if lData.VType in [varSingle, varDouble] then
+  begin
+    // Classify the stored value before loading a NaN into floating-point arithmetic.
+    if lData.VType = varSingle then
+    begin
+      if IsNan(lData.VSingle) or IsInfinite(lData.VSingle) then
+      begin
+        Exit;
+      end;
+      lValue := lData.VSingle;
+    end else begin
+      if IsNan(lData.VDouble) or IsInfinite(lData.VDouble) then
+      begin
+        Exit;
+      end;
+      lValue := lData.VDouble;
+    end;
+    if (lValue < Low(Integer)) or (lValue > High(Integer)) or (Frac(lValue) <> 0) then
+    begin
+      Exit;
+    end;
+    aId := Trunc(lValue);
+    Exit(True);
+  end;
+
+  case lData.VType of
+    varCurrency:
+      if (lData.VCurrency < Low(Integer)) or (lData.VCurrency > High(Integer)) then
+      begin
+        Exit;
+      end;
+    varUInt32:
+      if lData.VUInt32 > Cardinal(High(Integer)) then
+      begin
+        Exit;
+      end;
+    varInt64:
+      if (lData.VInt64 < Low(Integer)) or (lData.VInt64 > High(Integer)) then
+      begin
+        Exit;
+      end;
+    varUInt64:
+      if lData.VUInt64 > UInt64(High(Integer)) then
+      begin
+        Exit;
+      end;
+  end;
+  try
+    aId := Integer(aChild);
+    Result := aChild = aId;
+  except
+    on EVariantError do
+    begin
+      // Automation clients can supply numeric values outside the child-ID range.
+      aId := CHILDID_SELF;
+    end;
+  end;
+end;
+
 constructor TAccessibilityMsaaProvider.Create(const aProvider: IRawElementProviderSimple);
 begin
   inherited Create;
@@ -143,6 +228,110 @@ begin
   Supports(fProvider, IAccessibilityProviderDirectAccess, fDirectAccess);
   Supports(fProvider, IAccessibilityProviderGeometryAccess, fGeometryAccess);
   Supports(fProvider, IAccessibilityProviderRootAccess, fRootAccess);
+end;
+
+function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;
+var
+  lControl: TWinControl;
+  lHwnd: HWND;
+begin
+  Result := nil;
+  // The manager exposes the selected action-bar item as a window-root provider.
+  if (fRootAccess = nil) or (fDirectAccess = nil) or
+    (ProviderIntProperty(UIA_ControlTypePropertyId, 0) <> UIA_MenuItemControlTypeId) or
+    not fDirectAccess.TryGetNativeWindowHandle(lHwnd) or
+    (GetWindowThreadProcessId(lHwnd, nil) <> GetCurrentThreadId) then
+  begin
+    Exit;
+  end;
+
+  lControl := FindControl(lHwnd);
+  if (lControl is TCustomActionBar) and not (csDestroying in lControl.ComponentState) then
+  begin
+    Result := TCustomActionBar(lControl);
+  end;
+end;
+
+function TAccessibilityMsaaProvider.ActionBarItem(const aChild: OleVariant): TCustomActionControl;
+var
+  lBar: TCustomActionBar;
+  lChildId: Integer;
+begin
+  Result := nil;
+  if not TryGetChildId(aChild, lChildId) or (lChildId <= CHILDID_SELF) then
+  begin
+    Exit;
+  end;
+
+  // VCL reports ActionClient.Index + 1 in its OBJID_CLIENT focus event.
+  lBar := ActionBar;
+  if lBar <> nil then
+  begin
+    Result := lBar.ActionControls[Pred(lChildId)];
+  end;
+end;
+
+function TAccessibilityMsaaProvider.ActionBarDefaultItem(const aChild: OleVariant): TCustomActionControl;
+var
+  lBar: TCustomActionBar;
+  lClient: TActionClientItem;
+begin
+  if not SelfChild(aChild) then
+  begin
+    Exit(ActionBarItem(aChild));
+  end;
+
+  Result := nil;
+  lBar := ActionBar;
+  if lBar = nil then
+  begin
+    Exit;
+  end;
+  if lBar is TCustomActionMenuBar then
+  begin
+    lClient := TActionMenuBarAccess(lBar).Selected;
+    if lClient <> nil then
+    begin
+      Result := lClient.Control;
+    end;
+  end;
+end;
+
+function MenuItemDefaultAction(aItem: TCustomActionControl): string;
+var
+  lBar: TCustomActionBar;
+  lClient: TActionClientItem;
+  lForm: TCustomForm;
+begin
+  Result := '';
+  if (aItem = nil) or not aItem.Enabled or not aItem.Visible or aItem.Separator then
+  begin
+    Exit;
+  end;
+
+  lBar := aItem.ActionBar;
+  lClient := aItem.ActionClient;
+  if not (lBar is TCustomActionMenuBar) or (lClient = nil) or not lClient.Visible then
+  begin
+    Exit;
+  end;
+  if lBar is TCustomActionMainMenuBar then
+  begin
+    // A modal form disables the HWND without changing the VCL Enabled property.
+    lForm := GetParentForm(lBar);
+    if (lForm <> nil) and lForm.HandleAllocated and not IsWindowEnabled(lForm.Handle) then
+    begin
+      Exit;
+    end;
+  end;
+
+  if lClient.HasItems then
+  begin
+    Result := rsOpenSubmenu;
+  end else if lClient.ActionLink <> nil then
+  begin
+    Result := rsExecuteMenuItem;
+  end;
 end;
 
 function TAccessibilityMsaaProvider.ChildAccess: IAccessibilityProviderChildAccess;
@@ -241,8 +430,10 @@ begin
 end;
 
 function TAccessibilityMsaaProvider.SelfChild(const aChild: OleVariant): Boolean;
+var
+  lChildId: Integer;
 begin
-  Result := VarIsNumeric(aChild) and (Integer(aChild) = CHILDID_SELF);
+  Result := TryGetChildId(aChild, lChildId) and (lChildId = CHILDID_SELF);
 end;
 
 function TAccessibilityMsaaProvider.ToggleProvider(out aProvider: IToggleProvider): Boolean;
@@ -303,12 +494,21 @@ end;
 
 function TAccessibilityMsaaProvider.Get_accChildCount(out pcountChildren: Integer): HResult;
 var
+  lBar: TCustomActionBar;
   lChild: IRawElementProviderFragment;
   lChildAccess: IAccessibilityProviderChildAccess;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
 begin
   pcountChildren := 0;
+  lBar := ActionBar;
+  if lBar <> nil then
+  begin
+    // Match the collection and bounds used by VCL's ActionControls getter.
+    pcountChildren := TActionBarAccess(lBar).ItemCount;
+    Exit(S_OK);
+  end;
+
   lChildAccess := ChildAccess;
   if lChildAccess <> nil then
   begin
@@ -347,6 +547,8 @@ end;
 function TAccessibilityMsaaProvider.Get_accChild(varChild: OleVariant; out ppdispChild: IDispatch): HResult;
 var
   i: Integer;
+  lBar: TCustomActionBar;
+  lChildId: Integer;
   lChild: IRawElementProviderFragment;
   lChildAccess: IAccessibilityProviderChildAccess;
   lChildProvider: IRawElementProviderSimple;
@@ -355,15 +557,26 @@ var
 begin
   ppdispChild := nil;
   try
-    if not VarIsNumeric(varChild) or (Integer(varChild) <= CHILDID_SELF) then
+    if not TryGetChildId(varChild, lChildId) or (lChildId <= CHILDID_SELF) then
     begin
       Exit(E_INVALIDARG);
+    end;
+
+    lBar := ActionBar;
+    if lBar <> nil then
+    begin
+      if lBar.ActionControls[Pred(lChildId)] = nil then
+      begin
+        Exit(E_INVALIDARG);
+      end;
+      // These simple children are addressed through this IAccessible and their IDs.
+      Exit(S_FALSE);
     end;
 
     lChildAccess := ChildAccess;
     if lChildAccess <> nil then
     begin
-      Result := lChildAccess.DirectChildAt(Integer(varChild) - 1, lChildProvider);
+      Result := lChildAccess.DirectChildAt(Pred(lChildId), lChildProvider);
       if Result = UIA_E_ELEMENTNOTAVAILABLE then
       begin
         Exit(S_FALSE);
@@ -383,7 +596,7 @@ begin
       Exit(S_FALSE);
     end;
 
-    for i := 2 to Integer(varChild) do
+    for i := 2 to lChildId do
     begin
       if lChild = nil then
       begin
@@ -412,14 +625,21 @@ begin
 end;
 
 function TAccessibilityMsaaProvider.Get_accName(varChild: OleVariant; out pszName: WideString): HResult;
+var
+  lItem: TCustomActionControl;
 begin
   pszName := '';
-  if not SelfChild(varChild) then
+  if SelfChild(varChild) then
   begin
-    Exit(E_INVALIDARG);
+    pszName := ProviderStringProperty(UIA_NamePropertyId);
+  end else begin
+    lItem := ActionBarItem(varChild);
+    if lItem = nil then
+    begin
+      Exit(E_INVALIDARG);
+    end;
+    pszName := TAccessibilityText.Clean(lItem.Caption);
   end;
-
-  pszName := ProviderStringProperty(UIA_NamePropertyId);
   if pszName = '' then
   begin
     Result := S_FALSE;
@@ -438,6 +658,10 @@ begin
   pszValue := '';
   if not SelfChild(varChild) then
   begin
+    if ActionBarItem(varChild) <> nil then
+    begin
+      Exit(S_FALSE);
+    end;
     Exit(E_INVALIDARG);
   end;
 
@@ -467,15 +691,52 @@ begin
 end;
 
 function TAccessibilityMsaaProvider.Get_accRole(varChild: OleVariant; out pvarRole: OleVariant): HResult;
+var
+  lItem: TCustomActionControl;
 begin
   pvarRole := Unassigned;
-  if not SelfChild(varChild) then
+  if SelfChild(varChild) then
   begin
-    Exit(E_INVALIDARG);
+    pvarRole := RoleForControlType(ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId));
+  end else begin
+    lItem := ActionBarItem(varChild);
+    if lItem = nil then
+    begin
+      Exit(E_INVALIDARG);
+    end;
+    if lItem.Separator then
+    begin
+      pvarRole := ROLE_SYSTEM_SEPARATOR;
+    end else begin
+      pvarRole := ROLE_SYSTEM_MENUITEM;
+    end;
   end;
-
-  pvarRole := RoleForControlType(ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId));
   Result := S_OK;
+end;
+
+function ActionBarItemState(aItem: TCustomActionControl): Integer;
+begin
+  Result := STATE_SYSTEM_NORMAL;
+  if not aItem.Separator then
+  begin
+    Result := STATE_SYSTEM_FOCUSABLE;
+  end;
+  if aItem.Selected then
+  begin
+    Result := Result or STATE_SYSTEM_FOCUSED;
+  end;
+  if not aItem.Enabled then
+  begin
+    Result := Result or STATE_SYSTEM_UNAVAILABLE;
+  end;
+  if not aItem.Visible then
+  begin
+    Result := Result or STATE_SYSTEM_INVISIBLE;
+  end;
+  if (aItem.ActionClient.Action is TCustomAction) and TCustomAction(aItem.ActionClient.Action).Checked then
+  begin
+    Result := Result or STATE_SYSTEM_CHECKED;
+  end;
 end;
 
 function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarState: OleVariant): HResult;
@@ -484,6 +745,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lIsDirectSelected: Boolean;
   lIsSelected: BOOL;
+  lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
   lState: Integer;
   lToggleProvider: IToggleProvider;
@@ -492,7 +754,13 @@ begin
   pvarState := Unassigned;
   if not SelfChild(varChild) then
   begin
-    Exit(E_INVALIDARG);
+    lItem := ActionBarItem(varChild);
+    if lItem = nil then
+    begin
+      Exit(E_INVALIDARG);
+    end;
+    pvarState := ActionBarItemState(lItem);
+    Exit(S_OK);
   end;
 
   lState := STATE_SYSTEM_NORMAL;
@@ -563,6 +831,10 @@ begin
   pszHelp := '';
   if not SelfChild(varChild) then
   begin
+    if ActionBarItem(varChild) <> nil then
+    begin
+      Exit(S_FALSE);
+    end;
     Exit(E_INVALIDARG);
   end;
 
@@ -626,9 +898,20 @@ function TAccessibilityMsaaProvider.Get_accDefaultAction(varChild: OleVariant;
 var
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
 begin
   pszDefaultAction := '';
+  lItem := ActionBarDefaultItem(varChild);
+  if lItem <> nil then
+  begin
+    pszDefaultAction := MenuItemDefaultAction(lItem);
+    if pszDefaultAction <> '' then
+    begin
+      Exit(S_OK);
+    end;
+    Exit(DISP_E_MEMBERNOTFOUND);
+  end;
   if not SelfChild(varChild) then
   begin
     Exit(E_INVALIDARG);
@@ -667,6 +950,10 @@ var
 begin
   if not SelfChild(varChild) then
   begin
+    if ActionBarItem(varChild) <> nil then
+    begin
+      Exit(DISP_E_MEMBERNOTFOUND);
+    end;
     Exit(E_INVALIDARG);
   end;
 
@@ -694,6 +981,8 @@ var
   lBounds: UiaRect;
   lFragment: IRawElementProviderFragment;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
+  lItem: TCustomActionControl;
+  lOrigin: TPoint;
 begin
   pxLeft := 0;
   pyTop := 0;
@@ -701,7 +990,22 @@ begin
   pcyHeight := 0;
   if not SelfChild(varChild) then
   begin
-    Exit(E_INVALIDARG);
+    lItem := ActionBarItem(varChild);
+    if lItem = nil then
+    begin
+      Exit(E_INVALIDARG);
+    end;
+    if (lItem.Width <= 0) or (lItem.Height <= 0) then
+    begin
+      Exit(S_FALSE);
+    end;
+
+    lOrigin := lItem.ClientToScreen(Point(0, 0));
+    pxLeft := lOrigin.X;
+    pyTop := lOrigin.Y;
+    pcxWidth := lItem.Width;
+    pcyHeight := lItem.Height;
+    Exit(S_OK);
   end;
 
   lGeometryAccess := GeometryAccess;
@@ -773,8 +1077,20 @@ end;
 
 function TAccessibilityMsaaProvider.accDoDefaultAction(varChild: OleVariant): HResult;
 var
+  lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
 begin
+  lItem := ActionBarDefaultItem(varChild);
+  if lItem <> nil then
+  begin
+    if MenuItemDefaultAction(lItem) <> '' then
+    begin
+      // Keyed is the same VCL dispatch used for Enter and for opening submenus.
+      lItem.Keyed;
+      Exit(S_OK);
+    end;
+    Exit(DISP_E_MEMBERNOTFOUND);
+  end;
   if not SelfChild(varChild) then
   begin
     Exit(E_INVALIDARG);

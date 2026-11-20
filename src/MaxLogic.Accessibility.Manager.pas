@@ -61,7 +61,6 @@ uses
   MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
 
 const
-  cActionMenuFocusDelayMs = 75;
   cMaxHoverMissChildCount = 128;
   cMsaaObjIdClient = Cardinal($FFFFFFFC);
 
@@ -156,7 +155,6 @@ type
     fActionBar: TCustomActionBar;
     fApi: IAccessibilityUiaApi;
     fDispatchDepth: Integer;
-    fFocusEventPending: Boolean;
     fHwnd: HWND;
     fMsaaAccessible: IAccessible;
     fOriginalWindowProc: TWndMethod;
@@ -168,7 +166,6 @@ type
     procedure EndDispatch;
     procedure EnsureProvider;
     procedure ReleaseProvider;
-    procedure ScheduleFocusEvent;
     function TryHandleAccessibilityMessage(var aMessage: TMessage): Boolean;
     function TryHandleMsaaRequest(var aMessage: TMessage): Boolean;
     function TryHandleUiaRequest(var aMessage: TMessage): Boolean;
@@ -2078,7 +2075,6 @@ begin
     fProvider.SetProperty(UIA_NamePropertyId, aCaption);
     fProvider.SetProperty(UIA_IsEnabledPropertyId, aEnabled);
     fProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, True);
-    ScheduleFocusEvent;
     Result := not fPassive and (fActionBar <> nil);
   finally
     EndDispatch;
@@ -2091,11 +2087,6 @@ var
   lProvider: IAccessibilityProviderNode;
   lUiaProviderReturned: Boolean;
 begin
-  if fFocusEventPending and (fHwnd <> 0) then
-  begin
-    KillTimer(fHwnd, UINT_PTR(Self));
-  end;
-  fFocusEventPending := False;
   lHwnd := fHwnd;
   fHwnd := 0;
   lUiaProviderReturned := fUiaProviderReturned;
@@ -2116,37 +2107,9 @@ begin
   end;
 end;
 
-procedure TAccessibilityActionMenuWindowHook.ScheduleFocusEvent;
-begin
-  if fHwnd = 0 then
-  begin
-    Exit;
-  end;
-
-  if SetTimer(fHwnd, UINT_PTR(Self), cActionMenuFocusDelayMs, nil) <> 0 then
-  begin
-    fFocusEventPending := True;
-  end else begin
-    fFocusEventPending := False;
-    NotifyAccessibilityWinEvent(EVENT_OBJECT_FOCUS, fHwnd, cMsaaObjIdClient, CHILDID_SELF);
-  end;
-end;
-
 function TAccessibilityActionMenuWindowHook.TryHandleAccessibilityMessage(var aMessage: TMessage): Boolean;
 begin
   Result := False;
-  if (aMessage.Msg = WM_TIMER) and (aMessage.WParam = UINT_PTR(Self)) then
-  begin
-    KillTimer(fHwnd, UINT_PTR(Self));
-    fFocusEventPending := False;
-    if (fProvider <> nil) and (fHwnd <> 0) then
-    begin
-      NotifyAccessibilityWinEvent(EVENT_OBJECT_FOCUS, fHwnd, cMsaaObjIdClient, CHILDID_SELF);
-    end;
-    aMessage.Result := 0;
-    Exit(True);
-  end;
-
   if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
   begin
     if aMessage.LParam = LPARAM(UiaRootObjectId) then
@@ -4345,11 +4308,11 @@ begin
   end;
 
   lActionBar := TCustomActionBar(lControl);
-  if (csDestroying in lActionBar.ComponentState) or (lActionBar.ActionClient = nil) or
-    (aChildId > lActionBar.ActionClient.Items.Count) then
+  if csDestroying in lActionBar.ComponentState then
   begin
     Exit;
   end;
+  // VCL checks the active Items or ContextItems collection in this lookup.
   lActionControl := lActionBar.ActionControls[Pred(aChildId)];
   if lActionControl = nil then
   begin
@@ -4362,6 +4325,8 @@ begin
     Exit;
   end;
 
+  // This in-context callback makes the MSAA object available for VCL's
+  // original positive-child focus event. The bridge resolves that child live.
   lGeneration := fActionMenuGeneration;
   fActionMenuWinEventDispatching := True;
   try

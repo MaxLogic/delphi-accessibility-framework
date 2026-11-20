@@ -2,6 +2,8 @@
 
 ## 2026-11-20
 ### Fixed
+- NVDA announces VCL action-menu items once per selection without a preceding "unknown".
+- MSAA clients can query action-menu item locations and default actions by child ID and activate visible, enabled items.
 - Tabbing to a page control announces the selected tab. Tabbing into a grid announces its current cell or row once. Direct `WM_GETOBJECT` on the `TPageControl` window and UI Automation `ElementFromPoint` at a tab header return native Windows tab objects. Framework tab fragments remain reachable through the form provider, which can still supply a tab header to MSAA `AccessibleObjectFromPoint`.
 - Application handlers that chain the framework's active-form or idle callbacks can still call them safely during VCL shutdown.
 

@@ -77,7 +77,7 @@ type
     [TestCase('MSAA', 'rpMsaa')]
     [TestCase('Listener', 'rpListener')]
     [TestCase('Forward', 'rpForward')]
-    [TestCase('Timer', 'rpTimer')]
+    [TestCase('ForwardedTimer', 'rpTimer')]
     [TestCase('Notification', 'rpNotification')]
     [TestCase('MappingRelease', 'rpMappingRelease')]
     [TestCase('ProviderDisconnect', 'rpProviderDisconnect')]
@@ -87,6 +87,46 @@ type
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
     procedure ApplicationInstallPublishesActionPopupSelectionThroughMsaa;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaQueriesUseVclChildIds;
+    [TestCase('Location', 'Location')]
+    [TestCase('Description', 'Description')]
+    [TestCase('Help', 'Help')]
+    [TestCase('Value', 'Value')]
+    [TestCase('Select', 'Select')]
+    [TestCase('DefaultAction', 'DefaultAction')]
+    [TestCase('DoDefaultAction', 'DoDefaultAction')]
+    [TestCase('Child', 'Child')]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaMembersUseVclChildIds(const aMember: string);
+    [Test]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaUsesContextItems;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaValidatesNumericChildIds;
+    [TestCase('Enabled', 'Enabled,Execute')]
+    [TestCase('Disabled', 'Disabled,Unavailable')]
+    [TestCase('HiddenAction', 'HiddenAction,Unavailable')]
+    [TestCase('HiddenClient', 'HiddenClient,Unavailable')]
+    [TestCase('Separator', 'Separator,Unavailable')]
+    [TestCase('Submenu', 'Submenu,Open')]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaDefaultActionAvailability(const aState, aExpectedAction: string);
+    [TestCase('NaN', 'NaN')]
+    [TestCase('PositiveInfinity', 'PositiveInfinity')]
+    [TestCase('NegativeInfinity', 'NegativeInfinity')]
+    [TestCase('Fraction', 'Fraction')]
+    [TestCase('OutOfRange', 'OutOfRange')]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupMsaaRejectsInvalidDoubleChildIds(const aInput: string);
+    [Test]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionMainMenuMsaaRefusesDefaultActionOnDisabledForm;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    procedure ActionPopupRaisesOneFocusEventPerItemMove;
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
     procedure ApplicationInstallAnnouncesParentlessActionBarThroughRootOwner;
@@ -429,8 +469,8 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Rtti,
-  System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Math,
+  System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids,
   Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
@@ -617,7 +657,6 @@ type
     ['{1E3DBEBB-AB58-4B83-B10A-C7B7C5051814}']
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
-    procedure SetNotifyCallback(const aNotify: TProc);
   end;
 
   TWinEventRecorder = class(TInterfacedObject, IAccessibilityWinEventSink, IWinEventRecorder)
@@ -627,11 +666,9 @@ type
     fLastEvent: DWORD;
     fLastHwnd: HWND;
     fLastObjectId: Cardinal;
-    fOnNotify: TProc;
   public
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
-    procedure SetNotifyCallback(const aNotify: TProc);
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     property Calls: Integer read fCalls;
     property LastChildId: Cardinal read fLastChildId;
@@ -1104,11 +1141,6 @@ begin
     (fLastObjectId = Cardinal(OBJID_CLIENT)) and (fLastChildId = CHILDID_SELF);
 end;
 
-procedure TWinEventRecorder.SetNotifyCallback(const aNotify: TProc);
-begin
-  fOnNotify := aNotify;
-end;
-
 procedure TWinEventRecorder.NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
 begin
   Inc(fCalls);
@@ -1116,10 +1148,6 @@ begin
   fLastHwnd := aHwnd;
   fLastObjectId := aObjectId;
   fLastChildId := aChildId;
-  if Assigned(fOnNotify) then
-  begin
-    fOnNotify;
-  end;
 end;
 
 procedure TActiveFormChangeProbe.HandleActiveFormChange(aSender: TObject);
@@ -1463,6 +1491,10 @@ begin
 
   if (aMessage.Msg = WM_TIMER) and (aMessage.WParam = fTimerProbeId) then
   begin
+    if Assigned(fOnForward) then
+    begin
+      fOnForward;
+    end;
     aMessage.Result := cNativeActionMenuTimerResult;
     Exit;
   end;
@@ -1896,10 +1928,6 @@ begin
   begin
     fApi.WatchActionMenu(0, fPoint, nil);
   end;
-  if fWinEvents <> nil then
-  begin
-    fWinEvents.SetNotifyCallback(nil);
-  end;
   try
     inherited Destroy;
   finally
@@ -2114,8 +2142,9 @@ begin
       end;
     rpTimer:
       begin
-        fWinEvents.SetNotifyCallback(Enter);
-        fMenuBar.Perform(WM_TIMER, WPARAM(fHookLifetime.Hook), 0);
+        fMenuBar.fOnForward := Enter;
+        fMenuBar.fTimerProbeId := WPARAM(fHookLifetime.Hook);
+        Result := fMenuBar.Perform(WM_TIMER, fMenuBar.fTimerProbeId, 0);
       end;
   end;
 end;
@@ -2210,9 +2239,14 @@ begin
   begin
     Assert.IsTrue(fOldHookSurvived, 'Action-menu hook was released while its callback was running.');
   end;
-  if fPoint = rpForward then
+  if fPoint in [rpForward, rpTimer] then
   begin
     Assert.IsTrue(fOldControlHookSurvived, 'Predecessor control hook was released while forwarding.');
+  end;
+  if fPoint = rpTimer then
+  begin
+    Assert.AreEqual<LRESULT>(cNativeActionMenuTimerResult, lOuterResult,
+      'The action-menu hook must forward timer messages to its predecessor.');
   end;
   if fRetiredDuringReentry and (fMenuBar <> nil) then
   begin
@@ -3826,7 +3860,6 @@ var
   lChild: OleVariant;
   lFixture: TActionMenuHookFixture;
   lHookTimer: WPARAM;
-  lMessage: TMsg;
   lName: WideString;
   lNotificationCalls: Integer;
   lProvider: IAccessibilityProviderNode;
@@ -3844,7 +3877,7 @@ begin
     Assert.AreEqual('File', string(lName));
     lNotificationCalls := lFixture.fApi.NotificationCalls;
     Assert.IsTrue(lNotificationCalls > 0, 'Selection must reach the notification recorder while installed.');
-    Assert.AreEqual(0, lFixture.fWinEvents.CallCount, 'MSAA focus is still scheduled.');
+    Assert.AreEqual(0, lFixture.fWinEvents.CallCount, 'VCL owns the MSAA focus event.');
     lHookTimer := WPARAM(lFixture.fHookLifetime.Hook);
     lReturnCalls := lFixture.fApi.ReturnCalls;
 
@@ -3863,10 +3896,7 @@ begin
 
     lFixture.fMenuBar.ActionControls[1].Selected := True;
     lFixture.DispatchSelection(1);
-    TThread.Sleep(100);
-    Assert.IsFalse(PeekMessage(lMessage, lFixture.fMenuBar.Handle, WM_TIMER, WM_TIMER, PM_NOREMOVE) and
-      (lMessage.wParam = lHookTimer), 'The action-menu timer must stop while the control is still alive.');
-    // A timer message already retrieved by the host can outlive KillTimer.
+    // A passive hook must forward a host timer even if its ID matches the hook address.
     lFixture.fMenuBar.fTimerProbeId := lHookTimer;
     Assert.AreEqual<LRESULT>(cNativeActionMenuTimerResult, lFixture.fMenuBar.Perform(WM_TIMER, lHookTimer, 0));
     Assert.AreEqual(lNotificationCalls, lFixture.fApi.NotificationCalls);
@@ -4196,18 +4226,81 @@ begin
   end;
 end;
 
+type
+  TActionPopupFocusProbe = class(TCustomActionPopupMenu)
+  public
+    destructor Destroy; override;
+    procedure StartMenu;
+  end;
+
+destructor TActionPopupFocusProbe.Destroy;
+begin
+  if InMenuLoop then
+  begin
+    InMenuLoop := False;
+    DoneMenuLoop;
+  end;
+  inherited Destroy;
+end;
+
+procedure TActionPopupFocusProbe.StartMenu;
+begin
+  RootMenu := Self;
+  AutoFocus := False;
+  InitMenuLoop;
+end;
+
+function CreateActionPopup(aForm: TForm; const aCaptions: array of string;
+  aContextBar: Boolean = False): TActionPopupFocusProbe;
+var
+  lAction: TAction;
+  lBarItem: TActionBarItem;
+  lCaption: string;
+  lFileAction: TAction;
+  lFileItem: TActionClientItem;
+  lManager: TActionManager;
+  lMenuBar: TActionMainMenuBar;
+  lItems: TActionClients;
+begin
+  aForm.HandleNeeded;
+  lManager := TActionManager.Create(aForm);
+  lMenuBar := TActionMainMenuBar.Create(aForm);
+  lMenuBar.Parent := aForm;
+  lBarItem := lManager.ActionBars.Add;
+  lBarItem.ActionBar := lMenuBar;
+  lFileAction := TAction.Create(aForm);
+  lFileAction.ActionList := lManager;
+  lFileAction.Caption := '&File';
+  lFileItem := lBarItem.Items.Add;
+  lFileItem.Action := lFileAction;
+  lItems := lFileItem.Items;
+  if aContextBar then
+  begin
+    lItems.Add.Caption := 'Ordinary menu item';
+    lItems := lFileItem.ContextItems;
+  end;
+  for lCaption in aCaptions do
+  begin
+    lAction := TAction.Create(aForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := lCaption;
+    lItems.Add.Action := lAction;
+  end;
+  lMenuBar.RecreateControls;
+  Result := TActionPopupFocusProbe.Create(lMenuBar);
+  Result.Parent := lMenuBar;
+  Result.ContextBar := aContextBar;
+  Result.ActionClient := lFileItem;
+  Result.HandleNeeded;
+  Result.StartMenu;
+end;
+
 procedure TAccessibilityManagerTests.ApplicationInstallPublishesActionPopupSelectionThroughMsaa;
 var
   lAccessible: IAccessible;
-  lAction: TAction;
   lApi: IManagerTestUiaApi;
-  lBarItem: TActionBarItem;
   lChild: OleVariant;
-  lFileAction: TAction;
-  lFileItem: TActionClientItem;
   lForm: TForm;
-  lManager: TActionManager;
-  lMenuBar: TActionMainMenuBar;
   lName: WideString;
   lPopup: TCustomActionPopupMenu;
   lRole: OleVariant;
@@ -4221,45 +4314,15 @@ begin
   TAccessibilityManagerInternals.SetWinEventSink(lWinEvents); //PALOFF WARN53 test retains the concrete recorder
   lForm := TForm.Create(nil);
   try
-    lForm.HandleNeeded;
-    lManager := TActionManager.Create(lForm);
-    lMenuBar := TActionMainMenuBar.Create(lForm);
-    lMenuBar.Parent := lForm;
-    lBarItem := lManager.ActionBars.Add;
-    lBarItem.ActionBar := lMenuBar;
-    lFileAction := TAction.Create(lForm);
-    lFileAction.ActionList := lManager;
-    lFileAction.Caption := '&File';
-    lFileItem := lBarItem.Items.Add;
-    lFileItem.Action := lFileAction;
-    lAction := TAction.Create(lForm);
-    lAction.ActionList := lManager;
-    lAction.Caption := '&Open';
-    lFileItem.Items.Add.Action := lAction;
-    lMenuBar.RecreateControls;
-    lPopup := TCustomActionPopupMenu.Create(lMenuBar);
-    lPopup.Parent := lMenuBar;
-    lPopup.ActionClient := lFileItem;
-    lPopup.HandleNeeded;
+    lPopup := CreateActionPopup(lForm, ['&Open']);
 
     TAccessibilityManager.Install(Application);
     Assert.IsNotNull(lPopup.ActionControls[0]);
-    NotifyWinEvent(EVENT_OBJECT_FOCUS, lPopup.Handle, OBJID_CLIENT, 1);
+    lPopup.ActionControls[0].Selected := True;
 
-    Assert.AreEqual(0, lWinEvents.Calls,
-      'The supplemental self-focus event must wait until the native WinEvent callback returns.');
-    Application.ProcessMessages;
-
-    Assert.AreEqual(0, lWinEvents.Calls,
-      'The supplemental self-focus event must give external screen readers time to consume the native event.');
     TThread.Sleep(100);
     Application.ProcessMessages;
-
-    Assert.AreEqual(1, lWinEvents.Calls);
-    Assert.AreEqual(EVENT_OBJECT_FOCUS, lWinEvents.LastEvent);
-    Assert.AreEqual(Integer(lPopup.Handle), Integer(lWinEvents.LastHwnd));
-    Assert.AreEqual(Cardinal(OBJID_CLIENT), lWinEvents.LastObjectId);
-    Assert.AreEqual(Cardinal(CHILDID_SELF), lWinEvents.LastChildId);
+    Assert.AreEqual(0, lWinEvents.Calls, 'The popup must not publish a second focus event.');
     Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
       IID_IAccessible, lAccessible));
     Assert.IsNotNull(lAccessible);
@@ -4274,14 +4337,442 @@ begin
   end;
 end;
 
+threadvar
+  gActionPopupFocusHwnd: HWND;
+  gActionPopupFocusIds: TList<Integer>;
+
+procedure RecordActionPopupFocus(aHook: THandle; aEvent: DWORD; aHwnd: HWND; aObjectId, aChildId: Longint;
+  aEventThread, aEventTime: DWORD); stdcall;
+begin
+  if (aHwnd = gActionPopupFocusHwnd) and (aObjectId = Longint(OBJID_CLIENT)) then
+  begin
+    gActionPopupFocusIds.Add(aChildId);
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaQueriesUseVclChildIds;
+var
+  lAccessible: IAccessible;
+  lChildCount: Integer;
+  lForm: TForm;
+  lName: WideString;
+  lPopup: TCustomActionPopupMenu;
+  lRole: OleVariant;
+  lState: OleVariant;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    lPopup.ActionControls[2].Enabled := False;
+    TAccessibilityManager.Install(Application);
+    lPopup.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(1, lName));
+    Assert.AreEqual('Open', string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lChildCount));
+    Assert.AreEqual(3, lChildCount);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accRole(1, lRole));
+    Assert.AreEqual(ROLE_SYSTEM_MENUITEM, Integer(lRole));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(1, lState));
+    Assert.AreEqual(STATE_SYSTEM_FOCUSABLE or STATE_SYSTEM_FOCUSED, Integer(lState));
+
+    lPopup.ActionControls[1].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(1, lName));
+    Assert.AreEqual('Open', string(lName), 'The first child retains its own name after a selection move.');
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(1, lState));
+    Assert.AreEqual(STATE_SYSTEM_FOCUSABLE, Integer(lState));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(2, lName));
+    Assert.AreEqual('Save', string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accRole(2, lRole));
+    Assert.AreEqual(ROLE_SYSTEM_MENUITEM, Integer(lRole));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(2, lState));
+    Assert.AreEqual(STATE_SYSTEM_FOCUSABLE or STATE_SYSTEM_FOCUSED, Integer(lState));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(3, lName));
+    Assert.AreEqual('Exit', string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(3, lState));
+    Assert.AreEqual(STATE_SYSTEM_UNAVAILABLE or STATE_SYSTEM_FOCUSABLE, Integer(lState));
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accRole(4, lRole));
+
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accName(2, lName),
+      'A retained MSAA object must lose access to the VCL items at uninstall.');
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaMembersUseVclChildIds(const aMember: string);
+var
+  lAccessible: IAccessible;
+  lChildObject: IDispatch;
+  lForm: TForm;
+  lItem: TCustomActionControl;
+  lMessage: TMsg;
+  lOrigin: TPoint;
+  lPopup: TCustomActionPopupMenu;
+  lSelfAction: WideString;
+  lText: WideString;
+  x, y, lWidth, lHeight: Integer;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    lPopup.ActionControls[0].Selected := True;
+    TAccessibilityManager.Install(Application);
+    lItem := lPopup.ActionControls[1];
+    lItem.Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    Assert.IsNotNull(lAccessible);
+
+    if aMember = 'Location' then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.accLocation(x, y, lWidth, lHeight, 1));
+      lOrigin := lPopup.ActionControls[0].ClientToScreen(Point(0, 0));
+      Assert.AreEqual(lOrigin.X, x);
+      Assert.AreEqual(lOrigin.Y, y);
+      Assert.AreEqual(lPopup.ActionControls[0].Width, lWidth);
+      Assert.AreEqual(lPopup.ActionControls[0].Height, lHeight);
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.accLocation(x, y, lWidth, lHeight, 4));
+    end else if aMember = 'Description' then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accDescription(1, lText));
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accDescription(4, lText));
+    end else if aMember = 'Help' then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accHelp(1, lText));
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accHelp(4, lText));
+    end else if aMember = 'Value' then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accValue(1, lText));
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accValue(4, lText));
+    end else if aMember = 'Select' then
+    begin
+      Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lAccessible.accSelect(SELFLAG_TAKEFOCUS, 1));
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.accSelect(SELFLAG_TAKEFOCUS, 4));
+    end else if aMember = 'DefaultAction' then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accDefaultAction(2, lText));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accDefaultAction(CHILDID_SELF, lSelfAction));
+      Assert.IsNotEmpty(string(lText));
+      Assert.AreEqual(string(lSelfAction), string(lText));
+      lItem.Enabled := False;
+      Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lAccessible.Get_accDefaultAction(2, lText));
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accDefaultAction(4, lText));
+    end else if aMember = 'DoDefaultAction' then
+    begin
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.accDoDefaultAction(4));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.accDoDefaultAction(1));
+      Assert.IsTrue(PeekMessage(lMessage, lPopup.Handle, CM_ITEMKEYED, CM_ITEMKEYED, PM_REMOVE));
+      Assert.AreEqual<LPARAM>(LPARAM(lPopup.ActionControls[0]), lMessage.LParam);
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF));
+      Assert.IsTrue(PeekMessage(lMessage, lPopup.Handle, CM_ITEMKEYED, CM_ITEMKEYED, PM_REMOVE));
+      Assert.AreEqual<LPARAM>(LPARAM(lPopup.ActionControls[0]), lMessage.LParam);
+      lPopup.ActionControls[2].Enabled := False;
+      Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(3));
+      Assert.IsFalse(PeekMessage(lMessage, lPopup.Handle, CM_ITEMKEYED, CM_ITEMKEYED, PM_REMOVE));
+    end else if aMember = 'Child' then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accChild(1, lChildObject));
+      Assert.IsTrue(lChildObject = nil, 'An action control is represented by its simple child ID.');
+      Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accChild(4, lChildObject));
+    end else begin
+      Assert.Fail('Unknown MSAA member: ' + aMember);
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaUsesContextItems;
+var
+  lAccessible: IAccessible;
+  lCount: Integer;
+  lForm: TForm;
+  lName: WideString;
+  lPopup: TCustomActionPopupMenu;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['Context first', 'Context second'], True);
+    Assert.IsNotNull(lPopup.ActionControls[1]);
+    TAccessibilityManager.Install(Application);
+    lPopup.ActionControls[1].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    Assert.IsNotNull(lAccessible);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual('Context second', string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lCount));
+    Assert.AreEqual(2, lCount);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(1, lName));
+    Assert.AreEqual('Context first', string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(2, lName));
+    Assert.AreEqual('Context second', string(lName));
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accName(3, lName));
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaValidatesNumericChildIds;
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lChildObject: IDispatch;
+  lForm: TForm;
+  lName: WideString;
+  lPopup: TCustomActionPopupMenu;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    TAccessibilityManager.Install(Application);
+    lPopup.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    lChild := VarAsType(2, varSmallint);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(lChild, lName));
+    Assert.AreEqual('Save', string(lName));
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accChild(lChild, lChildObject));
+    lChild := Double(2.0);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(lChild, lName));
+    Assert.AreEqual('Save', string(lName));
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accChild(lChild, lChildObject));
+    lChild := Double(0.25);
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accName(lChild, lName));
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accChild(lChild, lChildObject));
+    lChild := High(Int64);
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accName(lChild, lName));
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accChild(lChild, lChildObject));
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaDefaultActionAvailability(const aState, aExpectedAction: string);
+var
+  lAccessible: IAccessible;
+  lActionText: WideString;
+  lChildId: Integer;
+  lContext: string;
+  lDoResult: HRESULT;
+  lForm: TForm;
+  lGetResult: HRESULT;
+  lItem: TCustomActionControl;
+  lMessage: TMsg;
+  lPopup: TCustomActionPopupMenu;
+  lPosted: Boolean;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save']);
+    TAccessibilityManager.Install(Application);
+    lItem := lPopup.ActionControls[0];
+    lItem.Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    if aState = 'Disabled' then
+      lItem.Enabled := False
+    else if aState = 'HiddenAction' then
+      (lItem.Action as TAction).Visible := False
+    else if aState = 'HiddenClient' then
+      lItem.ActionClient.Visible := False
+    else if aState = 'Separator' then
+    begin
+      lItem.ActionClient.Action := nil;
+      lItem.ActionClient.Caption := '-';
+      Assert.IsTrue(lItem.Separator);
+    end else if aState = 'Submenu' then
+    begin
+      lItem.ActionClient.Items.Add.Caption := 'Nested item';
+    end;
+    Assert.IsTrue(lItem = lPopup.ActionControls[0], 'The VCL child ID must still resolve.');
+    Assert.IsTrue(lItem.Selected, 'CHILDID_SELF must still resolve to the same item.');
+
+    for lChildId := CHILDID_SELF to 1 do
+    begin
+      lContext := Format('%s, child ID %d', [aState, lChildId]);
+      lGetResult := lAccessible.Get_accDefaultAction(lChildId, lActionText);
+      lDoResult := lAccessible.accDoDefaultAction(lChildId);
+      lPosted := PeekMessage(lMessage, lPopup.Handle, CM_ITEMKEYED, CM_ITEMKEYED, PM_REMOVE);
+      if aExpectedAction = 'Unavailable' then
+      begin
+        Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lGetResult, lContext);
+        Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lDoResult, lContext);
+        Assert.IsEmpty(string(lActionText), lContext);
+        Assert.IsFalse(lPosted, lContext);
+      end else begin
+        Assert.AreEqual<HRESULT>(S_OK, lGetResult, lContext);
+        Assert.AreEqual(aExpectedAction, string(lActionText), lContext);
+        Assert.AreEqual<HRESULT>(S_OK, lDoResult, lContext);
+        Assert.IsTrue(lPosted, lContext);
+        Assert.AreEqual<LPARAM>(LPARAM(lItem), lMessage.LParam, lContext);
+      end;
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaRejectsInvalidDoubleChildIds(const aInput: string);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lChildObject: IDispatch;
+  lChildResult: HRESULT;
+  lForm: TForm;
+  lMask: TArithmeticExceptionMask;
+  lName: WideString;
+  lNameResult: HRESULT;
+  lPopup: TCustomActionPopupMenu;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open']);
+    TAccessibilityManager.Install(Application);
+    lPopup.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+
+    if aInput = 'NaN' then
+      lChild := Double(NaN)
+    else if aInput = 'PositiveInfinity' then
+      lChild := Double(Infinity)
+    else if aInput = 'NegativeInfinity' then
+      lChild := Double(NegInfinity)
+    else if aInput = 'Fraction' then
+      lChild := Double(0.25)
+    else begin
+      lChild := Double(High(Integer)) + 1.0;
+    end;
+    Assert.AreEqual<TVarType>(varDouble, VarType(lChild));
+
+    lMask := GetExceptionMask;
+    SetExceptionMask(lMask - [TArithmeticException.exInvalidOp]);
+    try
+      lNameResult := lAccessible.Get_accName(lChild, lName);
+      lChildResult := lAccessible.Get_accChild(lChild, lChildObject);
+    finally
+      SetExceptionMask(lMask);
+    end;
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lNameResult);
+    Assert.AreEqual<HRESULT>(E_INVALIDARG, lChildResult);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMainMenuMsaaRefusesDefaultActionOnDisabledForm;
+var
+  lAccessible: IAccessible;
+  lActionText: WideString;
+  lChildId: Integer;
+  lDoResult: HRESULT;
+  lFixture: TActionMenuHookFixture;
+  lGetResult: HRESULT;
+  lMessage: TMsg;
+  lPosted: Boolean;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lFixture.fMenuBar.ActionControls[0].ActionClient.Items.Add.Caption := 'Nested item';
+    lFixture.fMenuBar.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lFixture.fMenuBar.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accDefaultAction(CHILDID_SELF, lActionText));
+    Assert.AreEqual('Open', string(lActionText));
+
+    // VCL disables other top-level HWNDs this way when showing a modal form.
+    Winapi.Windows.EnableWindow(lFixture.fForm.Handle, False);
+    try
+      Assert.IsFalse(IsWindowEnabled(lFixture.fForm.Handle));
+      Assert.IsTrue(lFixture.fMenuBar.ActionControls[0].Enabled);
+      for lChildId := CHILDID_SELF to 1 do
+      begin
+        lGetResult := lAccessible.Get_accDefaultAction(lChildId, lActionText);
+        lDoResult := lAccessible.accDoDefaultAction(lChildId);
+        lPosted := PeekMessage(lMessage, lFixture.fMenuBar.Handle, CM_ITEMKEYED, CM_ITEMKEYED, PM_REMOVE);
+        Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lGetResult);
+        Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lDoResult);
+        Assert.IsFalse(lPosted);
+      end;
+    finally
+      Winapi.Windows.EnableWindow(lFixture.fForm.Handle, True);
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupRaisesOneFocusEventPerItemMove;
+const
+  cItemOrder: array[0..4] of Integer = (0, 1, 2, 1, 0);
+var
+  lForm: TForm;
+  lHook: THandle;
+  lIndex: Integer;
+  lPopup: TCustomActionPopupMenu;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    TAccessibilityManager.Install(Application);
+    gActionPopupFocusIds := TList<Integer>.Create;
+    try
+      gActionPopupFocusHwnd := lPopup.Handle;
+      lHook := SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, FindHInstance(@RecordActionPopupFocus),
+        RecordActionPopupFocus, GetCurrentProcessId, GetCurrentThreadId, WINEVENT_INCONTEXT);
+      Assert.IsTrue(lHook <> 0, 'The WinEvent recorder must be installed.');
+      try
+        for lIndex in cItemOrder do
+        begin
+          gActionPopupFocusIds.Clear;
+          lPopup.ActionControls[lIndex].Selected := True;
+          // Drain any delayed duplicate from the pre-fix 75 ms path.
+          TThread.Sleep(100);
+          Application.ProcessMessages;
+          Assert.AreEqual<NativeInt>(1, gActionPopupFocusIds.Count, 'Only one popup focus event per VCL item move.');
+          Assert.AreEqual(Succ(lIndex), gActionPopupFocusIds[0], 'VCL publishes ActionClient.Index + 1.');
+        end;
+      finally
+        UnhookWinEvent(lHook);
+      end;
+    finally
+      gActionPopupFocusHwnd := 0;
+      FreeAndNil(gActionPopupFocusIds);
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
 procedure TAccessibilityManagerTests.ApplicationInstallSkipsActionBarSelectionWhenNoUiaClients;
 var
+  lAccessible: IAccessible;
   lAction: TAction;
   lApi: IManagerTestUiaApi;
   lBarItem: TActionBarItem;
   lForm: TForm;
   lManager: TActionManager;
   lMenuBar: TActionMainMenuBar;
+  lName: WideString;
   lWinEvents: TWinEventRecorder;
 begin
   ResetManager;
@@ -4309,15 +4800,13 @@ begin
     lMenuBar.ActionControls[0].Selected := True;
 
     Assert.AreEqual(0, lApi.NotificationCalls);
-    Assert.AreEqual(0, lWinEvents.Calls,
-      'The supplemental self-focus event must wait until the native WinEvent callback returns.');
-    Application.ProcessMessages;
-    Assert.AreEqual(0, lWinEvents.Calls,
-      'The supplemental self-focus event must give external screen readers time to consume the native event.');
     TThread.Sleep(100);
     Application.ProcessMessages;
-    Assert.AreEqual(1, lWinEvents.Calls);
-    Assert.AreEqual(Cardinal(CHILDID_SELF), lWinEvents.LastChildId);
+    Assert.AreEqual(0, lWinEvents.Calls, 'The action bar must not publish a second focus event.');
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lMenuBar.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(1, lName));
+    Assert.AreEqual('File', string(lName));
   finally
     lForm.Free;
     ResetManager;

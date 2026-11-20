@@ -23,6 +23,27 @@ type
     [Test]
     procedure ManagerApplicationInstallInstallsHintNotifications;
     [Test]
+    [Category('HintNotificationDelivery')]
+    procedure ManagerVisibleHintUsesWindowBackedSender;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure ManagerDeduplicatesActiveHintUntilTextChangesOrItIsCancelled;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure ManagerReannouncesLabelHintAfterHintWindowHides;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure ManagerBalloonHintUsesWindowBackedSender;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure ManagerAnnouncesInheritedLongHint;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure UiAutomationClientReceivesFormHintNotification;
+    [Test]
+    [Category('HintNotificationDelivery')]
+    procedure DemoBalloonInvokeShowsOneNotificationAndUpdatesStatus;
+    [Test]
     procedure HintNotificationsWithoutUiaClientsSkipTextPreparationAndEventBatches;
     [Test]
     procedure ManagerApplicationInstallObservesControlBalloonHintsOnMouseEnter;
@@ -41,7 +62,7 @@ type
     [Test]
     procedure ManagerBalloonHintMouseEnterIgnoresEmptyControlHint;
     [Test]
-    procedure ManagerBalloonHintFollowUpVariantsAreSuppressed;
+    procedure ManagerBalloonHintIsNotAlsoAnnouncedAsATooltip;
     [Test]
     procedure PreviousApplicationHintHandlerCanUninstallManager;
     [Test]
@@ -62,21 +83,23 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SysUtils,
-  System.Variants, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, DUnitX.Assert,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  System.Types, System.Variants, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, DUnitX.Assert,
+  AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
+  MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
 const
   cT117SampleCount = 1000;
   cT117WarmupCount = 20;
 
 type
-  // Real UIA notification delivery needs an external UIA client, so this fake preserves the event boundary deterministically.
+  // The fake records window identity, payload and event counts before UI Automation.
   IHintTestUiaApi = interface(IAccessibilityUiaApi)
     ['{1F838FC9-92DE-42A2-8929-CFE9F4F3EBDA}']
     function LastDisplayString: string;
     function LastNotificationProcessing: NotificationProcessing;
+    function LastNotificationWindow: HWND;
+    function LastHostWindow: HWND;
     function NotificationCalls: Integer;
     procedure SetClientsAreListening(aValue: Boolean);
   end;
@@ -86,6 +109,8 @@ type
     fClientsAreListening: Boolean;
     fLastDisplayString: string;
     fLastNotificationProcessing: NotificationProcessing;
+    fLastNotificationWindow: HWND;
+    fLastHostWindow: HWND;
     fNotificationCalls: Integer;
   public
     function ClientsAreListening: Boolean;
@@ -93,6 +118,8 @@ type
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function LastDisplayString: string;
     function LastNotificationProcessing: NotificationProcessing;
+    function LastNotificationWindow: HWND;
+    function LastHostWindow: HWND;
     function NotificationCalls: Integer;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
     function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
@@ -123,12 +150,23 @@ type
     procedure HandleMouseEnter(aSender: TObject);
   end;
 
-  THintUninstallProbe = class
+  THintUninstallProbe = class(TComponent)
+  private
+    fController: TComponent;
+    fControllerFreed: Boolean;
+    fControllerFreedDuringHandler: Boolean;
+    fHintCalls: Integer;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
     procedure HandleHint(aSender: TObject);
+    procedure HandleMouseEnter(aSender: TObject);
     procedure HandleShowHint(var aHintStr: string; var aCanShow: Boolean;
       var aHintInfo: Vcl.Controls.THintInfo);
-    procedure HandleMouseEnter(aSender: TObject);
+    procedure WatchController(aController: TComponent);
+    property ControllerFreed: Boolean read fControllerFreed;
+    property ControllerFreedDuringHandler: Boolean read fControllerFreedDuringHandler;
+    property HintCalls: Integer read fHintCalls;
   end;
 
   TEqualHintTestForm = class(TForm)
@@ -297,6 +335,7 @@ end;
 
 function THintTestUiaApi.HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
 begin
+  fLastHostWindow := aHwnd;
   aProvider := nil;
   Result := S_FALSE;
 end;
@@ -309,6 +348,16 @@ end;
 function THintTestUiaApi.LastNotificationProcessing: NotificationProcessing;
 begin
   Result := fLastNotificationProcessing;
+end;
+
+function THintTestUiaApi.LastNotificationWindow: HWND;
+begin
+  Result := fLastNotificationWindow;
+end;
+
+function THintTestUiaApi.LastHostWindow: HWND;
+begin
+  Result := fLastHostWindow;
 end;
 
 function THintTestUiaApi.NotificationCalls: Integer;
@@ -331,10 +380,21 @@ end;
 function THintTestUiaApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
   aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
   const aActivityId: WideString): HRESULT;
+var
+  lHostProvider: IRawElementProviderSimple;
+  lNativeHandle: OleVariant;
 begin
   Inc(fNotificationCalls);
   fLastDisplayString := aDisplayString;
   fLastNotificationProcessing := aNotificationProcessing;
+  fLastHostWindow := 0;
+  fLastNotificationWindow := 0;
+  if (aProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lNativeHandle) = S_OK) and
+    not VarIsEmpty(lNativeHandle) then
+  begin
+    fLastNotificationWindow := HWND(NativeInt(lNativeHandle));
+  end;
+  aProvider.Get_HostRawElementProvider(lHostProvider);
   Result := S_OK;
 end;
 
@@ -374,12 +434,30 @@ begin
   end;
 end;
 
-procedure THintUninstallProbe.HandleMouseEnter(aSender: TObject);
+procedure THintUninstallProbe.Notification(aComponent: TComponent; aOperation: TOperation);
 begin
-  TAccessibilityManager.Uninstall;
+  inherited;
+  if (aOperation = opRemove) and (aComponent = fController) then
+  begin
+    fControllerFreed := True;
+    fController := nil;
+  end;
+end;
+
+procedure THintUninstallProbe.WatchController(aController: TComponent);
+begin
+  fController := aController;
+  aController.FreeNotification(Self);
 end;
 
 procedure THintUninstallProbe.HandleHint(aSender: TObject);
+begin
+  Inc(fHintCalls);
+  TAccessibilityManager.Uninstall;
+  fControllerFreedDuringHandler := fControllerFreed;
+end;
+
+procedure THintUninstallProbe.HandleMouseEnter(aSender: TObject);
 begin
   TAccessibilityManager.Uninstall;
 end;
@@ -388,6 +466,9 @@ procedure THintUninstallProbe.HandleShowHint(var aHintStr: string; var aCanShow:
   var aHintInfo: Vcl.Controls.THintInfo);
 begin
   TAccessibilityManager.Uninstall;
+  // The previous callback may invalidate the original target while uninstalling.
+  // Make any post-uninstall use of that callback data fail deterministically.
+  aHintInfo.HintControl := TControl(Pointer(1));
 end;
 
 function FirstChildProvider(const aProvider: IAccessibilityProviderNode): IRawElementProviderSimple;
@@ -407,6 +488,7 @@ var
   lForm: TForm;
   lLabel: TLabel;
   lProvider: IAccessibilityProviderNode;
+  lStatus: HRESULT;
   lValue: OleVariant;
 begin
   lForm := TForm.Create(nil);
@@ -419,7 +501,8 @@ begin
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lChildProvider := FirstChildProvider(lProvider);
 
-    Assert.AreEqual(S_OK, lChildProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue));
+    lStatus := lChildProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue);
+    Assert.AreEqual(S_OK, lStatus);
     Assert.AreEqual('Long help text', string(lValue));
   finally
     lForm.Free;
@@ -557,9 +640,28 @@ begin
   end;
 end;
 
+procedure InvokeApplicationShowHint(aControl: TControl; const aText: string; aCanShow: Boolean);
+var
+  lCanShow: Boolean;
+  lHintInfo: Vcl.Controls.THintInfo;
+  lText: string;
+  lShowHint: TShowHintEvent;
+begin
+  lCanShow := aCanShow;
+  lText := aText;
+  lHintInfo := Default(Vcl.Controls.THintInfo);
+  lHintInfo.HintControl := aControl;
+  lShowHint := Application.OnShowHint;
+  lShowHint(lText, lCanShow, lHintInfo);
+  Assert.AreEqual(aCanShow, lCanShow, 'The notification must preserve the VCL show decision.');
+  Assert.AreEqual(aText, lText, 'The notification must preserve the visible VCL hint text.');
+end;
+
 procedure TAccessibilityHintTests.ManagerApplicationInstallInstallsHintNotifications;
 var
   lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lLabel: TLabel;
   lOriginalHint: TNotifyEvent;
   lOriginalHintText: string;
   lOriginalShowHint: TShowHintEvent;
@@ -569,7 +671,12 @@ begin
   lOriginalShowHint := Application.OnShowHint;
   lOriginalHintText := Application.Hint;
   lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
   try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := 'Manager short|Manager long';
+    lLabel.ShowHint := True;
     Application.OnHint := nil;
     Application.Hint := '';
     Application.OnHint := lOriginalHint;
@@ -578,7 +685,9 @@ begin
 
     TAccessibilityManager.Install(Application);
     Application.Hint := 'Manager short|Manager long';
+    Assert.AreEqual(0, lApi.NotificationCalls, 'VCL status text alone is not a shown hint.');
 
+    InvokeApplicationShowHint(lLabel, 'Manager short', True);
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Manager long', lApi.LastDisplayString);
   finally
@@ -588,6 +697,318 @@ begin
     Application.Hint := lOriginalHintText;
     Application.OnHint := lOriginalHint;
     Application.OnShowHint := lOriginalShowHint;
+    lForm.Free;
+  end;
+end;
+
+procedure AssertHintUsesOwningWindow(aForm: TForm; const aApi: IHintTestUiaApi);
+begin
+  Assert.AreEqual<HWND>(aForm.Handle, aApi.LastNotificationWindow,
+    'The hint sender must expose the owning form HWND.');
+  Assert.AreEqual<HWND>(aForm.Handle, aApi.LastHostWindow,
+    'The hint sender must obtain its UIA host from the owning form HWND.');
+end;
+
+procedure TAccessibilityHintTests.ManagerVisibleHintUsesWindowBackedSender;
+var
+  lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lLabel: TLabel;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TForm.Create(nil);
+  try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := 'Short review|Long review';
+    lLabel.ShowHint := True;
+
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(Application);
+    InvokeApplicationShowHint(lLabel, 'Short review', True);
+
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    AssertHintUsesOwningWindow(lForm, lApi);
+    Assert.AreEqual('Long review', lApi.LastDisplayString);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ManagerDeduplicatesActiveHintUntilTextChangesOrItIsCancelled;
+var
+  lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lPanel: TPanel;
+  lPause: Integer; //PALOFF WARN5 VCL reads the pause by pointer
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Hint := 'Review ready';
+    lPanel.ShowHint := True;
+
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(Application);
+    InvokeApplicationShowHint(lPanel, lPanel.Hint, False);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'A rejected show must stay silent.');
+    InvokeApplicationShowHint(lPanel, lPanel.Hint, True);
+    Assert.AreEqual(1, lApi.NotificationCalls, 'The first accepted show must emit once.');
+    // VCL can schedule another show after a synthetic mouse move over the same active hint.
+    lPause := 0;
+    lPanel.Perform(CM_HINTSHOWPAUSE, 1, LPARAM(@lPause));
+    InvokeApplicationShowHint(lPanel, lPanel.Hint, True);
+    Assert.AreEqual(1, lApi.NotificationCalls, 'A refresh of the active hint must stay silent.');
+    InvokeApplicationShowHint(lPanel, 'Updated review', True);
+    Assert.AreEqual(2, lApi.NotificationCalls, 'Changed hint text must be announced.');
+    Assert.AreEqual('Updated review', lApi.LastDisplayString);
+    lPanel.Perform(CM_MOUSELEAVE, 0, 0);
+    InvokeApplicationShowHint(lPanel, 'Updated review', True);
+    Assert.AreEqual(3, lApi.NotificationCalls, 'A new hint after mouse leave must be announced.');
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ManagerReannouncesLabelHintAfterHintWindowHides;
+const
+  // Delphi skips tooltip animation at 100 characters, keeping the HWND transitions synchronous.
+  cHint = 'A tooltip for a non-windowed label must be announced on its next presentation ' +
+    'after the hint window is hidden.';
+var
+  lApi: IHintTestUiaApi;
+  lBounds: TRect;
+  lForm: TForm;
+  lHintWindow: THintWindow;
+  lLabel: TLabel;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TForm.Create(nil);
+  try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := cHint;
+    lLabel.ShowHint := True;
+    lHintWindow := THintWindow.Create(lForm);
+    lBounds := lHintWindow.CalcHintRect(300, cHint, nil);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(Application);
+
+    InvokeApplicationShowHint(lLabel, cHint, True);
+    lHintWindow.ActivateHint(lBounds, cHint);
+    Assert.IsTrue(IsWindowVisible(lHintWindow.Handle), 'The real hint window must be shown.');
+    Assert.AreEqual(1, lApi.NotificationCalls, 'The first tooltip presentation must announce once.');
+
+    InvokeApplicationShowHint(lLabel, cHint, True);
+    lHintWindow.ActivateHint(lBounds, cHint);
+    Assert.AreEqual(1, lApi.NotificationCalls, 'Showing the same tooltip without hiding it must stay silent.');
+
+    ShowWindow(lHintWindow.Handle, SW_HIDE);
+    Assert.IsFalse(IsWindowVisible(lHintWindow.Handle), 'The real hint window must be hidden.');
+    InvokeApplicationShowHint(lLabel, cHint, True);
+    lHintWindow.ActivateHint(lBounds, cHint);
+    Assert.IsTrue(IsWindowVisible(lHintWindow.Handle), 'The real hint window must be shown again.');
+    Assert.AreEqual(2, lApi.NotificationCalls, 'The same tooltip must announce again after its window hides.');
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ManagerAnnouncesInheritedLongHint;
+var
+  lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lPanel: TPanel;
+  lLabel: TLabel;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Hint := 'Inherited short|Inherited long';
+    lLabel := TLabel.Create(lPanel);
+    lLabel.Parent := lPanel;
+    lLabel.ShowHint := True;
+
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(Application);
+    InvokeApplicationShowHint(lLabel, 'Inherited short', True);
+
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    Assert.AreEqual('Inherited long', lApi.LastDisplayString);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.UiAutomationClientReceivesFormHintNotification;
+var
+  lForm: TForm;
+  lLabel: TLabel;
+  lMarker: TGUID;
+  lText: string;
+begin
+  TAccessibilityManager.Uninstall;
+  CreateGUID(lMarker);
+  lText := 'UIA hint ' + GUIDToString(lMarker);
+  lForm := TForm.Create(nil);
+  try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := lText;
+    lLabel.ShowHint := True;
+    lForm.HandleNeeded;
+    ShowWindow(lForm.Handle, SW_SHOWNOACTIVATE);
+    TAccessibilityManager.Install(Application);
+
+    RequireHintNotification(lForm.Handle, lText,
+      procedure
+      begin
+        InvokeApplicationShowHint(lLabel, lText, True);
+      end);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure WaitForBalloonNotification(const aApi: IHintTestUiaApi; aExpectedCount: Integer;
+  aTimeoutMs: Integer = 2000);
+var
+  lTimer: TStopwatch;
+begin
+  lTimer := TStopwatch.StartNew;
+  repeat
+    CheckSynchronize;
+    Application.ProcessMessages;
+    if aApi.NotificationCalls >= aExpectedCount then
+    begin
+      Exit;
+    end;
+    Sleep(1);
+  until lTimer.ElapsedMilliseconds >= aTimeoutMs;
+end;
+
+procedure TAccessibilityHintTests.DemoBalloonInvokeShowsOneNotificationAndUpdatesStatus;
+var
+  lApi: IHintTestUiaApi;
+  lForm: TAccessibilityDemoMainForm;
+  lInvoke: IInvokeProvider;
+  lNode: IRawElementProviderFragment;
+  lPattern: IUnknown;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderFragment;
+  lSibling: IRawElementProviderFragment;
+  lStatus: HRESULT;
+  lValue: OleVariant;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TAccessibilityDemoMainForm.Create(nil);
+  try
+    lForm.BalloonHint.Delay := 25;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lProvider));
+    Assert.IsTrue(Supports(lProvider, IRawElementProviderFragment, lRoot));
+    Assert.AreEqual(S_OK, lRoot.Navigate(NavigateDirection_FirstChild, lNode));
+    while lNode <> nil do
+    begin
+      Assert.IsTrue(Supports(lNode, IRawElementProviderSimple, lProvider));
+      lStatus := lProvider.GetPropertyValue(UIA_NamePropertyId, lValue);
+      Assert.AreEqual(S_OK, lStatus);
+      if VarToStr(lValue) = 'Balloon' then
+      begin
+        Break;
+      end;
+      Assert.AreEqual(S_OK, lNode.Navigate(NavigateDirection_NextSibling, lSibling));
+      lNode := lSibling;
+    end;
+    Assert.IsTrue(lNode <> nil, 'The demo Balloon control must be in the installed provider tree.');
+    lStatus := lProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue);
+    Assert.AreEqual(S_OK, lStatus);
+    Assert.AreEqual('Show a balloon hint notification', VarToStr(lValue));
+    Assert.AreEqual(S_OK, lProvider.GetPatternProvider(UIA_InvokePatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
+    Assert.AreEqual(S_OK, lInvoke.Invoke);
+    Assert.IsTrue(lForm.StatusBar.SimpleText.StartsWith('Balloon hint raised at '));
+    Assert.AreEqual(0, lApi.NotificationCalls, 'Invoke must wait for the balloon to show.');
+
+    WaitForBalloonNotification(lApi, 1);
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    Assert.AreEqual('Balloon hint raised: The accessibility manager observes hints and exposes them through UI Automation.',
+      lApi.LastDisplayString);
+    WaitForBalloonNotification(lApi, 2, 500);
+    Assert.AreEqual(1, lApi.NotificationCalls, 'One Invoke must stay at one announcement.');
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ManagerBalloonHintUsesWindowBackedSender;
+var
+  lApi: IHintTestUiaApi;
+  lBalloonHint: TBalloonHint;
+  lForm: TForm;
+  lPanel: TPanel;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lForm := TForm.Create(nil);
+  try
+    lBalloonHint := TBalloonHint.Create(lForm);
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Hint := 'Upload finished|Five files were processed';
+    lPanel.CustomHint := lBalloonHint;
+    lPanel.ShowHint := True;
+
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm);
+    lBalloonHint.Delay := 25;
+    lPanel.Perform(CM_MOUSEENTER, 0, 0);
+    lPanel.Perform(CM_MOUSELEAVE, 0, 0);
+    Sleep(2 * lBalloonHint.Delay);
+    CheckSynchronize;
+    Application.ProcessMessages;
+    Assert.AreEqual(0, lApi.NotificationCalls, 'Leaving during the VCL delay must stay silent.');
+
+    // Use a new hint thread so the stay case does not race VCL's cancelled queue cleanup.
+    lBalloonHint := TBalloonHint.Create(lForm);
+    lBalloonHint.Delay := 25;
+    lPanel.CustomHint := lBalloonHint;
+    lPanel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    AssertHintUsesOwningWindow(lForm, lApi);
+    Assert.AreEqual('Upload finished: Five files were processed', lApi.LastDisplayString);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
   end;
 end;
 
@@ -636,6 +1057,7 @@ begin
   lForm := TForm.Create(nil);
   lBalloonHint := TBalloonHint.Create(nil);
   try
+    lBalloonHint.Delay := 25;
     lLabel := TLabel.Create(lForm);
     lLabel.Caption := 'Upload';
     lLabel.Hint := 'Upload complete|5 files were processed';
@@ -648,13 +1070,9 @@ begin
     TAccessibilityManager.Install(Application);
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
-
+    WaitForBalloonNotification(lApi, 1);
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Upload complete: 5 files were processed', lApi.LastDisplayString);
-
-    Application.Hint := '5 files were processed';
-
-    Assert.AreEqual(1, lApi.NotificationCalls);
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);
@@ -687,6 +1105,7 @@ begin
   lBalloonHint := TBalloonHint.Create(nil);
   lProbe := THintMutationProbe.Create('Final title|Final description');
   try
+    lBalloonHint.Delay := 25;
     lPanel := TPanel.Create(lForm);
     lPanel.Hint := 'Initial title|Initial description';
     lPanel.CustomHint := lBalloonHint;
@@ -699,6 +1118,7 @@ begin
     TAccessibilityManager.Install(Application);
 
     lPanel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Final title: Final description', lApi.LastDisplayString);
@@ -755,6 +1175,7 @@ begin
   lForm := TForm.Create(nil);
   lBalloonHint := TBalloonHint.Create(nil);
   try
+    lBalloonHint.Delay := 25;
     lLabel := TLabel.Create(lForm);
     lLabel.Hint := 'Scoped title|Scoped description';
     lLabel.CustomHint := lBalloonHint;
@@ -766,6 +1187,7 @@ begin
     TAccessibilityManager.Install(lForm);
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Scoped title: Scoped description', lApi.LastDisplayString);
@@ -801,6 +1223,7 @@ begin
   lBalloonHint := TBalloonHint.Create(nil);
   lProbe := THintMutationProbe.Create('Scoped final title|Scoped final description');
   try
+    lBalloonHint.Delay := 25;
     lPanel := TPanel.Create(lForm);
     lPanel.Hint := 'Scoped initial title|Scoped initial description';
     lPanel.CustomHint := lBalloonHint;
@@ -813,6 +1236,7 @@ begin
     TAccessibilityManager.Install(lForm);
 
     lPanel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Scoped final title: Scoped final description', lApi.LastDisplayString);
@@ -886,6 +1310,7 @@ begin
   lForm := TForm.Create(nil);
   lBalloonHint := TBalloonHint.Create(nil);
   try
+    lBalloonHint.Delay := 25;
     lLabel := TLabel.Create(lForm);
     lLabel.Hint := 'Title only';
     lLabel.CustomHint := lBalloonHint;
@@ -897,6 +1322,7 @@ begin
     TAccessibilityManager.Install(Application);
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Title only', lApi.LastDisplayString);
@@ -976,6 +1402,7 @@ begin
   lForm := TForm.Create(nil);
   lBalloonHint := TBalloonHint.Create(nil);
   try
+    lBalloonHint.Delay := 25;
     lLabel := TLabel.Create(lForm);
     lLabel.Hint := aControlHint;
     lLabel.CustomHint := lBalloonHint;
@@ -987,7 +1414,8 @@ begin
     TAccessibilityManager.Install(Application);
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
-    Application.Hint := aFollowUpHint;
+    WaitForBalloonNotification(lApi, 1);
+    InvokeApplicationShowHint(lLabel, aFollowUpHint, True);
 
     Assert.AreEqual(1, lApi.NotificationCalls, aControlHint);
     Assert.AreEqual(aExpectedDisplay, lApi.LastDisplayString, aControlHint);
@@ -1003,7 +1431,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityHintTests.ManagerBalloonHintFollowUpVariantsAreSuppressed;
+procedure TAccessibilityHintTests.ManagerBalloonHintIsNotAlsoAnnouncedAsATooltip;
 begin
   AssertManagerBalloonHintFollowUpIsSuppressed('Title only', 'Title only', 'Title only');
   AssertManagerBalloonHintFollowUpIsSuppressed('Upload complete|5 files were processed|3',
@@ -1014,6 +1442,8 @@ end;
 procedure TAccessibilityHintTests.PreviousApplicationHintHandlerCanUninstallManager;
 var
   lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lOnHint: TNotifyEvent;
   lOriginalHint: TNotifyEvent;
   lOriginalHintText: string;
   lOriginalShowHint: TShowHintEvent;
@@ -1024,23 +1454,39 @@ begin
   lOriginalShowHint := Application.OnShowHint;
   lOriginalHintText := Application.Hint;
   lApi := THintTestUiaApi.Create;
-  lProbe := THintUninstallProbe.Create;
+  lProbe := THintUninstallProbe.Create(nil);
   try
-    Application.OnHint := lProbe.HandleHint;
-    TAccessibilityManagerInternals.SetUiaApi(lApi);
-    lApi.SetClientsAreListening(True);
+    lForm := TForm.Create(nil);
+    try
+      Application.OnHint := nil;
+      Application.Hint := '';
+      Application.OnHint := lProbe.HandleHint;
+      TAccessibilityManagerInternals.SetUiaApi(lApi);
+      lApi.SetClientsAreListening(True);
 
-    TAccessibilityManager.Install(Application);
-    Application.Hint := 'Uninstall short|Uninstall long';
+      TAccessibilityManager.Install(Application);
+      Assert.IsTrue(TAccessibilityManagerInternals.InstalledFormCount > 0);
+      lOnHint := Application.OnHint;
+      Assert.IsTrue(TObject(TMethod(lOnHint).Data) is TAccessibilityHintController);
+      lProbe.WatchController(TComponent(TMethod(lOnHint).Data));
 
-    Assert.AreEqual(0, lApi.NotificationCalls);
+      Application.Hint := 'Uninstall short|Uninstall long';
+
+      Assert.AreEqual(1, lProbe.HintCalls, 'The previous OnHint handler must run.');
+      Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
+      Assert.IsFalse(lProbe.ControllerFreedDuringHandler, 'The controller must survive the chained handler.');
+      Assert.IsTrue(lProbe.ControllerFreed, 'The controller must be freed after dispatch.');
+      Assert.AreEqual(0, lApi.NotificationCalls);
+    finally
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManagerInternals.SetUiaApi(nil);
+      Application.OnHint := nil;
+      Application.Hint := lOriginalHintText;
+      Application.OnHint := lOriginalHint;
+      Application.OnShowHint := lOriginalShowHint;
+      lForm.Free;
+    end;
   finally
-    TAccessibilityManager.Uninstall;
-    TAccessibilityManagerInternals.SetUiaApi(nil);
-    Application.OnHint := nil;
-    Application.Hint := lOriginalHintText;
-    Application.OnHint := lOriginalHint;
-    Application.OnShowHint := lOriginalShowHint;
     lProbe.Free;
   end;
 end;
@@ -1048,9 +1494,11 @@ end;
 procedure TAccessibilityHintTests.PreviousApplicationShowHintHandlerCanUninstallManager;
 var
   lApi: IHintTestUiaApi;
-  lCanShow: Boolean; //PALOFF WARN5 var argument exercises the installed handler
+  lCanShow: Boolean;
+  lForm: TForm;
   lHintInfo: Vcl.Controls.THintInfo; //PALOFF WARN5 var argument exercises the installed handler
-  lHintStr: string; //PALOFF WARN5 var argument exercises the installed handler
+  lHintStr: string;
+  lLabel: TLabel;
   lOriginalHint: TNotifyEvent;
   lOriginalHintText: string;
   lOriginalShowHint: TShowHintEvent;
@@ -1062,8 +1510,13 @@ begin
   lOriginalShowHint := Application.OnShowHint;
   lOriginalHintText := Application.Hint;
   lApi := THintTestUiaApi.Create;
-  lProbe := THintUninstallProbe.Create;
+  lProbe := THintUninstallProbe.Create(nil);
+  lForm := TForm.Create(nil);
   try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := 'Uninstall hint';
+    lLabel.ShowHint := True;
     Application.OnShowHint := lProbe.HandleShowHint;
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
@@ -1073,9 +1526,14 @@ begin
     lHintStr := 'Uninstall hint';
     lCanShow := True;
     lHintInfo := Default(Vcl.Controls.THintInfo);
+    lHintInfo.HintControl := lLabel;
+    Assert.IsTrue(TAccessibilityManagerInternals.InstalledFormCount > 0);
 
     lShowHint(lHintStr, lCanShow, lHintInfo);
 
+    Assert.IsTrue(lCanShow, 'Uninstall must preserve the callback show decision.');
+    Assert.AreEqual('Uninstall hint', lHintStr, 'Uninstall must preserve the callback hint text.');
+    Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
     Assert.AreEqual(0, lApi.NotificationCalls);
   finally
     TAccessibilityManager.Uninstall;
@@ -1084,6 +1542,7 @@ begin
     Application.Hint := lOriginalHintText;
     Application.OnHint := lOriginalHint;
     Application.OnShowHint := lOriginalShowHint;
+    lForm.Free;
     lProbe.Free;
   end;
 end;
@@ -1184,7 +1643,7 @@ begin
   lOriginalHintText := Application.Hint;
   lApi := THintTestUiaApi.Create;
   lForm := TForm.Create(nil);
-  lProbe := THintUninstallProbe.Create;
+  lProbe := THintUninstallProbe.Create(nil);
   try
     lPanel := TPanel.Create(lForm);
     lPanel.Parent := lForm;

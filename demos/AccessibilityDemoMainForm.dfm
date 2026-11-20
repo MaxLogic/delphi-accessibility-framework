@@ -135,10 +135,9 @@ object AccessibilityDemoMainForm: TAccessibilityDemoMainForm
         Top = 8
         Width = 120
         Height = 36
-        Caption = 'Balloon'
+        Action = actShowBalloon
         Flat = True
-        Hint = 'Show a balloon hint notification'
-        OnClick = btnShowBalloonClick
+        ShowHint = True
       end
       object btnShowRegularHint: TButton
         Left = 600
@@ -1241,15 +1240,18 @@ object AccessibilityDemoMainForm: TAccessibilityDemoMainForm
       end
     end
   end
-  object BalloonHint: TBalloonHint
-    Left = 584
-    Top = 24
-  end
-  object BalloonHideTimer: TTimer
-    Enabled = False
-    Interval = 6000
-    OnTimer = BalloonHideTimerTimer
+  object ActionList: TActionList
     Left = 680
+    Top = 24
+    object actShowBalloon: TAction
+      Caption = '&Balloon'
+      Hint = 'Show a balloon hint notification'
+      OnExecute = btnShowBalloonClick
+    end
+  end
+  object BalloonHint: TBalloonHint
+    HideAfter = 6000
+    Left = 584
     Top = 24
   end
   object DynamicContentTimer: TTimer

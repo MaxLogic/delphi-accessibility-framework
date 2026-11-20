@@ -5,14 +5,15 @@ interface
 uses
   System.Classes, System.SysUtils, System.Types, System.UITypes,
   Winapi.Windows,
-  Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids,
+  Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.Dialogs, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids,
   Vcl.StdCtrls,
   AdvGrid;
 
 type
   TAccessibilityDemoMainForm = class(TForm)
+    actShowBalloon: TAction;
+    ActionList: TActionList;
     AdvStringGridAudit: TAdvStringGrid;
-    BalloonHideTimer: TTimer;
     BalloonHint: TBalloonHint;
     bitBtnDynamicCaption: TBitBtn;
     btnApplyFilters: TButton;
@@ -110,7 +111,6 @@ type
     ToolButtonExport: TToolButton;
     ToolButtonOpen: TToolButton;
     ToolButtonSeparator: TToolButton;
-    procedure BalloonHideTimerTimer(aSender: TObject);
     procedure btnApplyFiltersClick(aSender: TObject);
     procedure btnCloseClick(aSender: TObject);
     procedure btnNewWindowClick(aSender: TObject);
@@ -270,12 +270,6 @@ begin
 
   gAccessibilityFrameworkEnabled := aEnabled;
   SyncDemoAccessibilityToggles;
-end;
-
-procedure TAccessibilityDemoMainForm.BalloonHideTimerTimer(aSender: TObject);
-begin
-  BalloonHideTimer.Enabled := False;
-  BalloonHint.HideHint;
 end;
 
 procedure TAccessibilityDemoMainForm.AdvanceRuntimeSyncScenario;
@@ -462,11 +456,7 @@ end;
 
 procedure TAccessibilityDemoMainForm.btnShowBalloonClick(aSender: TObject);
 begin
-  BalloonHint.Title := rsBalloonTitle;
-  BalloonHint.Description := rsBalloonDescription;
-  BalloonHint.ShowHint(btnShowBalloon);
-  BalloonHideTimer.Enabled := False;
-  BalloonHideTimer.Enabled := True; // FI:W508 - disabling then enabling intentionally restarts the timeout.
+  TAccessibilityManager.ShowBalloonHint(btnShowBalloon, BalloonHint);
   RefreshStatus(rsBalloonTitle);
 end;
 
@@ -671,6 +661,8 @@ procedure TAccessibilityDemoMainForm.FormCreate(aSender: TObject);
 begin
   Inc(gWindowCount);
   Caption := Format(rsWindowCaptionFormat, [gWindowCount]);
+  btnShowBalloon.CustomHint := BalloonHint;
+  btnShowBalloon.Hint := rsBalloonTitle + '|' + rsBalloonDescription;
   fRuntimeSyncInitialCaption := Caption;
   fRuntimeSyncInitialLabeledEditCaption := labeledEditReference.EditLabel.Caption;
   fRuntimeSyncAmbiguousCandidateLeft := staticAmbiguousCandidateB.Left;
@@ -689,7 +681,6 @@ end;
 
 procedure TAccessibilityDemoMainForm.FormDestroy(aSender: TObject);
 begin
-  BalloonHideTimer.Enabled := False;
   DynamicContentTimer.Enabled := False;
   BalloonHint.HideHint;
 end;

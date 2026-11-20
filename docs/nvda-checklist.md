@@ -46,7 +46,7 @@ Use this checklist on a real VCL application or on a manual sample built from th
 ## Hints
 
 - `visible hint`: when the control's VCL hint appears, NVDA should receive the shown hint text once, not repeated on every duplicate notification. If speech is inconclusive, verify with Speech Viewer or a UIA event inspection tool because NVDA notification settings can affect spoken output.
-- `balloon hint`: when a VCL balloon hint appears, NVDA should receive title plus description as one useful notification, for example `Upload complete: 5 files were processed`. If speech is inconclusive, verify with Speech Viewer or a UIA event inspection tool.
+- Rest the pointer on the demo's Balloon control until the popup appears. Repeat with a click and with Alt+B. Each visible balloon should speak its title and description once. A quick pass across the control should stay silent. Check Speech Viewer if the speech is unclear.
 - Controls with `Short|Long` hints should prefer the long part for help text and visible notification speech.
 
 ## Grids

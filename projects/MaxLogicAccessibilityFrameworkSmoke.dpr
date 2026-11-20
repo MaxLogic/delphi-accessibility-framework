@@ -3,8 +3,8 @@ program MaxLogicAccessibilityFrameworkSmoke;
 {$APPTYPE CONSOLE}
 
 uses
-  System.SysUtils, System.Types, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.Windows, Vcl.Buttons,
-  Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, AdvGrid,
+  System.Classes, System.SysUtils, System.Types, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
+  Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, AdvGrid,
   MaxLogic.Accessibility.Framework in '..\src\MaxLogic.Accessibility.Framework.pas',
   MaxLogic.Accessibility.Hints in '..\src\MaxLogic.Accessibility.Hints.pas',
   MaxLogic.Accessibility.Manager in '..\src\MaxLogic.Accessibility.Manager.pas',
@@ -1034,22 +1034,24 @@ var
   lApi: IProbeUiaApi;
   lBalloonHint: TBalloonHint;
   lBalloonLabel: TLabel;
-  lController: TAccessibilityHintController;
+  lCanShow: Boolean; //PALOFF WARN5 VCL callback takes a var argument
   lForm: TForm;
-  lHintProvider: IAccessibilityProviderNode;
+  lHintInfo: Vcl.Controls.THintInfo;
+  lHintText: string; //PALOFF WARN5 VCL callback takes a var argument
   lLabel: TLabel;
   lLabelFragment: IRawElementProviderFragment;
-  lMessage: TMessage;
   lProvider: IAccessibilityProviderNode;
+  lShowHint: TShowHintEvent;
+  lStarted: UInt64;
 begin
   lApi := TProbeUiaApi.Create;
   lApi.SetClientsAreListening(True);
   lForm := TForm.Create(nil);
-  lBalloonHint := TBalloonHint.Create(nil);
   try
     lLabel := TLabel.Create(lForm);
     lLabel.Caption := '&Name';
     lLabel.Hint := 'Short hint|Long help text';
+    lLabel.ShowHint := True;
     lLabel.Parent := lForm;
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, nil, lApi);
@@ -1057,24 +1059,8 @@ begin
     Require(ProviderStringProperty(lLabelFragment, UIA_HelpTextPropertyId) = 'Long help text',
       'Label hint was not exposed as UIA HelpText.');
 
-    lHintProvider := TAccessibilityProviderFactory.CreateRoot([710], 0, lApi);
-    lController := TAccessibilityHintController.Create(nil, lHintProvider, lApi);
-    try
-      lController.NotifyVisibleHint('Short hint|Long help text');
-      Require(lApi.NotificationCalls = 1, 'Visible hint notification was not raised.');
-      Require(lApi.LastDisplayString = 'Long help text', 'Visible hint notification text mismatch.');
-
-      lController.NotifyVisibleHint('Short hint|Long help text');
-      Require(lApi.NotificationCalls = 1, 'Duplicate hint notification was not throttled.');
-
-      lController.NotifyBalloonHint('Upload complete', '5 files were processed');
-      Require(lApi.NotificationCalls = 2, 'Balloon hint notification was not raised.');
-      Require(lApi.LastDisplayString = 'Upload complete: 5 files were processed',
-        'Balloon hint notification text mismatch.');
-    finally
-      lController.Free;
-    end;
-
+    lBalloonHint := TBalloonHint.Create(lForm);
+    lBalloonHint.Delay := 25;
     lBalloonLabel := TLabel.Create(lForm);
     lBalloonLabel.Caption := 'Upload';
     lBalloonLabel.Hint := 'Processed|Custom hint text';
@@ -1085,22 +1071,37 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     try
       TAccessibilityManager.Install(Application);
-      lMessage := Default(TMessage);
-      lMessage.Msg := CM_MOUSEENTER;
-      lMessage.LParam := Winapi.Windows.LPARAM(lBalloonLabel);
-      lForm.WindowProc(lMessage);
+      lShowHint := Application.OnShowHint;
+      lCanShow := True;
+      lHintText := 'Short hint';
+      lHintInfo := Default(Vcl.Controls.THintInfo);
+      lHintInfo.HintControl := lLabel;
+      lShowHint(lHintText, lCanShow, lHintInfo);
+      Require(lApi.NotificationCalls = 1, 'Observed tooltip notification was not raised.');
+      Require(lApi.LastDisplayString = 'Long help text', 'Tooltip notification text mismatch.');
+      lShowHint(lHintText, lCanShow, lHintInfo);
+      Require(lApi.NotificationCalls = 1, 'The active tooltip was announced again.');
+
+      TAccessibilityManager.ShowBalloonHint(lBalloonLabel, lBalloonHint);
+      Require(lApi.NotificationCalls = 1, 'Balloon was announced before its popup showed.');
+      lStarted := GetTickCount64;
+      repeat
+        CheckSynchronize;
+        Application.ProcessMessages;
+        if lApi.NotificationCalls < 2 then
+        begin
+          Sleep(1);
+        end;
+      until (lApi.NotificationCalls >= 2) or (GetTickCount64 - lStarted >= 2000);
+      Require(lApi.NotificationCalls = 2, 'The displayed balloon did not raise one event.');
+      Require(lApi.LastDisplayString = 'Processed: Custom hint text', 'Balloon notification text mismatch.');
     finally
       TAccessibilityManager.Uninstall;
       TAccessibilityManagerInternals.SetUiaApi(nil);
     end;
 
-    Require(lApi.NotificationCalls = 3, 'Manager-installed balloon hint observer did not raise one event.');
-    Require(lApi.LastDisplayString = 'Processed: Custom hint text',
-      'Manager-installed balloon hint observer text mismatch.');
-
-    Writeln('UIA_PROBE_OK Hints: help text, visible hint notification, duplicate throttling, direct balloon notification, and manager-installed balloon mouse-enter notification confirmed.');
+    Writeln('UIA_PROBE_OK Hints: HelpText, observed tooltip notification, active tooltip deduplication, and visible balloon notification confirmed.');
   finally
-    lBalloonHint.Free;
     lForm.Free;
   end;
 end;

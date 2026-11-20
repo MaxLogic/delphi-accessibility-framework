@@ -13,10 +13,12 @@ The same command can be run as `scripts\run-uia-probe.ps1 -Scenario All` from a 
 Supported scenarios:
 
 - `BasicVclControls`: verifies `TLabel`, `TButton`, `TSpeedButton`, `TCheckBox`, `TPanel`, generic `TGraphicControl`, nested fragments, Invoke/Toggle patterns, exact explicit/`TLabeledEdit`/inferred `LabeledBy` providers, current label captions, ambiguous and unlabeled rejection, and decorative-control omission.
-- `Hints`: verifies UIA `HelpText`, visible hint notification text, duplicate throttling, direct balloon hint notifications, and manager-installed balloon hint observation.
+- `Hints` checks UIA `HelpText`, the manager's tooltip notification text and suppression of timer refreshes, and the balloon notification after the VCL popup shows.
 - `MemoListStatus`: verifies manager-installed `TMemo` line hit testing, `TListBox` item hover, native-HWND listbox focus speech routing, and `TStatusBar` visible status text hover.
 - `TStringGridCells`: verifies the VCL `TStringGrid` DataGrid provider, visible cell providers, `ElementProviderFromPoint` returning only the hovered cell, current-cell focus, hidden-cell omission, and cell-only names.
 - `TAdvStringGridCells`: verifies opt-in manager-installed TMS `TAdvStringGrid` DataGrid support, stripped HTML cell text, wide text fallback, hidden-base merged-cell text and visible spans, GridItem coordinates, focus and hit testing, fully hidden merge omission, hidden row/column remapping, hidden-cell omission, and scrolled-cell pruning.
+
+The DUnitX `HintNotificationDelivery` tests include a real UI Automation client on its own COM thread. The listener test, `UiAutomationClientReceivesFormHintNotification`, runs without NVDA or an interactive desktop. Run the full `HintNotificationDelivery` group on an interactive desktop.
 
 Individual examples:
 

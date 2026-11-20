@@ -5,7 +5,7 @@ interface
 uses
   System.Classes,
   Winapi.oleacc, Winapi.Windows,
-  Vcl.Forms,
+  Vcl.Controls, Vcl.Forms,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore;
 
 type
@@ -30,6 +30,8 @@ type
     class procedure Install(aForm: TCustomForm;
       const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar); overload; static;
     class procedure Run(aApplication: TApplication); static;
+    // Display a VCL balloon for an explicit action and announce it when it appears.
+    class procedure ShowBalloonHint(aControl: TControl; aHint: TCustomHint); static;
     class procedure Uninstall; static;
   end;
 
@@ -55,7 +57,7 @@ implementation
 uses
   System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
   Winapi.Messages,
-  Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Grids,
+  Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids,
   Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
@@ -4541,8 +4543,6 @@ begin
 end;
 
 procedure TAccessibilityManagerState.InstallHintController(aApplication: TApplication; aAppWide: Boolean);
-var
-  lProvider: IAccessibilityProviderNode;
 begin
   if fHintController <> nil then
   begin
@@ -4554,16 +4554,7 @@ begin
     ReleaseHintController;
   end;
 
-  lProvider := TAccessibilityProviderFactory.CreateRoot([2], 0, fUiaApi);
-  lProvider.SetProperty(UIA_NamePropertyId, 'VCL hints');
-  lProvider.SetProperty(UIA_ControlTypePropertyId, UIA_ToolTipControlTypeId);
-  lProvider.SetProperty(UIA_ClassNamePropertyId, 'TAccessibilityHintController');
-  if aAppWide then
-  begin
-    fHintController := TAccessibilityHintController.Create(aApplication, lProvider, fUiaApi);
-  end else begin
-    fHintController := TAccessibilityHintController.Create(nil, lProvider, fUiaApi);
-  end;
+  fHintController := TAccessibilityHintController.Create(aApplication, nil, fUiaApi);
   fHintControllerAppWide := aAppWide;
 end;
 
@@ -4905,6 +4896,20 @@ begin
     aApplication.Run;
   finally
     Uninstall;
+  end;
+end;
+
+class procedure TAccessibilityManager.ShowBalloonHint(aControl: TControl; aHint: TCustomHint);
+begin
+  if (aControl = nil) or (aHint = nil) then
+  begin
+    Exit;
+  end;
+  if (gManagerState <> nil) and (gManagerState.fHintController <> nil) then
+  begin
+    gManagerState.fHintController.ShowBalloonHint(aControl, aHint);
+  end else begin
+    aHint.ShowHint(aControl);
   end;
 end;
 

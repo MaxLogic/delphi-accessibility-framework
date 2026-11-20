@@ -3,7 +3,7 @@ unit MaxLogic.Accessibility.Hints;
 interface
 
 uses
-  System.Classes, System.Generics.Collections, Vcl.Controls, Vcl.Forms,
+  System.Classes, System.Generics.Collections, Winapi.Windows, Vcl.Controls, Vcl.Forms,
   MaxLogic.Accessibility.ProviderCore;
 
 type
@@ -11,37 +11,57 @@ type
   private
     fApi: IAccessibilityUiaApi;
     fApplication: TApplication;
+    fBalloonControl: TControl;
+    fBalloonHint: TCustomHint;
+    fBalloonWindow: HWND;
     fDispatchDepth: Integer;
+    fHintWindowHook: HHOOK;
     fHookInstalled: Boolean;
     fLastNotificationText: string;
     fObservedForms: TDictionary<Pointer, TComponent>;
     fPassive: Boolean;
+    fPendingBalloonFollowUpHint: string;
     fPendingBalloonFollowUpText: string;
     fPreviousHint: TNotifyEvent;
     fPreviousShowHint: TShowHintEvent;
     fProvider: IAccessibilityProviderNode;
-    fPendingBalloonFollowUpHint: string;
     fReleaseAfterDispatch: Boolean;
     fRetained: Boolean;
+    fShownHintControl: TControl;
+    fShownHintText: string;
+    fShownHintWindow: HWND;
     procedure ApplicationHint(aSender: TObject);
     procedure ApplicationShowHint(var aHintStr: string; var aCanShow: Boolean;
       var aHintInfo: Vcl.Controls.THintInfo);
     procedure BeginDispatch;
-    function CanRaiseNotification: Boolean;
+    procedure ClearBalloon;
     procedure ClearPendingBalloonFollowUp;
+    procedure ClearShownHint;
+    procedure ControlHintCancelled(aControl: TControl);
     procedure Detach;
     procedure DisconnectProvider;
     procedure EndDispatch;
     procedure FireDefaultHintAction;
-    function NotifyBalloonHintCore(const aTitle: string; const aDescription: string;
-      const aFollowUpHint: string): Boolean;
+    procedure HintWindowChanged(aWindow: HWND; aMessage: Cardinal; aFlags: UINT);
+    procedure NotifyBalloonHintCore(const aTitle: string; const aDescription: string;
+      const aFollowUpHint: string);
     procedure NotifyControlCustomHint(aControl: TControl);
     function NotifyPreparedText(const aText: string; const aActivityId: WideString): Boolean;
-    procedure RemoveObserver(aForm: TCustomForm; aObserver: TComponent);
+    procedure NotifyShownHint(aControl: TControl; const aText: string);
+    function ObservedFormWindow(aControl: TControl): HWND;
+    procedure RaiseFormHint(aHwnd: HWND; const aText: string; const aActivityId: WideString);
     procedure ReleaseObservers;
+    procedure RemoveObserver(aForm: TCustomForm; aObserver: TComponent);
     function ShouldSuppressVisibleHint(const aHint: string; const aHintInfo: Vcl.Controls.THintInfo): Boolean;
+    procedure TrackBalloon(aControl: TControl; aHint: TCustomHint);
+    procedure TrackControl(var aTracked: TControl; aControl: TControl);
     function TryBeginNotificationBatch: Boolean;
+    procedure UpdateHintWindowHook;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
+    // A non-nil provider selects the legacy standalone notification path.
+    // The manager uses the HWND-backed route and does not call the legacy Notify methods.
     constructor Create(aApplication: TApplication; const aProvider: IAccessibilityProviderNode;
       const aApi: IAccessibilityUiaApi); reintroduce;
     destructor Destroy; override;
@@ -50,6 +70,7 @@ type
     procedure NotifyBalloonHint(aHint: TCustomHint); overload;
     procedure NotifyVisibleHint(const aHint: string);
     procedure ObserveForm(aForm: TCustomForm);
+    procedure ShowBalloonHint(aControl: TControl; aHint: TCustomHint);
   end;
 
   TAccessibilityHintControllerInternals = record
@@ -63,10 +84,22 @@ type
 implementation
 
 uses
-  System.SysUtils, Winapi.Messages, Vcl.StdActns,
+  System.SysUtils, System.Variants, Winapi.Messages, Vcl.StdActns,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.UIAutomationCore;
 
 type
+  TAccessibilityHintNotificationProvider = class(TInterfacedObject, IRawElementProviderSimple)
+  private
+    fApi: IAccessibilityUiaApi;
+    fHwnd: HWND;
+  public
+    constructor Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi);
+    function Get_ProviderOptions(out aRetVal: ProviderOptions): HResult; stdcall;
+    function GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult; stdcall;
+    function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
+    function Get_HostRawElementProvider(out aRetVal: IRawElementProviderSimple): HResult; stdcall;
+  end;
+
   TAccessibilityHintFormObserver = class;
 
   TAccessibilityHintControlHook = class(TComponent)
@@ -103,13 +136,38 @@ type
     constructor Create(aController: TAccessibilityHintController; aForm: TCustomForm); reintroduce;
     destructor Destroy; override;
     procedure ControlInserted(aControl: TControl);
-    procedure ControlMouseEnter(aHookControl: TWinControl; const aMessage: TMessage);
+    procedure ControlHintMessage(aHookControl: TWinControl; const aMessage: TMessage;
+      aBeforeDispatch: Boolean);
     procedure Refresh;
   end;
 
 var
   gRetainedHintControllers: TList<TAccessibilityHintController>;
   gRetainedHintControlHooks: TList<TAccessibilityHintControlHook>;
+
+threadvar
+  gHintWindowController: TAccessibilityHintController;
+
+function HintWindowHook(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
+var
+  lFlags: UINT;
+  lMessage: PCWPRetStruct;
+begin
+  if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
+  begin
+    lMessage := PCWPRetStruct(aLParam);
+    case lMessage.message of
+      WM_DESTROY:
+        gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
+      WM_WINDOWPOSCHANGED:
+        begin
+          lFlags := PWindowPos(lMessage.lParam).flags;
+          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
+        end;
+    end;
+  end;
+  Result := CallNextHookEx(0, aCode, aWParam, aLParam);
+end;
 
 function SameNotifyEvent(const aLeft: TNotifyEvent; const aRight: TNotifyEvent): Boolean;
 begin
@@ -223,6 +281,47 @@ begin
     lController.Detach;
     lController.Free;
   end;
+end;
+
+constructor TAccessibilityHintNotificationProvider.Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi);
+begin
+  inherited Create;
+  fHwnd := aHwnd;
+  fApi := aApi;
+end;
+
+function TAccessibilityHintNotificationProvider.Get_ProviderOptions(out aRetVal: ProviderOptions): HResult;
+begin
+  aRetVal := ProviderOptions_ServerSideProvider;
+  Result := S_OK;
+end;
+
+function TAccessibilityHintNotificationProvider.GetPatternProvider(aPatternId: PATTERNID;
+  out aRetVal: IUnknown): HResult;
+begin
+  aRetVal := nil;
+  Result := S_OK;
+end;
+
+function TAccessibilityHintNotificationProvider.GetPropertyValue(aPropertyId: PROPERTYID;
+  out aRetVal: OleVariant): HResult;
+begin
+  aRetVal := Unassigned;
+  if aPropertyId = UIA_NativeWindowHandlePropertyId then
+  begin
+    aRetVal := NativeInt(fHwnd);
+  end;
+  Result := S_OK;
+end;
+
+function TAccessibilityHintNotificationProvider.Get_HostRawElementProvider(
+  out aRetVal: IRawElementProviderSimple): HResult;
+begin
+  if fApi <> nil then
+  begin
+    Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));
+  end;
+  Result := UiaHostProviderFromHwnd(fHwnd, aRetVal);
 end;
 
 constructor TAccessibilityHintControlHook.Create(aObserver: TAccessibilityHintFormObserver; aControl: TWinControl);
@@ -364,12 +463,15 @@ begin
   try
     lOriginalWindowProc := fOriginalWindowProc;
 
-    if (not fPassive) and (fObserver <> nil) and (aMessage.Msg = CM_MOUSEENTER) then
+    if (not fPassive) and (fObserver <> nil) and
+      ((aMessage.Msg = CM_MOUSEENTER) or (aMessage.Msg = CM_MOUSELEAVE) or
+       (aMessage.Msg = CM_HINTSHOWPAUSE)) then
     begin
+      fObserver.ControlHintMessage(fControl, aMessage, True);
       lOriginalWindowProc(aMessage);
-      if (not fPassive) and (fObserver <> nil) and (fControl <> nil) then
+      if (aMessage.Msg = CM_MOUSEENTER) and (not fPassive) and (fObserver <> nil) then
       begin
-        fObserver.ControlMouseEnter(fControl, aMessage);
+        fObserver.ControlHintMessage(fControl, aMessage, False);
       end;
       Exit;
     end;
@@ -431,7 +533,8 @@ begin
   end;
 end;
 
-procedure TAccessibilityHintFormObserver.ControlMouseEnter(aHookControl: TWinControl; const aMessage: TMessage);
+procedure TAccessibilityHintFormObserver.ControlHintMessage(aHookControl: TWinControl; const aMessage: TMessage;
+  aBeforeDispatch: Boolean);
 var
   lControl: TControl;
 begin
@@ -440,7 +543,7 @@ begin
     Exit;
   end;
 
-  if aMessage.LParam = 0 then
+  if (aMessage.LParam = 0) or (aMessage.Msg = CM_HINTSHOWPAUSE) then
   begin
     lControl := aHookControl;
   end else begin
@@ -451,7 +554,30 @@ begin
     end;
   end;
 
-  fController.NotifyControlCustomHint(lControl);
+  if aBeforeDispatch then
+  begin
+    if aMessage.Msg = CM_MOUSEENTER then
+    begin
+      if (fController.fProvider = nil) and lControl.ShowHint and (lControl.Hint <> '') and
+        (not (csDesigning in lControl.ComponentState)) then
+      begin
+        fController.TrackBalloon(lControl, lControl.CustomHint);
+      end;
+    end else begin
+      if aMessage.Msg = CM_MOUSELEAVE then
+      begin
+        fController.ControlHintCancelled(lControl);
+      end else if (aMessage.WParam = 0) and (fController.fShownHintControl = lControl) then
+      begin
+        // CM_HINTSHOWPAUSE carries WasHintActive. An active hint can be
+        // refreshed even after a synthetic mouse move over the same control.
+        fController.ClearShownHint;
+      end;
+    end;
+  end else if fController.fProvider <> nil then
+  begin
+    fController.NotifyControlCustomHint(lControl);
+  end;
 end;
 
 procedure TAccessibilityHintFormObserver.HookWinControls(aControl: TWinControl);
@@ -554,6 +680,8 @@ begin
     Detach;
   end;
 
+  ClearBalloon;
+  ClearShownHint;
   ReleaseObservers;
   fObservedForms.Free;
   DisconnectProvider;
@@ -571,7 +699,8 @@ begin
       FireDefaultHintAction;
     end;
 
-    if (not fPassive) and (fApplication <> nil) then
+    // Application.Hint supplies status text during idle, before a tooltip is shown.
+    if (not fPassive) and (fApplication <> nil) and (fProvider <> nil) then
     begin
       NotifyVisibleHint(fApplication.Hint);
     end;
@@ -592,7 +721,24 @@ begin
       fPreviousShowHint(aHintStr, aCanShow, aHintInfo);
     end;
 
-    if fPassive or not aCanShow then
+    if fPassive then
+    begin
+      Exit;
+    end;
+
+    if fProvider = nil then
+    begin
+      if aCanShow and (aHintStr <> '') then
+      begin
+        NotifyShownHint(aHintInfo.HintControl, aHintStr);
+      end else if fShownHintControl = aHintInfo.HintControl then
+      begin
+        ClearShownHint;
+      end;
+      Exit;
+    end;
+
+    if not aCanShow then
     begin
       Exit;
     end;
@@ -627,15 +773,202 @@ begin
   Inc(fDispatchDepth);
 end;
 
-function TAccessibilityHintController.CanRaiseNotification: Boolean;
-begin
-  Result := (fProvider <> nil) and TAccessibilityProviderEvents.ClientsAreListening(fApi);
-end;
-
 procedure TAccessibilityHintController.ClearPendingBalloonFollowUp;
 begin
   fPendingBalloonFollowUpHint := '';
   fPendingBalloonFollowUpText := '';
+end;
+
+procedure TAccessibilityHintController.ClearBalloon;
+begin
+  TrackControl(fBalloonControl, nil);
+  if fBalloonHint <> nil then
+  begin
+    fBalloonHint.RemoveFreeNotification(Self);
+    fBalloonHint := nil;
+  end;
+  fBalloonWindow := 0;
+  UpdateHintWindowHook;
+end;
+
+procedure TAccessibilityHintController.ClearShownHint;
+begin
+  TrackControl(fShownHintControl, nil);
+  fShownHintText := '';
+  fShownHintWindow := 0;
+  UpdateHintWindowHook;
+end;
+
+procedure TAccessibilityHintController.ControlHintCancelled(aControl: TControl);
+begin
+  if fShownHintControl = aControl then
+  begin
+    ClearShownHint;
+  end;
+  if fBalloonControl = aControl then
+  begin
+    ClearBalloon;
+  end;
+end;
+
+procedure TAccessibilityHintController.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited;
+  if aOperation = opRemove then
+  begin
+    if fBalloonHint = aComponent then
+    begin
+      fBalloonHint := nil;
+      ClearBalloon;
+    end else if fBalloonControl = aComponent then
+    begin
+      fBalloonControl := nil;
+      ClearBalloon;
+    end;
+    if fShownHintControl = aComponent then
+    begin
+      fShownHintControl := nil;
+      ClearShownHint;
+    end;
+  end;
+end;
+
+procedure TAccessibilityHintController.TrackControl(var aTracked: TControl; aControl: TControl);
+var
+  lPrevious: TControl;
+begin
+  if aTracked = aControl then
+  begin
+    Exit;
+  end;
+  lPrevious := aTracked;
+  aTracked := aControl;
+  if (lPrevious <> nil) and (lPrevious <> fBalloonControl) and (lPrevious <> fShownHintControl) then
+  begin
+    lPrevious.RemoveFreeNotification(Self);
+  end;
+  if aControl <> nil then
+  begin
+    aControl.FreeNotification(Self);
+  end;
+end;
+
+procedure TAccessibilityHintController.UpdateHintWindowHook;
+begin
+  if (fBalloonControl = nil) and (fShownHintControl = nil) then
+  begin
+    if fHintWindowHook <> 0 then
+    begin
+      gHintWindowController := nil;
+      UnhookWindowsHookEx(fHintWindowHook);
+      fHintWindowHook := 0;
+    end;
+  end else if (fHintWindowHook = 0) and (gHintWindowController = nil) then
+  begin
+    // Limit the hook to the VCL thread and to an active hint presentation.
+    fHintWindowHook := SetWindowsHookEx(WH_CALLWNDPROCRET, HintWindowHook, 0, GetCurrentThreadId);
+    if fHintWindowHook <> 0 then
+    begin
+      gHintWindowController := Self;
+    end;
+  end;
+end;
+
+procedure TAccessibilityHintController.TrackBalloon(aControl: TControl; aHint: TCustomHint);
+begin
+  if (aHint = nil) or (ObservedFormWindow(aControl) = 0) or
+    (not TAccessibilityProviderEvents.ClientsAreListening(fApi)) then
+  begin
+    Exit;
+  end;
+
+  if fBalloonHint <> aHint then
+  begin
+    if fBalloonHint <> nil then
+    begin
+      fBalloonHint.RemoveFreeNotification(Self);
+    end;
+    fBalloonHint := aHint;
+    fBalloonHint.FreeNotification(Self);
+  end;
+  TrackControl(fBalloonControl, aControl);
+  fBalloonWindow := 0;
+  UpdateHintWindowHook;
+end;
+
+procedure TAccessibilityHintController.ShowBalloonHint(aControl: TControl; aHint: TCustomHint);
+begin
+  if fProvider = nil then
+  begin
+    TrackBalloon(aControl, aHint);
+  end;
+  aHint.ShowHint(aControl);
+end;
+
+procedure TAccessibilityHintController.HintWindowChanged(aWindow: HWND; aMessage: Cardinal; aFlags: UINT);
+var
+  lBalloon: TCustomHintWindow;
+  lFormWindow: HWND;
+  lWindow: TWinControl;
+begin
+  if (aWindow = fShownHintWindow) and
+    ((aMessage = WM_DESTROY) or ((aFlags and SWP_HIDEWINDOW) <> 0)) then
+  begin
+    ClearShownHint;
+  end;
+  if (aWindow = fBalloonWindow) and (aMessage = WM_DESTROY) then
+  begin
+    ClearBalloon;
+  end;
+  if aMessage <> WM_WINDOWPOSCHANGED then
+  begin
+    Exit;
+  end;
+
+  if (fShownHintControl <> nil) and ((aFlags and SWP_SHOWWINDOW) <> 0) and
+    (FindControl(aWindow) is THintWindow) then
+  begin
+    fShownHintWindow := aWindow;
+  end;
+
+  if (fBalloonControl = nil) or ((fBalloonWindow <> 0) and (fBalloonWindow <> aWindow)) then
+  begin
+    Exit;
+  end;
+  lWindow := FindControl(aWindow);
+  if not (lWindow is TCustomHintWindow) then
+  begin
+    Exit;
+  end;
+  lBalloon := TCustomHintWindow(lWindow);
+  if lBalloon.HintParent <> fBalloonHint then
+  begin
+    Exit;
+  end;
+
+  // VCL positions the popup while hidden, then shows that HWND after Delay.
+  fBalloonWindow := aWindow;
+  if ((aFlags and SWP_SHOWWINDOW) = 0) or not IsWindowVisible(aWindow) then
+  begin
+    Exit;
+  end;
+
+  BeginDispatch;
+  try
+    lFormWindow := ObservedFormWindow(fBalloonControl);
+    ClearBalloon;
+    if (lFormWindow <> 0) and TryBeginNotificationBatch then
+    begin
+      try
+        RaiseFormHint(lFormWindow, PreparedBalloonDisplayText(CleanHintText(lBalloon.Title),
+          CleanHintText(lBalloon.Description)), 'vcl-balloon-hint');
+      finally
+        TAccessibilityProviderEvents.EndEventBatch;
+      end;
+    end;
+  finally
+    EndDispatch;
+  end;
 end;
 
 procedure TAccessibilityHintController.Detach;
@@ -706,15 +1039,14 @@ begin
   end;
 end;
 
-function TAccessibilityHintController.NotifyBalloonHintCore(const aTitle: string; const aDescription: string;
-  const aFollowUpHint: string): Boolean;
+procedure TAccessibilityHintController.NotifyBalloonHintCore(const aTitle: string; const aDescription: string;
+  const aFollowUpHint: string);
 var
   lDescription: string;
   lFollowUpHint: string;
   lTitle: string;
 begin
-  Result := False;
-  if not TryBeginNotificationBatch then
+  if (fProvider = nil) or not TryBeginNotificationBatch then
   begin
     ClearPendingBalloonFollowUp;
     Exit;
@@ -733,8 +1065,7 @@ begin
       lFollowUpHint := lTitle;
     end;
 
-    Result := NotifyPreparedText(PreparedBalloonDisplayText(lTitle, lDescription), 'vcl-balloon-hint');
-    if not Result then
+    if not NotifyPreparedText(PreparedBalloonDisplayText(lTitle, lDescription), 'vcl-balloon-hint') then
     begin
       Exit;
     end;
@@ -755,7 +1086,6 @@ procedure TAccessibilityHintController.NotifyControlCustomHint(aControl: TContro
 var
   lDescription: string;
   lFollowUpHint: string;
-  lHint: TCustomHint;
   lTitle: string;
 begin
   if (aControl = nil) or (not aControl.ShowHint) or (csDesigning in aControl.ComponentState) then
@@ -763,13 +1093,7 @@ begin
     Exit;
   end;
 
-  lHint := CustomHintFor(aControl);
-  if lHint = nil then
-  begin
-    Exit;
-  end;
-
-  if aControl.Hint = '' then
+  if (aControl.CustomHint = nil) or (aControl.Hint = '') then
   begin
     Exit;
   end;
@@ -810,6 +1134,86 @@ begin
   if Result then
   begin
     fLastNotificationText := aText;
+  end;
+end;
+
+procedure TAccessibilityHintController.NotifyShownHint(aControl: TControl; const aText: string);
+var
+  lHintSource: TControl;
+  lHwnd: HWND;
+  lText: string;
+begin
+  if (aControl = nil) or (aControl.CustomHint <> nil) then
+  begin
+    Exit;
+  end;
+
+  lHwnd := ObservedFormWindow(aControl);
+  if (lHwnd = 0) or (not TAccessibilityProviderEvents.ClientsAreListening(fApi)) then
+  begin
+    Exit;
+  end;
+
+  // VCL passes the short part of the first nonempty Hint up the parent chain.
+  // Preserve the callback's replacement text if it differs from that short part.
+  lHintSource := aControl;
+  while (lHintSource <> nil) and (lHintSource.Hint = '') do
+  begin
+    lHintSource := lHintSource.Parent;
+  end;
+  lText := aText;
+  if (lHintSource <> nil) and (aText = GetShortHint(lHintSource.Hint)) then
+  begin
+    lText := lHintSource.Hint;
+  end;
+  lText := HintDisplayText(lText);
+  if (lText = '') or ((fShownHintControl = aControl) and (fShownHintText = lText)) then
+  begin
+    Exit;
+  end;
+
+  TrackControl(fShownHintControl, aControl);
+  fShownHintText := lText;
+  UpdateHintWindowHook;
+  TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(True);
+  try
+    RaiseFormHint(lHwnd, lText, 'vcl-hint');
+  finally
+    TAccessibilityProviderEvents.EndEventBatch;
+  end;
+end;
+
+function TAccessibilityHintController.ObservedFormWindow(aControl: TControl): HWND;
+var
+  lForm: TCustomForm;
+begin
+  Result := 0;
+  if aControl = nil then
+  begin
+    Exit;
+  end;
+  lForm := GetParentForm(aControl);
+  if (lForm <> nil) and lForm.HandleAllocated and fObservedForms.ContainsKey(Pointer(lForm)) then
+  begin
+    Result := lForm.Handle;
+  end;
+end;
+
+procedure TAccessibilityHintController.RaiseFormHint(aHwnd: HWND; const aText: string;
+  const aActivityId: WideString);
+var
+  lSender: IRawElementProviderSimple;
+begin
+  if aText <> '' then
+  begin
+    // UIA can resolve the sender through the HWND host. The form's existing
+    // fragment tree and the HWND's WM_GETOBJECT handlers keep their routing.
+    lSender := TAccessibilityHintNotificationProvider.Create(aHwnd, fApi);
+    if not TAccessibilityProviderEvents.RaiseNotification(lSender, NotificationKind_Other,
+      NotificationProcessing_MostRecent, aText, aActivityId, fApi) then
+    begin
+      TAccessibilityDiagnostics.Log('UIA hint notification was not raised: ' + string(aActivityId));
+    end;
   end;
 end;
 
@@ -854,6 +1258,8 @@ end;
 function TAccessibilityHintController.Passivate: Boolean;
 begin
   Result := False;
+  ClearBalloon;
+  ClearShownHint;
   DisconnectProvider;
   ReleaseObservers;
   if fDispatchDepth > 0 then
@@ -965,7 +1371,7 @@ var
   lSuppressAsBalloonFollowUp: Boolean;
   lText: string;
 begin
-  if not TryBeginNotificationBatch then
+  if (fProvider = nil) or not TryBeginNotificationBatch then
   begin
     ClearPendingBalloonFollowUp;
     Exit;
@@ -1003,7 +1409,7 @@ end;
 
 function TAccessibilityHintController.TryBeginNotificationBatch: Boolean;
 begin
-  Result := CanRaiseNotification;
+  Result := not fPassive and TAccessibilityProviderEvents.ClientsAreListening(fApi);
   if Result then
   begin
     TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(True);

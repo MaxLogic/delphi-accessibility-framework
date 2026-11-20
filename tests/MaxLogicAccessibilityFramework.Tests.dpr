@@ -13,6 +13,7 @@ uses
   MaxLogic.Accessibility.AdvStringGrid.Tests in 'src\MaxLogic.Accessibility.AdvStringGrid.Tests.pas',
   MaxLogic.Accessibility.Diagnostics.Tests in 'src\MaxLogic.Accessibility.Diagnostics.Tests.pas',
   MaxLogic.Accessibility.Documentation.Tests in 'src\MaxLogic.Accessibility.Documentation.Tests.pas',
+  MaxLogic.Accessibility.HintNotificationListener in 'src\MaxLogic.Accessibility.HintNotificationListener.pas',
   MaxLogic.Accessibility.Hints.Tests in 'src\MaxLogic.Accessibility.Hints.Tests.pas',
   MaxLogic.Accessibility.Manager.Tests in 'src\MaxLogic.Accessibility.Manager.Tests.pas',
   MaxLogic.Accessibility.Msaa.Tests in 'src\MaxLogic.Accessibility.Msaa.Tests.pas',

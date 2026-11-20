@@ -39,8 +39,10 @@ type
 
   TAccessibilityManagerInternals = record
   public
+    class function ApplicationInstalled: Boolean; static;
     class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
     class function InstalledFormCount: Integer; static;
+    class function ReadHintController: TComponent; static;
     class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
       out aFormHook, aChildHook: TComponent); static;
     class procedure ReleaseRetainedWindowHooks; static;
@@ -63,7 +65,13 @@ uses
   MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
 
 const
+  cInstallDuringOperationMessage = 'TAccessibilityManager.Install cannot run while an accessibility install or ' +
+    'uninstall is in progress; call it after the current call returns.';
   cMaxHoverMissChildCount = 128;
+  // Bounds for install work that callouts can keep adding: forms activated during an install, and scan passes
+  // repeated because a callout created, destroyed or reordered forms.
+  cMaxPendingActiveFormInstalls = 8;
+  cMaxScanPasses = 4;
   cMsaaObjIdClient = Cardinal($FFFFFFFC);
 
 type
@@ -307,6 +315,9 @@ type
     procedure WindowProc(var aMessage: TMessage);
   end;
 
+  // The install or uninstall body that is running. Nested public calls are serialized against it.
+  TManagerOperation = (moNone, moInstall, moUninstall);
+
   TAccessibilityManagerState = class
   private
     fApplicationAdapterRegistrars: TArray<TAccessibilityAdapterRegistrar>;
@@ -314,6 +325,7 @@ type
     fActionMenuHooks: TObjectList<TAccessibilityActionMenuWindowHook>;
     fActionMenuWinEventDispatching: Boolean;
     fActionMenuWinEventHook: THandle;
+    fActiveFormInstallPending: Boolean;
     fAppInstalled: Boolean;
     fApplicationRegistry: IAccessibilityAdapterRegistry;
     fApplicationUsesAdapterRegistrars: Boolean;
@@ -322,12 +334,24 @@ type
     fIdleDispatching: Boolean;
     fIdleHookInstalled: Boolean;
     fFormInstaller: IAccessibilityFormInstaller;
+    fOperation: TManagerOperation;
     fPreviousIdle: TIdleEvent;
     fScreenHookInstalled: Boolean;
     fUiaApi: IAccessibilityUiaApi;
+    fUninstallDeferred: Boolean;
     class procedure ActiveFormChanged(aSender: TObject);
     procedure ActionMenuFocusChanged(aHwnd: HWND; aObjectId: Integer; aChildId: Integer);
     class procedure ApplicationIdle(aSender: TObject; var aDone: Boolean);
+    procedure BeginInstall;
+    procedure DoInstallApplication(aApplication: TApplication; const aRegistry: IAccessibilityAdapterRegistry);
+    procedure DoInstallApplicationWithRegistrars(aApplication: TApplication;
+      const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+    procedure DoInstallFormWithRegistrars(aForm: TCustomForm;
+      const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+    procedure DoInstallFormWithRegistry(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry);
+    procedure DoUninstall;
+    procedure EndInstall;
+    procedure InstallPendingActiveForms;
     procedure HandleApplicationIdle(aSender: TObject; var aDone: Boolean);
     procedure EnsureApplicationRegistry(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureFormRegistryAllowed(const aRegistry: IAccessibilityAdapterRegistry);
@@ -338,7 +362,6 @@ type
     procedure HookScreen;
     procedure HookApplicationIdle;
     procedure InstallHintController(aApplication: TApplication; aAppWide: Boolean);
-    procedure InstallFormWithRegistry(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry);
     procedure RemoveInstalledMarkers;
     procedure ReleaseActionMenuHooks;
     procedure ReleaseHintController;
@@ -4278,7 +4301,20 @@ end;
 
 destructor TAccessibilityManagerState.Destroy;
 begin
-  Uninstall;
+  if fOperation = TManagerOperation.moInstall then
+  begin
+    // Destroyed from an install callout (unit finalization): a deferred uninstall would never run, so tear down
+    // now. The install frame that is still on the stack is not made safe by this; see A11Y-168 slice 3.
+    fUninstallDeferred := False;
+    fOperation := TManagerOperation.moUninstall;
+    try
+      DoUninstall;
+    finally
+      fOperation := TManagerOperation.moNone;
+    end;
+  end else begin
+    Uninstall;
+  end;
   fActionMenuHooks.Free;
   inherited Destroy;
 end;
@@ -4286,6 +4322,7 @@ end;
 class procedure TAccessibilityManagerState.ActiveFormChanged(aSender: TObject);
 var
   lActiveForm: TCustomForm;
+  lState: TAccessibilityManagerState;
 begin
   // An application wrapper can still forward here during VCL shutdown.
   if Assigned(gPreviousActiveFormChange) then
@@ -4293,12 +4330,28 @@ begin
     gPreviousActiveFormChange(aSender);
   end;
 
-  if (gManagerState <> nil) and gManagerState.fAppInstalled then
+  lState := gManagerState;
+  if (lState = nil) or (not lState.fAppInstalled) or (lState.fOperation = TManagerOperation.moUninstall) then
   begin
-    lActiveForm := Screen.ActiveCustomForm;
-    if lActiveForm <> nil then
-    begin
-      gManagerState.InstallFormWithRegistry(lActiveForm, gManagerState.fApplicationRegistry);
+    Exit;
+  end;
+  if lState.fOperation = TManagerOperation.moInstall then
+  begin
+    // VCL activates forms synchronously from install callouts. Installing now would nest an install, so the
+    // running install installs the active form when its body has finished.
+    lState.fActiveFormInstallPending := True;
+    Exit;
+  end;
+
+  lActiveForm := Screen.ActiveCustomForm;
+  if lActiveForm <> nil then
+  begin
+    lState.fOperation := TManagerOperation.moInstall;
+    try
+      lState.DoInstallFormWithRegistry(lActiveForm, lState.fApplicationRegistry);
+      lState.InstallPendingActiveForms;
+    finally
+      lState.EndInstall;
     end;
   end;
 end;
@@ -4429,6 +4482,12 @@ begin
     if Assigned(fPreviousIdle) then
     begin
       fPreviousIdle(aSender, aDone);
+    end;
+
+    // A modal loop inside an install or uninstall callout can run idle processing; its markers are in flux.
+    if fOperation <> TManagerOperation.moNone then
+    begin
+      Exit;
     end;
 
     for i := 0 to Pred(Screen.CustomFormCount) do
@@ -4593,12 +4652,122 @@ begin
   end;
 end;
 
+procedure TAccessibilityManagerState.BeginInstall;
+begin
+  // Raise before any state changes and before the caller's try block, so the rejected call leaves the running
+  // operation untouched.
+  if fOperation <> TManagerOperation.moNone then
+  begin
+    raise EInvalidOperation.Create(cInstallDuringOperationMessage);
+  end;
+  fOperation := TManagerOperation.moInstall;
+end;
+
+procedure TAccessibilityManagerState.EndInstall;
+begin
+  fOperation := TManagerOperation.moNone;
+  // A pending activation is only served after a body that succeeded; after a failure it is dropped.
+  fActiveFormInstallPending := False;
+  if fUninstallDeferred then
+  begin
+    fUninstallDeferred := False;
+    // This runs in the install's finally block: if the install body raised and this uninstall raises too, the
+    // uninstall's exception replaces the install's.
+    Uninstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.InstallPendingActiveForms;
+var
+  lActiveForm: TCustomForm;
+  lRounds: Integer;
+begin
+  // Runs at the end of a successful install body, still inside the install section. Each install can activate
+  // another form from its callouts, so the rounds are bounded.
+  lRounds := 0;
+  while fActiveFormInstallPending and (not fUninstallDeferred) and (lRounds < cMaxPendingActiveFormInstalls) do
+  begin
+    fActiveFormInstallPending := False;
+    Inc(lRounds);
+    lActiveForm := Screen.ActiveCustomForm;
+    if fAppInstalled and (lActiveForm <> nil) then
+    begin
+      DoInstallFormWithRegistry(lActiveForm, fApplicationRegistry);
+    end;
+  end;
+end;
+
 procedure TAccessibilityManagerState.InstallApplication(aApplication: TApplication);
 begin
-  InstallApplication(aApplication, nil);
+  BeginInstall;
+  try
+    DoInstallApplication(aApplication, nil);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
 end;
 
 procedure TAccessibilityManagerState.InstallApplication(aApplication: TApplication;
+  const aRegistry: IAccessibilityAdapterRegistry);
+begin
+  BeginInstall;
+  try
+    DoInstallApplication(aApplication, aRegistry);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.InstallApplication(aApplication: TApplication;
+  const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+begin
+  BeginInstall;
+  try
+    DoInstallApplicationWithRegistrars(aApplication, aAdditionalAdapters);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm);
+begin
+  BeginInstall;
+  try
+    DoInstallFormWithRegistry(aForm, nil);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm;
+  const aRegistry: IAccessibilityAdapterRegistry);
+begin
+  BeginInstall;
+  try
+    DoInstallFormWithRegistry(aForm, aRegistry);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm;
+  const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
+begin
+  BeginInstall;
+  try
+    DoInstallFormWithRegistrars(aForm, aAdditionalAdapters);
+    InstallPendingActiveForms;
+  finally
+    EndInstall;
+  end;
+end;
+
+procedure TAccessibilityManagerState.DoInstallApplication(aApplication: TApplication;
   const aRegistry: IAccessibilityAdapterRegistry);
 begin
   if aApplication = nil then
@@ -4621,7 +4790,7 @@ begin
   ScanCurrentForms;
 end;
 
-procedure TAccessibilityManagerState.InstallApplication(aApplication: TApplication;
+procedure TAccessibilityManagerState.DoInstallApplicationWithRegistrars(aApplication: TApplication;
   const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
 var
   lRegistry: IAccessibilityAdapterRegistry;
@@ -4640,21 +4809,10 @@ begin
     fApplicationUsesAdapterRegistrars := True;
   end;
 
-  InstallApplication(aApplication, lRegistry);
+  DoInstallApplication(aApplication, lRegistry);
 end;
 
-procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm);
-begin
-  InstallFormWithRegistry(aForm, nil);
-end;
-
-procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm;
-  const aRegistry: IAccessibilityAdapterRegistry);
-begin
-  InstallFormWithRegistry(aForm, aRegistry);
-end;
-
-procedure TAccessibilityManagerState.InstallForm(aForm: TCustomForm;
+procedure TAccessibilityManagerState.DoInstallFormWithRegistrars(aForm: TCustomForm;
   const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
 var
   lMarker: TAccessibilityInstalledFormMarker;
@@ -4667,7 +4825,7 @@ begin
     begin
       raise EInvalidOperation.Create('Pass the active app-wide adapter registrars or call TAccessibilityManager.Uninstall first.');
     end;
-    InstallFormWithRegistry(aForm, fApplicationRegistry);
+    DoInstallFormWithRegistry(aForm, fApplicationRegistry);
     Exit;
   end;
 
@@ -4678,12 +4836,12 @@ begin
     begin
       raise EInvalidOperation.Create('Call TAccessibilityManager.Uninstall before changing form adapter registrars.');
     end;
-    InstallFormWithRegistry(aForm, lMarker.Registry);
+    DoInstallFormWithRegistry(aForm, lMarker.Registry);
     Exit;
   end;
 
   lRegistry := CreateDefaultRegistryWithAdapters(aAdditionalAdapters);
-  InstallFormWithRegistry(aForm, lRegistry);
+  DoInstallFormWithRegistry(aForm, lRegistry);
   lMarker := TAccessibilityInstalledFormMarker.FindOn(aForm);
   if lMarker <> nil then
   begin
@@ -4691,7 +4849,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerState.InstallFormWithRegistry(aForm: TCustomForm;
+procedure TAccessibilityManagerState.DoInstallFormWithRegistry(aForm: TCustomForm;
   const aRegistry: IAccessibilityAdapterRegistry);
 var
   lMarker: TAccessibilityInstalledFormMarker;
@@ -4760,9 +4918,8 @@ var
   lReleased: Boolean;
 begin
   // A marker's callouts can destroy, add or reorder forms. Re-read the live form list after every release and
-  // repeat until a whole pass releases nothing. A handler that installs again on every callout would refill the
-  // list forever, so stop after the markers present now plus two re-installs of every form; whatever the last
-  // nested install created stays installed for a later Uninstall.
+  // repeat until a whole pass releases nothing. The bound (the markers present now plus two re-installs of every
+  // form) is defence only: the operation gate rejects installs while this runs, so no current path or test reaches it.
   lReleaseBudget := InstalledFormCount + (cNestedInstallRounds * Screen.CustomFormCount);
   repeat
     lReleased := False;
@@ -4866,14 +5023,41 @@ end;
 procedure TAccessibilityManagerState.ScanCurrentForms;
 var
   i: Integer;
+  lForm: TCustomForm;
+  lInstalled: Boolean;
+  lPassCount: Integer;
+  lPasses: Integer;
 begin
-  for i := 0 to Pred(Screen.FormCount) do
-  begin
-    if ShouldInstallForm(Screen.Forms[i]) then
+  // An install callout can create, destroy, activate or reorder forms (VCL moves an activated form to index 0),
+  // so a single forward walk can skip a form. Each pass walks only the forms present when it started (VCL
+  // appends new forms), re-checking every index against the live count, so a callout that creates a form on
+  // every call cannot extend a pass. Passes repeat until one installs no new marker, at most cMaxScanPasses;
+  // forms created during the last pass stay uninstalled until they become active. Once an Uninstall is
+  // deferred, the forms not yet installed would only be removed again.
+  lPasses := 0;
+  repeat
+    Inc(lPasses);
+    lInstalled := False;
+    lPassCount := Screen.FormCount;
+    i := 0;
+    while (i < lPassCount) and (i < Screen.FormCount) and not fUninstallDeferred do
     begin
-      InstallFormWithRegistry(Screen.Forms[i], fApplicationRegistry);
+      lForm := Screen.Forms[i];
+      if ShouldInstallForm(lForm) then
+      begin
+        if TAccessibilityInstalledFormMarker.FindOn(lForm) = nil then
+        begin
+          DoInstallFormWithRegistry(lForm, fApplicationRegistry);
+          lInstalled := lInstalled or (TAccessibilityInstalledFormMarker.FindOn(lForm) <> nil);
+        end else if lPasses = 1 then
+        begin
+          // An installed form still needs the app-wide hint controller to observe it.
+          DoInstallFormWithRegistry(lForm, fApplicationRegistry);
+        end;
+      end;
+      Inc(i);
     end;
-  end;
+  until (not lInstalled) or fUninstallDeferred or (lPasses >= cMaxScanPasses);
 end;
 
 procedure TAccessibilityManagerState.SetFormInstaller(const aInstaller: IAccessibilityFormInstaller);
@@ -4887,6 +5071,28 @@ begin
 end;
 
 procedure TAccessibilityManagerState.Uninstall;
+begin
+  // Uninstall is cleanup and never raises because of reentry. Inside an uninstall the outer call finishes the job;
+  // inside an install it runs as soon as the outermost install body ends.
+  case fOperation of
+    TManagerOperation.moUninstall:
+      Exit;
+    TManagerOperation.moInstall:
+      begin
+        fUninstallDeferred := True;
+        Exit;
+      end;
+  end;
+
+  fOperation := TManagerOperation.moUninstall;
+  try
+    DoUninstall;
+  finally
+    fOperation := TManagerOperation.moNone;
+  end;
+end;
+
+procedure TAccessibilityManagerState.DoUninstall;
 begin
   Inc(fActionMenuGeneration);
   fAppInstalled := False;
@@ -4963,6 +5169,11 @@ begin
   ManagerState.Uninstall;
 end;
 
+class function TAccessibilityManagerInternals.ApplicationInstalled: Boolean;
+begin
+  Result := ManagerState.fAppInstalled;
+end;
+
 class procedure TAccessibilityManagerInternals.DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer);
 begin
   AccessibilityActionMenuWinEventProc(0, EVENT_OBJECT_FOCUS, aHwnd, Longint(OBJID_CLIENT), aChildId, 0, 0);
@@ -4971,6 +5182,11 @@ end;
 class function TAccessibilityManagerInternals.InstalledFormCount: Integer;
 begin
   Result := ManagerState.InstalledFormCount;
+end;
+
+class function TAccessibilityManagerInternals.ReadHintController: TComponent;
+begin
+  Result := ManagerState.fHintController;
 end;
 
 class procedure TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;

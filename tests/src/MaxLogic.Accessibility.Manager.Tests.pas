@@ -8,7 +8,8 @@ uses
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
     rpProviderDisconnect);
-  TInstallReentryOuter = (ioUninstall, ioDestroyForm);
+  TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
+    ioInstallFormWithApplication);
 
   [TestFixture]
   [Category('AccessibilityManager')]
@@ -94,6 +95,24 @@ type
     [Test]
     [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
     procedure HintDispatchUninstallReleasesControllerOnce;
+    // The second value is the exact number of generated cases: callouts x 7 nested actions x live deliveries.
+    [TestCase('Uninstall', 'ioUninstall,84')]
+    [TestCase('InstallApplication', 'ioInstallApplication,28')]
+    [TestCase('InstallForm', 'ioInstallForm,28')]
+    [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication,28')]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure NestedManagerCallsFollowSerializationTable(aOuter: TInstallReentryOuter; aExpectedCases: Integer);
+    [TestCase('InstallApplication', 'ioInstallApplication')]
+    [TestCase('InstallForm', 'ioInstallForm')]
+    [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication')]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure DeferredUninstallRunsWhenInstallBodyRaises(aOuter: TInstallReentryOuter);
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure ApplicationScanInstallsFormShiftedByDestroyedForm;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure ApplicationScanTerminatesWhenCalloutsKeepCreatingForms;
 
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
@@ -510,6 +529,11 @@ const
   cReentryNestedInstallRounds = 2;
   // Nested installs allowed beyond that bound before the test stops installing, so an unbounded loop fails, not hangs.
   cReentryRepeatGuardMargin = 8;
+  cReentryCalloutAdapter = 'AdapterCreateInfo';
+  cReentryAdapterFailureMessage = 'Reentry adapter failed after its nested call.';
+  // The manager's message for an Install that a running install or uninstall rejects.
+  cInstallDuringOperationMessage = 'TAccessibilityManager.Install cannot run while an accessibility install or ' +
+    'uninstall is in progress; call it after the current call returns.';
 
 type
   TWinControlAccess = class(TWinControl);
@@ -855,8 +879,21 @@ type
     procedure Run(const aOperations: array of TActionMenuReentryOperation; aInitiallyCovered: Boolean);
   end;
 
-  TInstallReentryAction = (naUninstall, naInstallApplication, naInstallForm, naDestroyForm);
+  TInstallReentryAction = (naUninstall, naInstallApplication, naInstallForm, naDestroyForm, naReinstall,
+    naActivateForm, naIdle, naCreateForm);
   TInstallReentryDelivery = (rdDirect, rdDispatched);
+
+  // Raised by the reentry adapter after its nested call, to fail the install body that made the callout.
+  EReentryAdapterFailure = class(Exception);
+
+  // A panel class of its own, so that only the install-side reentry registry gives it the calling-out adapter.
+  TReentryPanel = class(TPanel);
+
+  // Calls out from CreateInfo, the adapter callout an install makes while it scans and builds a form.
+  TReentryPanelAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
+  public
+    function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
+  end;
 
   // Re-enters the manager at one recorded UIA callout of an outer teardown and checks that no framework object
   // is released while its frame is on the stack (M1) and that every one is released exactly once (M2).
@@ -874,10 +911,13 @@ type
     fEditHwnd: HWND;
     fEditLifetime: TActionMenuHookLifetimeProbe;
     fEditProbe: TWindowHookShutdownProbe;
+    fExpectedInstalledCount: Integer;
     fFailures: TStrings;
+    fFrameworkIdle: TIdleEvent;
     fFormHook: TActionMenuHookLifetimeProbe;
     fFormHwnd: HWND;
     fInNested: Boolean;
+    fInstalledAfterOuter: Integer;
     fMarker: TActionMenuHookLifetimeProbe;
     fMarkerFormHooks: TList<TActionMenuHookLifetimeProbe>;
     fMarkerProbes: TList<TActionMenuHookLifetimeProbe>;
@@ -886,14 +926,24 @@ type
     fMenuProvider: IRawElementProviderSimple;
     fNativeResults: TArray<LRESULT>;
     fNestedRuns: Integer;
+    fOriginalActiveFormChange: TNotifyEvent;
+    fOriginalIdle: TIdleEvent;
     fOuter: TInstallReentryOuter;
+    fOuterError: string;
+    fOuterForm: TForm;
     fOuterMarkerReleases: Integer;
+    fPanel: TReentryPanel;
     fProbes: TObjectList<TWindowHookShutdownProbe>;
+    fRaiseAfterNested: Boolean;
+    fRaised: Boolean;
     fRecording: Boolean;
+    fRegistry: IAccessibilityAdapterRegistry;
     fRepeatBound: Integer;
     fRepeatGuardHit: Boolean;
     fRepeatNested: Boolean;
+    fSecondForms: TObjectList<TForm>;
     fSequence: string;
+    fSerialization: Boolean;
     fTrigger: Integer;
     fTriggerClass: string;
     fTriggered: Boolean;
@@ -902,6 +952,16 @@ type
     procedure Callout(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple);
     procedure CheckFrame(aFrame: TList<TActionMenuHookLifetimeProbe>; const aWhere: string);
     procedure CheckRepeatedOuter;
+    procedure CheckSerializationEndState;
+    function FormComponents: TArray<TComponent>;
+    procedure ActivateSecondForm;
+    procedure AdapterCallout;
+    procedure CreateSecondForm;
+    procedure InstallNested;
+    procedure RunIdleDuringOperation;
+    procedure RunSerializedAction;
+    procedure WatchMarkersOn(aForm: TCustomForm);
+    function WatchedReleases: Integer;
     function ClassifyCallout(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple): string;
     procedure CollectOuterFrame(const aClass: string; aHwnd: HWND; aFrame: TList<TActionMenuHookLifetimeProbe>);
     procedure DeliverNested(const aClass: string; aHwnd: HWND);
@@ -4338,6 +4398,22 @@ var
   gReentryFrees: array[0..Pred(cReentryWatchCapacity)] of Integer;
   gReentryRetired: array[0..Pred(cReentryWatchCapacity)] of Boolean;
   gReentryBlockCount: Integer;
+  gReentryAdapterObserver: TProc;
+
+function TReentryPanelAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
+  TAccessibilityControlInfo;
+begin
+  if Assigned(gReentryAdapterObserver) then
+  begin
+    gReentryAdapterObserver;
+  end;
+  Result := TAccessibilityControlInfo.Include(aControl, 'Reentry panel', aFallback.HelpText);
+end;
+
+procedure RegisterReentryPanelAdapter(const aRegistry: IAccessibilityAdapterRegistry);
+begin
+  aRegistry.RegisterAdapter(TReentryPanel, TReentryPanelAdapter.Create);
+end;
 
 procedure RetireReusedReentryBlock(aBlock: Pointer);
 var
@@ -4468,6 +4544,7 @@ begin
   fProbes := TObjectList<TWindowHookShutdownProbe>.Create(True);
   fWatched := TObjectList<TActionMenuHookLifetimeProbe>.Create(True);
   fWatchSlots := TList<Integer>.Create;
+  fSecondForms := TObjectList<TForm>.Create(True);
   fSequence := Format('outer=%s k=%d action=%s delivery=%s', [
     GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), aTrigger, ReentryActionName(aAction),
     GetEnumName(TypeInfo(TInstallReentryDelivery), Ord(aDelivery))]);
@@ -4486,6 +4563,9 @@ begin
   fForm.HandleNeeded;
   fEdit.HandleNeeded;
   fNativeResults := NativeResults;
+  fOriginalActiveFormChange := Screen.OnActiveFormChange;
+  fOriginalIdle := Application.OnIdle;
+  fExpectedInstalledCount := -1;
 
   Install;
   fMenuHwnd := fMenuBar.Handle;
@@ -4499,6 +4579,37 @@ begin
     'The form must map its UIA provider before teardown.');
   fEdit.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
   Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount, 'Only the fixture form may be installed.');
+  // The framework idle handler is a class method, so it stays callable after an uninstall restores OnIdle.
+  fFrameworkIdle := Application.OnIdle;
+  Assert.IsTrue(TMethod(fFrameworkIdle).Code <> TMethod(fOriginalIdle).Code, 'The install must hook OnIdle.');
+
+  if aOuter in [TInstallReentryOuter.ioInstallApplication, TInstallReentryOuter.ioInstallForm] then
+  begin
+    // The outer call is an install: start uninstalled, with a panel whose adapter calls out during the install.
+    fPanel := TReentryPanel.Create(fForm);
+    fPanel.Parent := fForm;
+    fPanel.Caption := 'Reentry panel';
+    fRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+      RegisterReentryPanelAdapter]);
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount,
+      'An outer install must start uninstalled.');
+  end else if aOuter = TInstallReentryOuter.ioInstallFormWithApplication then
+  begin
+    // The outer call installs a second form while the application is installed with the same registry. That
+    // form is created after the application install and never activated, so it has no marker yet.
+    fRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+      RegisterReentryPanelAdapter]);
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManager.Install(Application, fRegistry);
+    fOuterForm := TForm.Create(nil);
+    fPanel := TReentryPanel.Create(fOuterForm);
+    fPanel.Parent := fOuterForm;
+    fPanel.Caption := 'Reentry panel';
+    fOuterForm.HandleNeeded;
+    Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount,
+      'Only the fixture form may be installed before the outer form install.');
+  end;
 end;
 
 destructor TInstallReentryFixture.Destroy;
@@ -4507,9 +4618,13 @@ begin
   begin
     fApi.SetCalloutObserver(nil);
   end;
+  gReentryAdapterObserver := nil;
   try
     inherited Destroy;
   finally
+    // The manager is uninstalled, so these forms carry no framework objects any more.
+    FreeAndNil(fOuterForm);
+    fSecondForms.Free;
     // The controls are gone, so no WindowProc still refers to the native probes.
     fProbes.Free;
     fEditChain.Free;
@@ -4690,11 +4805,50 @@ begin
   begin
     AddWatch(TComponent(TMethod(lShowHint).Data));
   end;
+  // A form-level install creates a controller that is not on Application.OnShowHint.
+  if TAccessibilityManagerInternals.ReadHintController <> nil then
+  begin
+    AddWatch(TAccessibilityManagerInternals.ReadHintController);
+  end;
 
   WatchChainOf(fEditProbe, fEditChain);
   for i := 1 to Pred(fProbes.Count) do
   begin
     WatchChainOf(fProbes[i], nil);
+  end;
+  if fOuterForm <> nil then
+  begin
+    WatchMarkersOn(fOuterForm);
+  end;
+end;
+
+procedure TInstallReentryFixture.WatchMarkersOn(aForm: TCustomForm);
+var
+  i: Integer;
+  lChildHook: TComponent;
+  lFormHook: TComponent;
+  lFormHookProbe: TActionMenuHookLifetimeProbe;
+begin
+  for i := 0 to Pred(aForm.ComponentCount) do
+  begin
+    if aForm.Components[i].ClassNameIs('TAccessibilityInstalledFormMarker') and
+      (FindWatched(aForm.Components[i]) = nil) then
+    begin
+      fMarkerProbes.Add(Watch(aForm.Components[i]));
+      lFormHookProbe := nil;
+      TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm, nil, lFormHook, lChildHook);
+      if lFormHook <> nil then
+      begin
+        lFormHookProbe := Watch(lFormHook);
+      end;
+      fMarkerFormHooks.Add(lFormHookProbe);
+    end;
+  end;
+  // A marker read while its form is still being built has no hook yet; watch the hook once it exists.
+  TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm, nil, lFormHook, lChildHook);
+  if lFormHook <> nil then
+  begin
+    AddWatch(lFormHook);
   end;
 end;
 
@@ -4706,6 +4860,11 @@ end;
 function TInstallReentryFixture.ClassifyCallout(const aKind: string; aHwnd: HWND;
   const aProvider: IRawElementProviderSimple): string;
 begin
+  if aKind = cReentryCalloutAdapter then
+  begin
+    Exit(cReentryCalloutAdapter);
+  end;
+
   if aKind = cReentryCalloutMappingRelease then
   begin
     if aHwnd = fMenuHwnd then
@@ -4737,6 +4896,10 @@ begin
   if aClass.StartsWith('ActionMenu') then
   begin
     lCandidates := [fActionHook];
+  end else if aClass = cReentryCalloutAdapter then
+  begin
+    // An install callout runs inside the install of the form's newest marker.
+    lCandidates := fMarkerProbes.ToArray;
   end else if fRepeatNested and (aClass = 'FormProviderDisconnect') then
   begin
     // Repeated installs replace the marker: the one being destroyed and its form hook are on the stack.
@@ -4809,40 +4972,355 @@ begin
   begin
     Fail(Format('the install on every disconnect ran %d times; it must repeat', [fNestedRuns]));
   end;
-  if fOuterMarkerReleases < 2 then
+  // The running uninstall rejects every nested install, so it releases only the marker that was there at the start.
+  if fOuterMarkerReleases <> 1 then
   begin
-    Fail(Format('the uninstall released %d markers; it must also release a re-installed one',
+    Fail(Format('the uninstall released %d markers; a rejected nested install must not add one',
       [fOuterMarkerReleases]));
   end;
   if fOuterMarkerReleases > fRepeatBound then
   begin
     Fail(Format('the uninstall released %d markers; the bound is %d', [fOuterMarkerReleases, fRepeatBound]));
   end;
-  // What the last nested install leaves installed is slice 2's subject; it can only be the fixture form.
-  if TAccessibilityManagerInternals.InstalledFormCount > 1 then
+  if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
   begin
-    Fail(Format('%d forms are installed after the bounded uninstall',
-      [TAccessibilityManagerInternals.InstalledFormCount]));
+    Fail(Format('%d forms are installed after the uninstall', [TAccessibilityManagerInternals.InstalledFormCount]));
+  end;
+end;
+
+function TInstallReentryFixture.FormComponents: TArray<TComponent>;
+var
+  i: Integer;
+begin
+  Result := nil;
+  if fForm <> nil then
+  begin
+    for i := 0 to Pred(fForm.ComponentCount) do
+    begin
+      Result := Result + [fForm.Components[i]];
+    end;
+  end;
+  if fOuterForm <> nil then
+  begin
+    for i := 0 to Pred(fOuterForm.ComponentCount) do
+    begin
+      Result := Result + [fOuterForm.Components[i]];
+    end;
+  end;
+end;
+
+procedure TInstallReentryFixture.ActivateSecondForm;
+var
+  lProvider: IRawElementProviderSimple;
+  lSecond: TForm;
+begin
+  // VCL moves the activated form to the front of Screen.Forms and fires OnActiveFormChange synchronously.
+  lSecond := TForm.Create(nil);
+  fSecondForms.Add(lSecond);
+  lSecond.Caption := 'Form activated during the outer call';
+  if not lSecond.SetFocusedControl(lSecond) then
+  begin
+    Fail('the second form could not be activated');
+  end;
+  if Screen.ActiveCustomForm <> lSecond then
+  begin
+    Fail('the second form is not the active form after its activation');
+  end;
+  if TAccessibilityManagerInternals.TryGetInstalledFormProvider(lSecond, lProvider) then
+  begin
+    Fail('the activated form was installed while the outer call was on the stack');
+  end;
+end;
+
+procedure TInstallReentryFixture.CreateSecondForm;
+var
+  lProvider: IRawElementProviderSimple;
+  lSecond: TForm;
+begin
+  // VCL appends a new form to Screen.Forms; it is never activated, so only an application scan installs it.
+  lSecond := TForm.Create(nil);
+  fSecondForms.Add(lSecond);
+  lSecond.Caption := 'Form created during the outer call';
+  if TAccessibilityManagerInternals.TryGetInstalledFormProvider(lSecond, lProvider) then
+  begin
+    Fail('the created form was installed while the outer call was on the stack');
+  end;
+end;
+
+procedure TInstallReentryFixture.RunIdleDuringOperation;
+var
+  lBefore: Integer;
+  lDone: Boolean;
+begin
+  // Give the runtime-property sync something to publish if it ran: a changed help text on an installed control.
+  fEdit.Hint := fEdit.Hint + ' (changed during the outer call)';
+  lBefore := fApi.PropertyChangedCalls;
+  lDone := True;
+  fFrameworkIdle(Application, lDone);
+  if fApi.PropertyChangedCalls <> lBefore then
+  begin
+    Fail(Format('the framework idle handler synchronized runtime properties during the outer call (%d events)',
+      [fApi.PropertyChangedCalls - lBefore]));
+  end;
+end;
+
+procedure TInstallReentryFixture.AdapterCallout;
+begin
+  Callout(cReentryCalloutAdapter, 0, nil);
+  if fRaiseAfterNested and fTriggered and not fRaised then
+  begin
+    // Fail the install body after the nested call, from inside the adapter callout.
+    fRaised := True;
+    raise EReentryAdapterFailure.Create(cReentryAdapterFailureMessage);
+  end;
+end;
+
+function TInstallReentryFixture.WatchedReleases: Integer;
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  Result := 0;
+  for lProbe in fWatched do
+  begin
+    Result := Result + lProbe.ReleaseCount;
+  end;
+end;
+
+procedure TInstallReentryFixture.InstallNested;
+begin
+  // Only a running uninstall may reject the install, and only with the serialization message.
+  try
+    if fAction = TInstallReentryAction.naInstallApplication then
+    begin
+      TAccessibilityManager.Install(Application);
+    end else if fForm <> nil then
+    begin
+      TAccessibilityManager.Install(fForm);
+    end;
+  except
+    on E: EInvalidOperation do
+    begin
+      if (fOuter <> TInstallReentryOuter.ioUninstall) or (E.Message <> cInstallDuringOperationMessage) then
+      begin
+        raise;
+      end;
+    end;
+  end;
+end;
+
+procedure TInstallReentryFixture.RunSerializedAction;
+var
+  lAfter: TArray<TComponent>;
+  lAppBefore: Boolean;
+  lBefore: TArray<TComponent>;
+  lCountBefore: Integer;
+  lError: string;
+  lErrorClass: string;
+  lIdentical: Boolean;
+  lReleasesBefore: Integer;
+begin
+  lBefore := FormComponents;
+  lCountBefore := TAccessibilityManagerInternals.InstalledFormCount;
+  lAppBefore := TAccessibilityManagerInternals.ApplicationInstalled;
+  lReleasesBefore := WatchedReleases;
+  lErrorClass := '';
+  lError := '';
+  try
+    case fAction of
+      TInstallReentryAction.naUninstall:
+        TAccessibilityManager.Uninstall;
+      TInstallReentryAction.naInstallApplication:
+        TAccessibilityManager.Install(Application);
+      TInstallReentryAction.naInstallForm:
+        TAccessibilityManager.Install(fForm);
+      TInstallReentryAction.naReinstall:
+        begin
+          TAccessibilityManager.Uninstall;
+          TAccessibilityManager.Install(Application);
+        end;
+      TInstallReentryAction.naActivateForm:
+        ActivateSecondForm;
+      TInstallReentryAction.naIdle:
+        RunIdleDuringOperation;
+      TInstallReentryAction.naCreateForm:
+        CreateSecondForm;
+    end;
+  except
+    on E: Exception do
+    begin
+      lErrorClass := E.ClassName;
+      lError := E.Message;
+    end;
+  end;
+
+  if fAction in [TInstallReentryAction.naInstallApplication, TInstallReentryAction.naInstallForm,
+    TInstallReentryAction.naReinstall] then
+  begin
+    if (lErrorClass <> EInvalidOperation.ClassName) or (lError <> cInstallDuringOperationMessage) then
+    begin
+      Fail(Format('the nested install must raise EInvalidOperation with the serialization message; got "%s" "%s"',
+        [lErrorClass, lError]));
+    end;
+  end else if lErrorClass <> '' then
+  begin
+    Fail(Format('nested %s raised %s: %s', [ReentryActionName(fAction), lErrorClass, lError]));
+  end;
+
+  // I1: a nested request changes nothing except the deferred-uninstall flag.
+  lAfter := FormComponents;
+  lIdentical := Length(lAfter) = Length(lBefore);
+  for var i := 0 to Pred(Length(lAfter)) do
+  begin
+    lIdentical := lIdentical and (lAfter[i] = lBefore[i]);
+  end;
+  if not lIdentical then
+  begin
+    Fail(Format('the nested call changed the form components (%d before, %d after)',
+      [Length(lBefore), Length(lAfter)]));
+  end;
+  if TAccessibilityManagerInternals.InstalledFormCount <> lCountBefore then
+  begin
+    Fail(Format('the nested call changed the installed form count from %d to %d',
+      [lCountBefore, TAccessibilityManagerInternals.InstalledFormCount]));
+  end;
+  if TAccessibilityManagerInternals.ApplicationInstalled <> lAppBefore then
+  begin
+    Fail(Format('the nested call changed ApplicationInstalled from %s to %s',
+      [BoolToStr(lAppBefore, True), BoolToStr(TAccessibilityManagerInternals.ApplicationInstalled, True)]));
+  end;
+  if WatchedReleases <> lReleasesBefore then
+  begin
+    Fail(Format('the nested call released %d framework objects', [WatchedReleases - lReleasesBefore]));
+  end;
+end;
+
+procedure TInstallReentryFixture.CheckSerializationEndState;
+var
+  i: Integer;
+  lExpectedCount: Integer;
+  lNative: TArray<LRESULT>;
+  lProvider: IRawElementProviderSimple;
+  lUninstalled: Boolean;
+begin
+  // Section 2: an outer uninstall always ends uninstalled; an outer install ends uninstalled only when a nested
+  // Uninstall was deferred, otherwise installed as requested.
+  lUninstalled := (fOuter = TInstallReentryOuter.ioUninstall) or ((fTrigger > 0) and
+    (fAction in [TInstallReentryAction.naUninstall, TInstallReentryAction.naReinstall]));
+  if lUninstalled then
+  begin
+    if TAccessibilityManagerInternals.ApplicationInstalled then
+    begin
+      Fail('ApplicationInstalled is True after the outer call; it must end uninstalled');
+    end;
+    if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
+    begin
+      Fail(Format('%d forms are still installed', [TAccessibilityManagerInternals.InstalledFormCount]));
+    end;
+    if TAccessibilityManagerInternals.ReadHintController <> nil then
+    begin
+      Fail('the hint controller is still installed');
+    end;
+    if (TMethod(Screen.OnActiveFormChange).Code <> TMethod(fOriginalActiveFormChange).Code) or
+      (TMethod(Screen.OnActiveFormChange).Data <> TMethod(fOriginalActiveFormChange).Data) then
+    begin
+      Fail('Screen.OnActiveFormChange is not the original handler');
+    end;
+    if (TMethod(Application.OnIdle).Code <> TMethod(fOriginalIdle).Code) or
+      (TMethod(Application.OnIdle).Data <> TMethod(fOriginalIdle).Data) then
+    begin
+      Fail('Application.OnIdle is not the original handler');
+    end;
+    lNative := NativeResults;
+    for i := 0 to High(lNative) do
+    begin
+      if lNative[i] <> fNativeResults[i] then
+      begin
+        Fail(Format('WM_GETOBJECT route %d returned %d instead of the native %d', [i, lNative[i],
+          fNativeResults[i]]));
+      end;
+    end;
+    Exit;
+  end;
+
+  if TAccessibilityManagerInternals.ApplicationInstalled <> (fOuter in [TInstallReentryOuter.ioInstallApplication,
+    TInstallReentryOuter.ioInstallFormWithApplication]) then
+  begin
+    Fail(Format('ApplicationInstalled is %s after the outer install',
+      [BoolToStr(TAccessibilityManagerInternals.ApplicationInstalled, True)]));
+  end;
+  if fOuter = TInstallReentryOuter.ioInstallForm then
+  begin
+    lExpectedCount := 1;
+  end else begin
+    lExpectedCount := fExpectedInstalledCount;
+    if (lExpectedCount >= 0) and (fTrigger > 0) and (fAction = TInstallReentryAction.naActivateForm) then
+    begin
+      // The application install must still install the form that became active during its callout.
+      Inc(lExpectedCount);
+    end;
+    if (lExpectedCount >= 0) and (fTrigger > 0) and (fAction = TInstallReentryAction.naCreateForm) and
+      (fOuter = TInstallReentryOuter.ioInstallApplication) then
+    begin
+      // Only the application scan installs a form that was created but never activated.
+      Inc(lExpectedCount);
+    end;
+  end;
+  if (lExpectedCount >= 0) and (TAccessibilityManagerInternals.InstalledFormCount <> lExpectedCount) then
+  begin
+    Fail(Format('%d forms are installed after the outer install; expected %d',
+      [TAccessibilityManagerInternals.InstalledFormCount, lExpectedCount]));
+  end;
+  if TAccessibilityManagerInternals.ReadHintController = nil then
+  begin
+    Fail('the outer install left no hint controller');
+  end;
+  if (fTrigger > 0) and (fAction = TInstallReentryAction.naActivateForm) and (fSecondForms.Count > 0) and
+    (TAccessibilityManagerInternals.TryGetInstalledFormProvider(fSecondForms.Last, lProvider) <>
+    (fOuter <> TInstallReentryOuter.ioInstallForm)) then
+  begin
+    Fail('the form activated during the outer install has the wrong installed state');
+  end;
+  if (fTrigger > 0) and (fAction = TInstallReentryAction.naCreateForm) and (fSecondForms.Count > 0) and
+    (TAccessibilityManagerInternals.TryGetInstalledFormProvider(fSecondForms.Last, lProvider) <>
+    (fOuter = TInstallReentryOuter.ioInstallApplication)) then
+  begin
+    Fail('the form created during the outer install has the wrong installed state');
+  end;
+  if (fOuterForm <> nil) and not TAccessibilityManagerInternals.TryGetInstalledFormProvider(fOuterForm, lProvider) then
+  begin
+    Fail('the outer form has no framework provider after its install');
+  end;
+  if not TAccessibilityManagerInternals.TryGetInstalledFormProvider(fForm, lProvider) then
+  begin
+    Fail('the fixture form has no framework provider after the outer install');
+  end else if fForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId) <> 2468 then
+  begin
+    Fail('WM_GETOBJECT on the form did not return the framework result after the outer install');
+  end else if fApi.ReturnedProvider <> lProvider then
+  begin
+    Fail('WM_GETOBJECT on the form returned a provider other than the installed one');
   end;
 end;
 
 procedure TInstallReentryFixture.RunNestedAction;
 begin
-  case fAction of
-    TInstallReentryAction.naUninstall:
-      TAccessibilityManager.Uninstall;
-    TInstallReentryAction.naInstallApplication:
-      TAccessibilityManager.Install(Application);
-    TInstallReentryAction.naInstallForm:
-      if fForm <> nil then
-      begin
-        TAccessibilityManager.Install(fForm);
-      end;
-    TInstallReentryAction.naDestroyForm:
-      begin
-        fMenuBar := nil;
-        FreeAndNil(fForm);
-      end;
+  if fSerialization then
+  begin
+    RunSerializedAction;
+  end else begin
+    case fAction of
+      TInstallReentryAction.naUninstall:
+        TAccessibilityManager.Uninstall;
+      TInstallReentryAction.naInstallApplication, TInstallReentryAction.naInstallForm:
+        InstallNested;
+      TInstallReentryAction.naDestroyForm:
+        begin
+          fMenuBar := nil;
+          FreeAndNil(fForm);
+        end;
+    else
+      Fail('the teardown sequences do not use the nested action ' + ReentryActionName(fAction));
+    end;
   end;
   // Objects created by a nested install must also be released exactly once.
   WatchFrameworkObjects;
@@ -4856,6 +5334,11 @@ var
 begin
   lFrame := TList<TActionMenuHookLifetimeProbe>.Create;
   try
+    if fSerialization then
+    begin
+      // An outer install creates objects after the start of the run; watch them before the nested call.
+      WatchFrameworkObjects;
+    end;
     CollectOuterFrame(aClass, aHwnd, lFrame);
     fInNested := True;
     try
@@ -5003,6 +5486,7 @@ begin
     end;
     WatchFrameworkObjects;
     fApi.SetCalloutObserver(Callout);
+    gReentryAdapterObserver := AdapterCallout;
     fRecording := True;
     try
       try
@@ -5014,15 +5498,26 @@ begin
               fMenuBar := nil;
               FreeAndNil(fForm);
             end;
+          TInstallReentryOuter.ioInstallApplication:
+            TAccessibilityManager.Install(Application, fRegistry);
+          TInstallReentryOuter.ioInstallForm:
+            TAccessibilityManager.Install(fForm, fRegistry);
+          TInstallReentryOuter.ioInstallFormWithApplication:
+            TAccessibilityManager.Install(fOuterForm, fRegistry);
         end;
       except
         on E: Exception do
         begin
-          Fail(Format('outer teardown raised %s: %s', [E.ClassName, E.Message]));
+          fOuterError := E.ClassName + ': ' + E.Message;
+          if not fRaiseAfterNested then
+          begin
+            Fail('outer call raised ' + fOuterError);
+          end;
         end;
       end;
     finally
       fRecording := False;
+      gReentryAdapterObserver := nil;
       fApi.SetCalloutObserver(nil);
     end;
 
@@ -5036,8 +5531,16 @@ begin
       CheckRepeatedOuter;
     end;
 
-    // The installed state after a nested install is slice 2's subject; teardown-only sequences must end uninstalled.
-    if (not fRepeatNested) and
+    if fSerialization then
+    begin
+      // Objects created by the outer install must also be released exactly once.
+      WatchFrameworkObjects;
+      fInstalledAfterOuter := TAccessibilityManagerInternals.InstalledFormCount;
+      CheckSerializationEndState;
+    end;
+
+    // Teardown-only sequences must end uninstalled; the serialization table checks its own end states.
+    if (not fRepeatNested) and (not fSerialization) and
       ((fTrigger = 0) or (fAction in [TInstallReentryAction.naUninstall, TInstallReentryAction.naDestroyForm])) then
     begin
       if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
@@ -5311,6 +5814,283 @@ begin
       lHandler.fController.Free;
       lHandler.Free;
     end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NestedManagerCallsFollowSerializationTable(aOuter: TInstallReentryOuter;
+  aExpectedCases: Integer);
+var
+  k: Integer;
+  lAction: TInstallReentryAction;
+  lActions: TArray<TInstallReentryAction>;
+  lCalloutClasses: TStringList;
+  lCases: Integer;
+  lDelivery: TInstallReentryDelivery;
+  lDispatchable: TArray<Boolean>;
+  lExpectedCases: Integer;
+  lFailures: TStringList;
+  lFixture: TInstallReentryFixture;
+  lInstalledCount: Integer;
+  lRequired: string;
+  lRequiredClasses: TArray<string>;
+begin
+  lFailures := TStringList.Create;
+  lCalloutClasses := TStringList.Create;
+  try
+    // Dry run: record the callouts of an undisturbed outer call and the state it leaves.
+    lFixture := TInstallReentryFixture.Create(aOuter, 0, TInstallReentryAction.naUninstall,
+      TInstallReentryDelivery.rdDirect, lFailures);
+    try
+      lFixture.fSerialization := True;
+      lFixture.fSequence := lFixture.fSequence + ' serialization';
+      lFixture.Run;
+      lCalloutClasses.Assign(lFixture.CalloutClasses);
+      lDispatchable := lFixture.CalloutDispatchable.ToArray;
+      lInstalledCount := lFixture.fInstalledAfterOuter;
+    finally
+      lFixture.Free;
+    end;
+    Assert.AreEqual(0, lFailures.Count, 'Undisturbed outer call: ' + lFailures.Text);
+    if aOuter = TInstallReentryOuter.ioUninstall then
+    begin
+      lRequiredClasses := ['ActionMenuMappingRelease', 'ActionMenuDisconnect', 'FormProviderDisconnect'];
+    end else begin
+      lRequiredClasses := [cReentryCalloutAdapter];
+      Assert.IsTrue(lInstalledCount >= 1, 'The undisturbed install must install the fixture form.');
+    end;
+    for lRequired in lRequiredClasses do
+    begin
+      Assert.IsTrue(lCalloutClasses.IndexOf(lRequired) >= 0,
+        'The outer call must make a ' + lRequired + ' callout: ' + lCalloutClasses.CommaText);
+    end;
+
+    lActions := [TInstallReentryAction.naUninstall, TInstallReentryAction.naInstallApplication,
+      TInstallReentryAction.naInstallForm, TInstallReentryAction.naReinstall,
+      TInstallReentryAction.naActivateForm, TInstallReentryAction.naIdle, TInstallReentryAction.naCreateForm];
+    lExpectedCases := 0;
+    for k := 0 to Pred(lCalloutClasses.Count) do
+    begin
+      lExpectedCases := lExpectedCases + Length(lActions) * (1 + Ord(lDispatchable[k]));
+    end;
+
+    lCases := 0;
+    for k := 1 to lCalloutClasses.Count do
+    begin
+      for lAction in lActions do
+      begin
+        for lDelivery := Low(TInstallReentryDelivery) to High(TInstallReentryDelivery) do
+        begin
+          if (lDelivery = TInstallReentryDelivery.rdDispatched) and not lDispatchable[Pred(k)] then
+          begin
+            // No live control can carry a dispatched message at this callout.
+            Continue;
+          end;
+          Inc(lCases);
+          try
+            lFixture := TInstallReentryFixture.Create(aOuter, k, lAction, lDelivery, lFailures);
+            try
+              lFixture.fSerialization := True;
+              lFixture.fExpectedInstalledCount := lInstalledCount;
+              lFixture.Run;
+              if lFixture.fTriggerClass <> lCalloutClasses[Pred(k)] then
+              begin
+                lFixture.Fail('callout class differs from the dry run: ' + lCalloutClasses[Pred(k)]);
+              end;
+            finally
+              lFixture.Free;
+            end;
+          except
+            on E: Exception do
+            begin
+              lFailures.Add(Format('outer=%d k=%d action=%s delivery=%d: %s: %s', [Ord(aOuter), k,
+                ReentryActionName(lAction), Ord(lDelivery), E.ClassName, E.Message]));
+            end;
+          end;
+        end;
+      end;
+    end;
+
+    Writeln(Format('SERIALIZATION outer=%s callouts=%d [%s] cases=%d failures=%d',
+      [GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), lCalloutClasses.Count, lCalloutClasses.CommaText,
+      lCases, lFailures.Count]));
+    Assert.AreEqual(lExpectedCases, lCases, 'Every callout, nested action and delivery must run.');
+    Assert.AreEqual(aExpectedCases, lCases, 'The outer call must generate the recorded number of cases.');
+    Assert.AreEqual(0, lFailures.Count, lFailures.Text);
+  finally
+    lCalloutClasses.Free;
+    lFailures.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.DeferredUninstallRunsWhenInstallBodyRaises(aOuter: TInstallReentryOuter);
+var
+  lFailures: TStringList;
+  lFixture: TInstallReentryFixture;
+  lOuterError: string;
+begin
+  lFailures := TStringList.Create;
+  try
+    // The first adapter callout calls Uninstall, then the adapter raises, so the install body fails.
+    lFixture := TInstallReentryFixture.Create(aOuter, 1, TInstallReentryAction.naUninstall,
+      TInstallReentryDelivery.rdDirect, lFailures);
+    try
+      lFixture.fSerialization := True;
+      lFixture.fRaiseAfterNested := True;
+      lFixture.fSequence := lFixture.fSequence + ' raise-after-nested';
+      lFixture.Run;
+      lOuterError := lFixture.fOuterError;
+      if not lFixture.fRaised then
+      begin
+        lFixture.Fail('the adapter did not raise');
+      end;
+    finally
+      lFixture.Free;
+    end;
+    Assert.AreEqual(EReentryAdapterFailure.ClassName + ': ' + cReentryAdapterFailureMessage, lOuterError,
+      'The outer install must re-raise the adapter exception.');
+    // Run checked the fully uninstalled end state and that every framework object was released exactly once.
+    Assert.AreEqual(0, lFailures.Count, lFailures.Text);
+  finally
+    lFailures.Free;
+  end;
+end;
+
+function CreateReentryPanelForm(const aCaption: string): TForm;
+var
+  lPanel: TReentryPanel;
+begin
+  Result := TForm.Create(nil);
+  Result.Caption := aCaption;
+  lPanel := TReentryPanel.Create(Result);
+  lPanel.Parent := Result;
+end;
+
+procedure TAccessibilityManagerTests.ApplicationScanInstallsFormShiftedByDestroyedForm;
+var
+  lApi: IManagerTestUiaApi;
+  lCallouts: Integer;
+  lFirst: TForm;
+  lFirstInstalledAtCallout: Boolean;
+  lLast: TForm;
+  lPanelForm: TForm;
+  lProvider: IRawElementProviderSimple;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+    RegisterReentryPanelAdapter]);
+  // VCL appends forms to Screen.Forms in creation order: the scan reaches lFirst, then lPanelForm, then lLast.
+  lFirst := TForm.Create(nil);
+  lPanelForm := CreateReentryPanelForm('Scan reentry form');
+  lLast := TForm.Create(nil);
+  try
+    lCallouts := 0;
+    lFirstInstalledAtCallout := False;
+    gReentryAdapterObserver :=
+      procedure
+      var
+        lFirstProvider: IRawElementProviderSimple;
+      begin
+        Inc(lCallouts);
+        if lCallouts = 1 then
+        begin
+          // Destroying an already scanned form shifts lLast onto the index the scan has just installed.
+          lFirstInstalledAtCallout := TAccessibilityManagerInternals.TryGetInstalledFormProvider(lFirst,
+            lFirstProvider);
+          FreeAndNil(lFirst);
+        end;
+      end;
+    TAccessibilityManager.Install(Application, lRegistry);
+    gReentryAdapterObserver := nil;
+
+    Assert.IsTrue(lCallouts > 0, 'The panel form install must call out.');
+    Assert.IsTrue(lFirstInstalledAtCallout, 'The destroyed form must have been scanned before the callout.');
+    Assert.IsNull(lFirst, 'The callout must have destroyed the first form.');
+    Assert.IsTrue(TAccessibilityManagerInternals.ApplicationInstalled, 'The application must end installed.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lPanelForm, lProvider),
+      'The form whose install called out must be installed.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lLast, lProvider),
+      'The form shifted by the destruction must be installed by a later scan pass.');
+  finally
+    gReentryAdapterObserver := nil;
+    TAccessibilityManager.Uninstall;
+    lFirst.Free;
+    lPanelForm.Free;
+    lLast.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ApplicationScanTerminatesWhenCalloutsKeepCreatingForms;
+const
+  // Above the 30 forms the four bounded scan passes create (2 + 4 + 8 + 16), so reaching it means only this cap
+  // stopped the scan. It stays low because every form owns a window in the test desktop's limited heap.
+  cCreateCap = 100;
+var
+  i: Integer;
+  lApi: IManagerTestUiaApi;
+  lCalls: Integer;
+  lCreated: TObjectList<TForm>;
+  lFirstUninstalled: Integer;
+  lProvider: IRawElementProviderSimple;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+    RegisterReentryPanelAdapter]);
+  lCreated := TObjectList<TForm>.Create(True);
+  try
+    lCreated.Add(CreateReentryPanelForm('Creating form 0'));
+    lCalls := 0;
+    // Every adapter callout creates another form whose install calls out again.
+    gReentryAdapterObserver :=
+      procedure
+      begin
+        Inc(lCalls);
+        if lCreated.Count < cCreateCap then
+        begin
+          lCreated.Add(CreateReentryPanelForm('Creating form ' + IntToStr(lCreated.Count)));
+        end;
+      end;
+    TAccessibilityManager.Install(Application, lRegistry);
+    gReentryAdapterObserver := nil;
+
+    // Defined end state: forms are installed in creation order; those created during the last bounded pass are
+    // left uninstalled until they become active or a later install scans them.
+    lFirstUninstalled := -1;
+    for i := 0 to Pred(lCreated.Count) do
+    begin
+      if TAccessibilityManagerInternals.TryGetInstalledFormProvider(lCreated[i], lProvider) then
+      begin
+        Assert.AreEqual(-1, lFirstUninstalled, Format('Form %d is installed after the uninstalled form %d.',
+          [i, lFirstUninstalled]));
+      end else if lFirstUninstalled < 0 then
+      begin
+        lFirstUninstalled := i;
+      end;
+    end;
+    Writeln(Format('SCAN_CREATING calls=%d created=%d first_uninstalled=%d', [lCalls, lCreated.Count,
+      lFirstUninstalled]));
+    Assert.IsTrue(lCreated.Count < cCreateCap, Format('The scan only stopped at the test cap (%d forms, %d calls).',
+      [lCreated.Count, lCalls]));
+    Assert.IsTrue(TAccessibilityManagerInternals.ApplicationInstalled, 'The application must end installed.');
+    Assert.IsTrue(lFirstUninstalled > 0, 'The first form must be installed and the last pass must leave forms.');
+    // Each panel form makes two adapter callouts, so the four passes install 1 + 2 + 4 + 8 forms and the 16 forms
+    // created by the last pass stay uninstalled.
+    Assert.AreEqual(30, lCalls, 'Adapter callouts');
+    Assert.AreEqual(31, Integer(lCreated.Count), 'Forms created, including the first');
+    Assert.AreEqual(15, lFirstUninstalled, 'Forms installed before the first uninstalled one');
+  finally
+    gReentryAdapterObserver := nil;
+    TAccessibilityManager.Uninstall;
+    lCreated.Free;
+    ResetManager;
   end;
 end;
 

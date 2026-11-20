@@ -8,7 +8,10 @@
 - MSAA clients can query action-menu item locations and default actions by child ID and activate visible, enabled items.
 - Tabbing to a page control announces the selected tab. Tabbing into a grid announces its current cell or row once. Direct `WM_GETOBJECT` on the `TPageControl` window and UI Automation `ElementFromPoint` at a tab header return native Windows tab objects. Framework tab fragments remain reachable through the form provider, which can still supply a tab header to MSAA `AccessibleObjectFromPoint`.
 - Application handlers that chain the framework's active-form or idle callbacks can still call them safely during VCL shutdown.
-- Calling `TAccessibilityManager.Uninstall` or freeing a form from a UI Automation provider-disconnect callback during an uninstall no longer frees the form's accessibility marker twice or raises an exception. While a form is being disconnected, `WM_GETOBJECT` on it returns the native Windows answer. What a nested `Install` leaves installed is not yet defined.
+- Calling `TAccessibilityManager.Uninstall` or freeing a form from a UI Automation provider-disconnect callback during an uninstall no longer frees the form's accessibility marker twice or raises an exception. While a form is being disconnected, `WM_GETOBJECT` on it returns the native Windows answer.
+
+### Changed
+- `TAccessibilityManager.Install` called while an install or uninstall is still running (from an adapter, a UI Automation callback or a message handled during that call) now raises `EInvalidOperation` and changes nothing. Before, it could leave the application installed after `Uninstall` returned, or free a form's accessibility objects while they were being installed. A nested `Uninstall` does not raise: inside an uninstall it does nothing, and inside an install it runs once that install finishes.
 
 ## 2026-11-19
 ### Fixed

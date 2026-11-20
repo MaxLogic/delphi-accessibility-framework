@@ -66,17 +66,18 @@ worth changing the current code or public API.
 ## Persistent gate
 
 `scripts\static-analysis-baseline.json` is the reviewed Release Win32 baseline.
-The wrapper enables `DAK_GATE=1` on every run, requires schema v3, fails closed
-on analyzer, finalization, ownership, compatibility, verification, or policy
-failure, and restores the caller's process environment afterward. The baseline
-is not replaced during normal analysis; `-UpdateBaseline` is the explicit
-maintenance operation used to establish or intentionally replace it.
+The wrapper enables `DAK_GATE=1` for normal runs and consumes schema v3 reports
+produced by `DelphiAIKit.exe analyze`. The gate requires both analyzers to
+complete, ownership and policy checks to pass, and
+`DelphiAIKit.exe analyze-report --out <output> --verify` to succeed. The wrapper
+restores the caller's process environment and leaves existing baseline files
+alone during normal analysis. `-UpdateBaseline` disables gating for an explicit
+refresh. DAK writes the selected baseline JSON and its Markdown sibling.
 
-The certification tool candidate is pinned by executable SHA-256
+The original audit used the certification tool candidate with executable SHA-256
 `627b66844894d4d5840ba8f60812e8edc5e7bf36ff64792fbbbe8e822763b189`.
-Its `dak.ini`, PAL rule map, and schema-v3 postprocessor are frozen with it for
-the complete gate, so a dirty DelphiAIKit development checkout cannot alter the
-candidate during certification.
+The current gate checks the baseline compatibility fingerprint, which includes
+the DAK executable and analysis configuration.
 
 ## Commands
 

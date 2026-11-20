@@ -15,6 +15,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Handle native exit codes explicitly even when the caller enables PowerShell's native error preference.
+$PSNativeCommandUseErrorActionPreference = $false
 
 $lRepoRoot = Split-Path -Parent $PSScriptRoot
 $lDakExe = $env:DAK_EXE
@@ -43,7 +45,6 @@ if ([string]::IsNullOrWhiteSpace($BaselinePath)) {
 
 $lOutPath = [System.IO.Path]::GetFullPath($OutPath)
 $lBaselinePath = [System.IO.Path]::GetFullPath($BaselinePath)
-$lBaselineMarkdown = [System.IO.Path]::ChangeExtension($lBaselinePath, '.md')
 $lBaselineParent = Split-Path -Parent $lBaselinePath
 if (-not (Test-Path -LiteralPath $lBaselineParent -PathType Container)) {
     throw "Static-analysis baseline directory not found: $lBaselineParent"
@@ -62,6 +63,7 @@ $lArguments = @(
     '--delphi', '23.0'
     '--platform', $Platform
     '--config', $Config
+    '--workspace-root', $lRepoRoot
     '--out', $lOutPath
     '--fi-formats', 'txt'
     '--fixinsight', 'true'
@@ -70,15 +72,10 @@ $lArguments = @(
     '--ignore-warning-ids', $lIgnoredFixInsightCodes
 )
 
-$lDakRoot = Split-Path -Parent (Split-Path -Parent $lDakExe)
-$lPostprocess = Join-Path $lDakRoot 'agentskills\dak-static-analysis\postprocess.py'
-if (-not (Test-Path -LiteralPath $lPostprocess -PathType Leaf)) {
-    throw "DAK static-analysis postprocessor not found: $lPostprocess"
-}
-
 $lPreviousEnvironment = @{
     DAK_BASELINE = [Environment]::GetEnvironmentVariable('DAK_BASELINE', 'Process')
     DAK_GATE = [Environment]::GetEnvironmentVariable('DAK_GATE', 'Process')
+    DAK_CI = [Environment]::GetEnvironmentVariable('DAK_CI', 'Process')
     DAK_UPDATE_BASELINE = [Environment]::GetEnvironmentVariable('DAK_UPDATE_BASELINE', 'Process')
 }
 
@@ -86,22 +83,12 @@ Write-Output "Analyzing $lProject [$Platform|$Config]"
 try {
     $env:DAK_BASELINE = $lBaselinePath
     $env:DAK_GATE = if ($UpdateBaseline) { '0' } else { '1' }
+    # DAK_CI can enable the gate independently of DAK_GATE.
+    $env:DAK_CI = '0'
     $env:DAK_UPDATE_BASELINE = if ($UpdateBaseline) { '1' } else { '0' }
 
-    $lOutput = & $lDakExe @lArguments 2>&1
+    & $lDakExe @lArguments
     $lExitCode = $LASTEXITCODE
-    $lOutput | ForEach-Object { Write-Output $_ }
-
-    if ($lExitCode -ne 0) {
-        throw "Static analysis failed with exit code $lExitCode"
-    }
-
-    $lPostprocessOutput = & python $lPostprocess $lOutPath 2>&1
-    $lPostprocessExitCode = $LASTEXITCODE
-    $lPostprocessOutput | ForEach-Object { Write-Output $_ }
-    if ($lPostprocessExitCode -ne 0) {
-        throw "DAK static-analysis postprocessing or its evaluated policy failed with exit code $lPostprocessExitCode"
-    }
 } finally {
     foreach ($lName in $lPreviousEnvironment.Keys) {
         $lValue = $lPreviousEnvironment[$lName]
@@ -112,26 +99,32 @@ try {
         }
     }
 
-    if (Test-Path -LiteralPath $lBaselineMarkdown -PathType Leaf) {
-        Remove-Item -LiteralPath $lBaselineMarkdown
-    }
-}
-
-if (-not $UpdateBaseline) {
-    $lVerifyOutput = & python $lPostprocess --verify $lOutPath 2>&1
-    $lVerifyExitCode = $LASTEXITCODE
-    $lVerifyOutput | ForEach-Object { Write-Output $_ }
-    if ($lVerifyExitCode -ne 0) {
-        throw "DAK static-analysis artifact verification failed with exit code $lVerifyExitCode"
-    }
 }
 
 $lSummaryPath = Join-Path $lOutPath 'summary.json'
+if ($lExitCode -ne 0) {
+    $lMessage = "DAK static analysis failed with exit code $lExitCode. Reports: $lOutPath"
+    if ($lExitCode -eq 3 -and (Test-Path -LiteralPath $lSummaryPath -PathType Leaf)) {
+        $lDeltaPath = Join-Path $lOutPath 'delta.json'
+        try {
+            # Early failures can leave an earlier delta. Read reasons only with a current policy failure.
+            $lSummary = Get-Content -LiteralPath $lSummaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($lSummary.status.policy -eq 'fail' -and (Test-Path -LiteralPath $lDeltaPath -PathType Leaf)) {
+                $lDelta = Get-Content -LiteralPath $lDeltaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $lMessage += " Gate reasons: $($lDelta.gate.reasons -join '; ')"
+            }
+        } catch {
+            Write-Warning "Could not read DAK gate diagnostics: $($_.Exception.Message)"
+        }
+    }
+    throw $lMessage
+}
+
 if (-not (Test-Path -LiteralPath $lSummaryPath -PathType Leaf)) {
     throw "Static analysis summary not found: $lSummaryPath"
 }
 
-$lSummary = Get-Content -LiteralPath $lSummaryPath -Raw | ConvertFrom-Json
+$lSummary = Get-Content -LiteralPath $lSummaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($lSummary.schema_version -ne 3) {
     throw "Unsupported DAK static-analysis schema: $($lSummary.schema_version)"
 }
@@ -152,6 +145,14 @@ if ($lSummary.status.policy -ne $lExpectedPolicy) {
 $lUnknown = $lSummary.counts.unknown.total
 if ($lUnknown -ne 0) {
     throw "DAK retained $lUnknown findings with unknown ownership."
+}
+
+if (-not $UpdateBaseline) {
+    & $lDakExe analyze-report --out $lOutPath --verify
+    $lVerifyExitCode = $LASTEXITCODE
+    if ($lVerifyExitCode -ne 0) {
+        throw "DAK static-analysis artifact verification failed with exit code $lVerifyExitCode. Reports: $lOutPath"
+    }
 }
 
 $lFixInsightOwned = $lSummary.counts.actionable.fixinsight.ownership.project +

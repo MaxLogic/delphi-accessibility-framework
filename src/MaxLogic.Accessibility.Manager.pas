@@ -324,12 +324,12 @@ type
     fIdleHookInstalled: Boolean;
     fFormInstaller: IAccessibilityFormInstaller;
     fPreviousIdle: TIdleEvent;
-    fPreviousActiveFormChange: TNotifyEvent;
     fScreenHookInstalled: Boolean;
     fUiaApi: IAccessibilityUiaApi;
-    procedure ActiveFormChanged(aSender: TObject);
+    class procedure ActiveFormChanged(aSender: TObject);
     procedure ActionMenuFocusChanged(aHwnd: HWND; aObjectId: Integer; aChildId: Integer);
-    procedure ApplicationIdle(aSender: TObject; var aDone: Boolean);
+    class procedure ApplicationIdle(aSender: TObject; var aDone: Boolean);
+    procedure HandleApplicationIdle(aSender: TObject; var aDone: Boolean);
     procedure EnsureApplicationRegistry(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureFormRegistryAllowed(const aRegistry: IAccessibilityAdapterRegistry);
     procedure EnsureInstalledFormsRegistry(const aRegistry: IAccessibilityAdapterRegistry);
@@ -367,6 +367,7 @@ type
 var
   gActionMenuMsaaMarshal: TActionMenuMsaaMarshal;
   gManagerState: TAccessibilityManagerState;
+  gPreviousActiveFormChange: TNotifyEvent;
   gRetainedControlHooks: TList<TAccessibilityControlWindowHook>;
   gRetainedFormHooks: TList<TAccessibilityFormWindowHook>;
   gWinEventSink: IAccessibilityWinEventSink;
@@ -4281,21 +4282,22 @@ begin
   inherited Destroy;
 end;
 
-procedure TAccessibilityManagerState.ActiveFormChanged(aSender: TObject);
+class procedure TAccessibilityManagerState.ActiveFormChanged(aSender: TObject);
 var
   lActiveForm: TCustomForm;
 begin
-  if Assigned(fPreviousActiveFormChange) then
+  // An application wrapper can still forward here during VCL shutdown.
+  if Assigned(gPreviousActiveFormChange) then
   begin
-    fPreviousActiveFormChange(aSender);
+    gPreviousActiveFormChange(aSender);
   end;
 
-  if fAppInstalled then
+  if (gManagerState <> nil) and gManagerState.fAppInstalled then
   begin
     lActiveForm := Screen.ActiveCustomForm;
     if lActiveForm <> nil then
     begin
-      InstallFormWithRegistry(lActiveForm, fApplicationRegistry);
+      gManagerState.InstallFormWithRegistry(lActiveForm, gManagerState.fApplicationRegistry);
     end;
   end;
 end;
@@ -4401,7 +4403,15 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerState.ApplicationIdle(aSender: TObject; var aDone: Boolean);
+class procedure TAccessibilityManagerState.ApplicationIdle(aSender: TObject; var aDone: Boolean);
+begin
+  if gManagerState <> nil then
+  begin
+    gManagerState.HandleApplicationIdle(aSender, aDone);
+  end;
+end;
+
+procedure TAccessibilityManagerState.HandleApplicationIdle(aSender: TObject; var aDone: Boolean);
 var
   i: Integer;
   lMarker: TAccessibilityInstalledFormMarker;
@@ -4502,16 +4512,16 @@ begin
       Exit;
     end;
 
-    if SameNotifyEvent(Screen.OnActiveFormChange, fPreviousActiveFormChange) then
+    if SameNotifyEvent(Screen.OnActiveFormChange, gPreviousActiveFormChange) then
     begin
-      fPreviousActiveFormChange := nil;
+      gPreviousActiveFormChange := nil;
       fScreenHookInstalled := False;
     end else begin
       Exit;
     end;
   end;
 
-  fPreviousActiveFormChange := Screen.OnActiveFormChange;
+  gPreviousActiveFormChange := Screen.OnActiveFormChange;
   Screen.OnActiveFormChange := ActiveFormChanged;
   fScreenHookInstalled := True;
 end;
@@ -4800,12 +4810,12 @@ begin
 
   if SameNotifyEvent(Screen.OnActiveFormChange, ActiveFormChanged) then
   begin
-    Screen.OnActiveFormChange := fPreviousActiveFormChange;
-    fPreviousActiveFormChange := nil;
+    Screen.OnActiveFormChange := gPreviousActiveFormChange;
+    gPreviousActiveFormChange := nil;
     fScreenHookInstalled := False;
-  end else if SameNotifyEvent(Screen.OnActiveFormChange, fPreviousActiveFormChange) then
+  end else if SameNotifyEvent(Screen.OnActiveFormChange, gPreviousActiveFormChange) then
   begin
-    fPreviousActiveFormChange := nil;
+    gPreviousActiveFormChange := nil;
     fScreenHookInstalled := False;
   end;
 end;
@@ -5016,7 +5026,7 @@ initialization
   gManagerState := TAccessibilityManagerState.Create;
 
 finalization
-  gManagerState.Free;
+  FreeAndNil(gManagerState);
   ReleaseRetainedManagerWindowHooks;
   FreeAndNil(gRetainedControlHooks);
   FreeAndNil(gRetainedFormHooks);

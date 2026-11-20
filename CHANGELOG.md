@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-20
+### Fixed
+- Application handlers that chain the framework's active-form or idle callbacks can still call them safely during VCL shutdown.
+
 ## 2026-11-19
 ### Fixed
 - Framework WindowProc hooks still called by an application subclass now forward passively for all controls after uninstall and at shutdown. Uninstall suppresses late action-menu notifications.

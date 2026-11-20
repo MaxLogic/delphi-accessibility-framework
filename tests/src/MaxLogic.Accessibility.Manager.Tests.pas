@@ -65,6 +65,9 @@ type
     [Category('AccessibilityManager,ActionMenuHookLifetime')]
     procedure FrameworkWindowHooksSurviveFinalization(aCovered, aUninstallFirst: Boolean);
     [Test]
+    [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownChainedChild,ManagerEventShutdownBareChild')]
+    procedure ApplicationEventsSurviveManagerFinalization;
+    [Test]
     [Category('AccessibilityManager,ActionMenuHookLifetime')]
     procedure PassiveScannerHookSurvivesNestedDispatch;
     [Test]
@@ -424,6 +427,13 @@ const
   cNativeActionMenuUiaResult = 531;
   cNativeActionMenuMsaaResult = 532;
   cNativeActionMenuTimerResult = 533;
+  cChainedShutdownChild = '--include:ManagerEventShutdownChainedChild';
+  cBareShutdownChild = '--include:ManagerEventShutdownBareChild';
+  cShutdownProbePending = 70;
+  cShutdownProbeWrongHandler = 71;
+  cShutdownProbeReleasedScreen = 1;
+  cShutdownProbeReleasedIdle = 2;
+  cShutdownProbeReleasedBase = 80;
 
 type
   TWinControlAccess = class(TWinControl);
@@ -637,6 +647,19 @@ type
     procedure HandleActiveFormChange(aSender: TObject);
     property Calls: Integer read fCalls;
     property Prior: TNotifyEvent read fPrior write fPrior;
+  end;
+
+  TManagerEventShutdownProbe = class(TComponent)
+  private
+    fActiveFormChanges: Integer;
+    fIdleCalls: Integer;
+    fPriorActiveFormChange: TNotifyEvent;
+    fPriorIdle: TIdleEvent;
+    procedure ActiveFormChanged(aSender: TObject);
+    procedure Idle(aSender: TObject; var aDone: Boolean);
+  public
+    destructor Destroy; override;
+    procedure Install(aChained: Boolean);
   end;
 
   TWindowProcProbe = class
@@ -1071,6 +1094,149 @@ end;
 procedure TActiveFormChangeProbe.HandleActiveFormChange(aSender: TObject);
 begin
   Inc(fCalls);
+end;
+
+var
+  gShutdownMemoryManager: TMemoryManagerEx;
+  gShutdownScreenReceiver: Pointer;
+  gShutdownIdleReceiver: Pointer;
+  gShutdownReleasedReceivers: Integer;
+
+function RecordShutdownFree(aBlock: Pointer): Integer;
+begin
+  Result := gShutdownMemoryManager.FreeMem(aBlock);
+  if Result = 0 then
+  begin
+    if aBlock = gShutdownScreenReceiver then
+    begin
+      gShutdownReleasedReceivers := gShutdownReleasedReceivers or cShutdownProbeReleasedScreen;
+    end;
+    if aBlock = gShutdownIdleReceiver then
+    begin
+      gShutdownReleasedReceivers := gShutdownReleasedReceivers or cShutdownProbeReleasedIdle;
+    end;
+  end;
+end;
+
+procedure MarkShutdownProbePending;
+begin
+  if ExitCode = 0 then
+  begin
+    ExitCode := cShutdownProbePending;
+  end;
+end;
+
+procedure TManagerEventShutdownProbe.ActiveFormChanged(aSender: TObject);
+begin
+  Inc(fActiveFormChanges);
+  if Assigned(fPriorActiveFormChange) and ((gShutdownReleasedReceivers and cShutdownProbeReleasedScreen) = 0) then
+  begin
+    fPriorActiveFormChange(aSender);
+  end;
+end;
+
+procedure TManagerEventShutdownProbe.Idle(aSender: TObject; var aDone: Boolean);
+begin
+  Inc(fIdleCalls);
+  if Assigned(fPriorIdle) and ((gShutdownReleasedReceivers and cShutdownProbeReleasedIdle) = 0) then
+  begin
+    fPriorIdle(aSender, aDone);
+  end;
+end;
+
+destructor TManagerEventShutdownProbe.Destroy;
+var
+  lActiveFormChanges: Integer;
+  lIdleCalls: Integer;
+  lDone: Boolean;
+begin
+  // Vcl.Forms destroys Application-owned components after the Manager unit finalizes.
+  if ExitCode = cShutdownProbePending then
+  begin
+    ExitCode := cShutdownProbeWrongHandler;
+    if (TMethod(Screen.OnActiveFormChange).Data = Self) and (TMethod(Application.OnIdle).Data = Self) then
+    begin
+      lActiveFormChanges := fActiveFormChanges;
+      lIdleCalls := fIdleCalls;
+      lDone := True;
+      Screen.OnActiveFormChange(Screen);
+      Application.OnIdle(Application, lDone);
+      if (fActiveFormChanges = lActiveFormChanges + 1) and (fIdleCalls = lIdleCalls + 1) and lDone then
+      begin
+        ExitCode := 0;
+        // The probe observes actual FreeMem calls and avoids dispatch to a released receiver.
+        if Assigned(fPriorActiveFormChange) and (gShutdownReleasedReceivers <> 0) then
+        begin
+          ExitCode := cShutdownProbeReleasedBase + gShutdownReleasedReceivers;
+        end;
+      end;
+    end;
+  end;
+  Screen.OnActiveFormChange := nil;
+  Application.OnIdle := nil;
+  if Assigned(gShutdownMemoryManager.FreeMem) then
+  begin
+    SetMemoryManager(gShutdownMemoryManager);
+  end;
+  inherited Destroy;
+end;
+
+procedure TManagerEventShutdownProbe.Install(aChained: Boolean);
+var
+  lMemoryManager: TMemoryManagerEx;
+begin
+  if not aChained then
+  begin
+    Screen.OnActiveFormChange := ActiveFormChanged;
+    Application.OnIdle := Idle;
+  end;
+  TForm.Create(Self).Name := 'ManagerEventShutdownForm';
+  TAccessibilityManager.Install(Application);
+  Assert.IsTrue(Assigned(Screen.OnActiveFormChange) and (TMethod(Screen.OnActiveFormChange).Data <> Self),
+    'The manager must install the active-form handler before finalization.');
+  Assert.IsTrue(Assigned(Application.OnIdle) and (TMethod(Application.OnIdle).Data <> Self),
+    'The manager must install the idle handler before finalization.');
+  if aChained then
+  begin
+    fPriorActiveFormChange := Screen.OnActiveFormChange;
+    fPriorIdle := Application.OnIdle;
+    gShutdownScreenReceiver := TMethod(fPriorActiveFormChange).Data;
+    gShutdownIdleReceiver := TMethod(fPriorIdle).Data;
+    Screen.OnActiveFormChange := ActiveFormChanged;
+    Application.OnIdle := Idle;
+  end;
+  GetMemoryManager(gShutdownMemoryManager);
+  lMemoryManager := gShutdownMemoryManager;
+  lMemoryManager.FreeMem := RecordShutdownFree;
+  SetMemoryManager(lMemoryManager);
+  AddExitProc(MarkShutdownProbePending);
+end;
+
+function RunManagerEventShutdownChild(const aSwitch: string): DWORD;
+var
+  lCommandLine: string;
+  lExe: string;
+  lProcess: TProcessInformation;
+  lStartup: TStartupInfo;
+begin
+  lExe := ParamStr(0);
+  lCommandLine := '"' + lExe + '" ' + aSwitch;
+  lStartup := Default(TStartupInfo);
+  lStartup.cb := SizeOf(lStartup);
+  Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
+    nil, nil, lStartup, lProcess), 'Could not start the VCL shutdown probe.');
+  try
+    if WaitForSingleObject(lProcess.hProcess, 30000) <> WAIT_OBJECT_0 then
+    begin
+      TerminateProcess(lProcess.hProcess, 1);
+      WaitForSingleObject(lProcess.hProcess, 5000);
+      Assert.Fail('The VCL shutdown probe did not exit in 30 seconds.');
+    end;
+    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, Result), 'Could not read the probe exit code.');
+  finally
+    CloseHandle(lProcess.hThread);
+    CloseHandle(lProcess.hProcess);
+  end;
 end;
 
 procedure TIdleProbe.HandleIdle(aSender: TObject; var aDone: Boolean);
@@ -3835,6 +4001,31 @@ begin
     lClasses.Free;
     lProbes.Free;
   end;
+end;
+
+procedure TAccessibilityManagerTests.ApplicationEventsSurviveManagerFinalization;
+var
+  lProbe: TManagerEventShutdownProbe;
+  lExitCode: DWORD;
+begin
+  if (ParamStr(1) = cChainedShutdownChild) or (ParamStr(1) = cBareShutdownChild) then
+  begin
+    // Application owns the probe and invokes it during Vcl.Forms finalization.
+    lProbe := TManagerEventShutdownProbe.Create(Application);
+    lProbe.Install(ParamStr(1) = cChainedShutdownChild);
+    Exit;
+  end;
+
+  lExitCode := RunManagerEventShutdownChild(cBareShutdownChild);
+  Assert.AreEqual<DWORD>(0, lExitCode, 'Finalization must restore both original top-level VCL handlers.');
+  lExitCode := RunManagerEventShutdownChild(cChainedShutdownChild);
+  Assert.IsFalse(lExitCode = cShutdownProbeReleasedBase + cShutdownProbeReleasedScreen + cShutdownProbeReleasedIdle,
+    'Both application handlers would forward to a manager released by unit finalization.');
+  Assert.IsFalse(lExitCode = cShutdownProbeReleasedBase + cShutdownProbeReleasedScreen,
+    'Screen.OnActiveFormChange would forward to a manager released by unit finalization.');
+  Assert.IsFalse(lExitCode = cShutdownProbeReleasedBase + cShutdownProbeReleasedIdle,
+    'Application.OnIdle would forward to a manager released by unit finalization.');
+  Assert.AreEqual<DWORD>(0, lExitCode, 'Application handlers must stay installed and callable during VCL shutdown.');
 end;
 
 procedure TAccessibilityManagerTests.PassiveScannerHookSurvivesNestedDispatch;

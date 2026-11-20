@@ -3490,7 +3490,8 @@ end;
 
 function TAccessibilityControlWindowHook.FrameworkOwnsControlWindow: Boolean;
 begin
-  Result := (fControl is TPageControl) or ProviderPublishesControlNativeWindowHandle;
+  // Native tab focus identifies the selected header by an MSAA child ID.
+  Result := not (fControl is TPageControl) and ProviderPublishesControlNativeWindowHandle;
 end;
 
 procedure TAccessibilityControlWindowHook.RefreshProviderWindowHandle(aHwnd: HWND);
@@ -3969,6 +3970,7 @@ end;
 procedure TAccessibilityControlWindowHook.HandleActiveWindowMessage(var aMessage: TMessage);
 var
   lDestroyedHwnd: HWND;
+  lFocusTarget: TWinControl;
   lHasOldProviderState: Boolean;
   lHasNonHoverPostMessageWork: Boolean;
   lHasPostMessageWork: Boolean;
@@ -3992,6 +3994,7 @@ var
   lNewProviderState: TProviderStateSnapshot;
   lOldProviderState: TProviderStateSnapshot;
   lOldSelectedRadio: TRadioButton;
+  lPublishFocus: Boolean;
   lResult: Winapi.Windows.LRESULT;
 begin
   lDestroyedHwnd := 0;
@@ -4077,6 +4080,18 @@ begin
 
   lIsBlurMessage := aMessage.Msg = CM_EXIT;
   lIsFocusMessage := (aMessage.Msg = CM_ENTER) or (aMessage.Msg = WM_SETFOCUS);
+  // The native HWND reports focus on tab and grid entry. The grid provider still supplies the current cell.
+  lPublishFocus := lIsFocusMessage and not fProviderIsGrid and not (fControl is TPageControl);
+  if lPublishFocus and (aMessage.Msg = CM_ENTER) and (fControl <> nil) and
+    (fProvider = fRootProvider) then
+  begin
+    // VCL sends CM_ENTER along the entire path to the control receiving focus.
+    lFocusTarget := Screen.ActiveControl;
+    if (lFocusTarget <> fControl) and fControl.ContainsControl(lFocusTarget) then
+    begin
+      lPublishFocus := False;
+    end;
+  end;
   lIsGridNavigationMessage := fProviderIsGrid and (aMessage.Msg = WM_KEYDOWN) and
     IsGridNavigationKey(aMessage.WParam);
   lListBoxSelectionMayChange := (fControl is TCustomListBox) and
@@ -4110,7 +4125,7 @@ begin
   begin
     lOldSelectedRadio := nil;
   end;
-  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lIsBlurMessage or lIsFocusMessage or
+  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lIsBlurMessage or lPublishFocus or
     lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or lIsListBoxSelectionMessage or
     lIsRadioNavigationMessage;
   lHasPostMessageWork := lHasNonHoverPostMessageWork or lIsMouseMoveMessage;
@@ -4154,7 +4169,7 @@ begin
   end;
   if (not fPassive) and (fControl <> nil) and (fProvider <> nil) and lHasPostMessageWork then
   begin
-    if lIsFocusMessage and NativeFocusUsesOnlyNativeStateEvents then
+    if lPublishFocus and NativeFocusUsesOnlyNativeStateEvents then
     begin
       RaiseFocusChanged;
       Exit;
@@ -4189,7 +4204,7 @@ begin
     end;
 
     lIsUiaOnlyPostMessageWork := (not lIsOuterProviderStateMessage) and (not lIsBlurMessage) and
-      (not lIsFocusMessage) and
+      (not lPublishFocus) and
       (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or
       lIsListBoxSelectionMessage or lIsRadioNavigationMessage);
     if lIsUiaOnlyPostMessageWork then
@@ -4243,7 +4258,7 @@ begin
         fLastFocusAnnouncement := '';
       end;
 
-      if lIsFocusMessage then
+      if lPublishFocus then
       begin
         RaiseFocusChanged;
         NotifyFocusHint;

@@ -2,6 +2,7 @@
 
 ## 2026-11-20
 ### Fixed
+- Tabbing to a page control announces the selected tab. Tabbing into a grid announces its current cell or row once. Direct `WM_GETOBJECT` on the `TPageControl` window and UI Automation `ElementFromPoint` at a tab header return native Windows tab objects. Framework tab fragments remain reachable through the form provider, which can still supply a tab header to MSAA `AccessibleObjectFromPoint`.
 - Application handlers that chain the framework's active-form or idle callbacks can still call them safely during VCL shutdown.
 
 ## 2026-11-19

@@ -228,16 +228,34 @@ type
     [Test]
     procedure FormInstallPreservesNativeMsaaSemanticsForStandardHwndControls;
     [Test]
-    procedure FormInstallHandlesPageControlUiaGetObjectForTabHeaders;
+    [Category('AccessibilityManager,ManagerFocusRouting')]
+    procedure FormInstallExposesPageControlTabHeadersThroughUiaFormProvider;
     [Test]
-    procedure FormInstallHandlesPageControlMsaaGetObjectForTabHeaders;
+    [Category('AccessibilityManager,ManagerFocusRouting')]
+    [TestCase('UIA', '-25')]
+    [TestCase('MSAA', '-4')]
+    procedure FormInstallLeavesPageControlNativeGetObject(aObjectId: Integer);
     [Test]
-    [Category('Msaa')]
-    procedure FormInstallReusesPageControlMsaaWrapperAndDisconnectsItOnUninstall;
+    [Category('AccessibilityManager,ManagerFocusRouting')]
+    [TestCase('Page control', 'false')]
+    [TestCase('String grid', 'true')]
+    procedure FormInstallLeavesPageControlAndGridEntryToNativeFocus(aUseGrid: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ManagerFocusRouting')]
+    [TestCase('Grid descendant', 'true')]
+    [TestCase('Panel itself', 'false')]
+    procedure FormInstallPublishesContainerFocusOnlyWhenItIsTheTarget(aFocusGrid: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ManagerFocusRouting')]
+    procedure FormInstallExposesPageControlTabHeadersThroughMsaaFormProvider;
+    [Test]
+    [Category('AccessibilityManager,ManagerFocusRouting,Msaa')]
+    procedure FormInstallDisconnectsFrameworkMsaaTabHeaderOnUninstall;
     [Test]
     [Category('Msaa')]
     procedure FormInstallRoutesMsaaGetObjectWithoutEnteringUiaHandler;
     [Test]
+    [Category('AccessibilityManager,ManagerFocusRouting')]
     procedure FormInstallObjectFromPointReturnsPageControlTabHeader;
     [Test]
     procedure FormInstallObjectFromPointReturnsActiveTabSheetNestedLabel;
@@ -598,6 +616,7 @@ type
   IWinEventRecorder = interface(IAccessibilityWinEventSink)
     ['{1E3DBEBB-AB58-4B83-B10A-C7B7C5051814}']
     function CallCount: Integer;
+    function LastEventWasClientFocus(aHwnd: HWND): Boolean;
     procedure SetNotifyCallback(const aNotify: TProc);
   end;
 
@@ -611,6 +630,7 @@ type
     fOnNotify: TProc;
   public
     function CallCount: Integer;
+    function LastEventWasClientFocus(aHwnd: HWND): Boolean;
     procedure SetNotifyCallback(const aNotify: TProc);
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     property Calls: Integer read fCalls;
@@ -817,6 +837,11 @@ type
     procedure WndProc(var aMessage: TMessage); override;
   public
     property GetObjectCalls: Integer read fGetObjectCalls;
+  end;
+
+  TNativeAccessibleProbePageControl = class(TPageControl)
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
   end;
 
   TNativeAccessibleProbeEdit = class(TEdit)
@@ -1071,6 +1096,12 @@ end;
 function TWinEventRecorder.CallCount: Integer;
 begin
   Result := fCalls;
+end;
+
+function TWinEventRecorder.LastEventWasClientFocus(aHwnd: HWND): Boolean;
+begin
+  Result := (fLastEvent = EVENT_OBJECT_FOCUS) and (fLastHwnd = aHwnd) and
+    (fLastObjectId = Cardinal(OBJID_CLIENT)) and (fLastChildId = CHILDID_SELF);
 end;
 
 procedure TWinEventRecorder.SetNotifyCallback(const aNotify: TProc);
@@ -1480,6 +1511,17 @@ begin
   begin
     Inc(fGetObjectCalls);
     aMessage.Result := 13579;
+    Exit;
+  end;
+
+  inherited WndProc(aMessage);
+end;
+
+procedure TNativeAccessibleProbePageControl.WndProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    aMessage.Result := 64201;
     Exit;
   end;
 
@@ -2970,8 +3012,8 @@ begin
     begin
       if lAccessible <> nil then
       begin
-        lNameResult := lAccessible.Get_accName(CHILDID_SELF, lName);
-        lRoleResult := lAccessible.Get_accRole(CHILDID_SELF, lRole);
+        lNameResult := lAccessible.Get_accName(lChild, lName);
+        lRoleResult := lAccessible.Get_accRole(lChild, lRole);
         if (lNameResult = S_OK) and SameText(string(lName), aExpectedName) and
           (lRoleResult = S_OK) and (Integer(lRole) = aExpectedRole) then
         begin
@@ -3031,20 +3073,19 @@ begin
   Result := Integer(lState);
 end;
 
-procedure AssertManagerMsaaPageControlTab(const aAccessible: IAccessible; aPageControl: TPageControl;
-  aTab: TTabSheet);
+function ManagerMsaaPageControlTab(const aAccessible: IAccessible; aPageControl: TPageControl;
+  aTab: TTabSheet): IAccessible;
 var
   lPoint: TPoint;
   lState: Integer;
-  lTabAccessible: IAccessible;
   lTabRect: TRect;
 begin
   lTabRect := aPageControl.TabRect(aTab.TabIndex);
   lPoint := aPageControl.ClientToScreen(lTabRect.CenterPoint);
-  lTabAccessible := AccessibleHitTestAt(aAccessible, lPoint);
-  Assert.AreEqual('Orders', AccessibleName(lTabAccessible));
-  Assert.AreEqual(ROLE_SYSTEM_PAGETAB, AccessibleRole(lTabAccessible));
-  lState := AccessibleState(lTabAccessible);
+  Result := AccessibleHitTestAt(aAccessible, lPoint);
+  Assert.AreEqual('Orders', AccessibleName(Result));
+  Assert.AreEqual(ROLE_SYSTEM_PAGETAB, AccessibleRole(Result));
+  lState := AccessibleState(Result);
   Assert.IsTrue((lState and STATE_SYSTEM_SELECTABLE) <> 0);
   Assert.IsTrue((lState and STATE_SYSTEM_SELECTED) <> 0);
 end;
@@ -7304,22 +7345,145 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallHandlesPageControlUiaGetObjectForTabHeaders;
+procedure TAccessibilityManagerTests.FormInstallLeavesPageControlNativeGetObject(aObjectId: Integer);
 var
   lApi: IManagerTestUiaApi;
   lForm: TForm;
+  lPageControl: TNativeAccessibleProbePageControl;
+  lTab: TTabSheet;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lPageControl := TNativeAccessibleProbePageControl.Create(lForm);
+    lPageControl.Parent := lForm;
+    lTab := TTabSheet.Create(lForm);
+    lTab.Caption := 'Orders';
+    lTab.PageControl := lPageControl;
+    lPageControl.HandleNeeded;
+
+    TAccessibilityManager.Install(lForm);
+
+    Assert.AreEqual<LRESULT>(64201, lPageControl.Perform(WM_GETOBJECT, 0, LPARAM(aObjectId)));
+    Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallLeavesPageControlAndGridEntryToNativeFocus(aUseGrid: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lControl: TWinControl;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lPageControl: TPageControl;
+  lTab: TTabSheet;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+  CreateManagerMsaaPageControlFixture(lForm, lPageControl, lTab);
+  try
+    lControl := lPageControl;
+    if aUseGrid then
+    begin
+      lGrid := TStringGrid.Create(lTab);
+      lGrid.Parent := lTab;
+      lGrid.Name := 'OrdersGrid';
+      lGrid.Cells[1, 1] := 'Order #24018';
+      lGrid.HandleNeeded;
+      lControl := lGrid;
+    end;
+
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+
+    lControl.Perform(CM_ENTER, 0, 0);
+    lControl.Perform(WM_SETFOCUS, 0, 0);
+
+    Assert.AreEqual(0, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalMsaaFocusEventCount,
+      'Supplemental MSAA focus events on native HWND entry');
+    Assert.AreEqual(0, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalUiaFocusEventCount);
+    Assert.AreEqual(0, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalUiaNotificationEventCount);
+    Assert.AreEqual(0, lWinEvents.CallCount);
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallPublishesContainerFocusOnlyWhenItIsTheTarget(
+  aFocusGrid: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lPageControl: TPageControl;
+  lPanel: TPanel;
+  lTab: TTabSheet;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+  CreateManagerMsaaPageControlFixture(lForm, lPageControl, lTab);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPageControl.Parent := lPanel;
+    lGrid := TStringGrid.Create(lTab);
+    lGrid.Parent := lTab;
+    lGrid.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(lForm.SetFocusedControl(lForm));
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+
+    if aFocusGrid then
+    begin
+      // VCL sends CM_ENTER to the panel, page control and tab sheet on the way to the grid.
+      Assert.IsTrue(lForm.SetFocusedControl(lGrid));
+      Assert.AreEqual(0, lWinEvents.CallCount, 'Entering the grid must not publish ancestor WinEvents.');
+      Assert.AreEqual(0, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalUiaFocusEventCount);
+    end else begin
+      Assert.IsTrue(lForm.SetFocusedControl(lPanel));
+      Assert.AreEqual(1, lWinEvents.CallCount);
+      Assert.IsTrue(lWinEvents.LastEventWasClientFocus(lPanel.Handle));
+      Assert.AreEqual(1, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalUiaFocusEventCount);
+    end;
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallExposesPageControlTabHeadersThroughUiaFormProvider;
+var
+  lForm: TForm;
   lHit: IRawElementProviderFragment;
-  lMessage: TMessage;
   lPageControl: TPageControl;
   lPoint: TPoint;
   lRoot: IRawElementProviderFragmentRoot;
+  lRootProvider: IRawElementProviderSimple;
   lTabOrders: TTabSheet;
   lTabTms: TTabSheet;
   lTabRect: TRect;
 begin
   ResetManager;
-  lApi := TManagerTestUiaApi.Create;
-  TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
     lForm.SetBounds(100, 100, 420, 260);
@@ -7341,15 +7505,8 @@ begin
     lPageControl.HandleNeeded;
     TAccessibilityManager.Install(lForm);
 
-    lMessage := Default(TMessage);
-    lMessage.Msg := WM_GETOBJECT;
-    lMessage.WParam := 17;
-    lMessage.LParam := UiaRootObjectId;
-    lPageControl.WindowProc(lMessage);
-
-    Assert.AreEqual<LRESULT>(2468, lMessage.Result);
-    Assert.AreEqual(lPageControl.Handle, lApi.LastHwnd);
-    Assert.IsTrue(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lRoot));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IRawElementProviderFragmentRoot, lRoot));
 
     lTabRect := lPageControl.TabRect(lTabTms.TabIndex);
     lPoint := lPageControl.ClientToScreen(lTabRect.CenterPoint);
@@ -7362,16 +7519,12 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallHandlesPageControlMsaaGetObjectForTabHeaders;
-const
-  cObjIdClient = LPARAM(OBJID_CLIENT);
+procedure TAccessibilityManagerTests.FormInstallExposesPageControlTabHeadersThroughMsaaFormProvider;
 var
   lAccessible: IAccessible;
   lCoInit: HRESULT;
   lDefaultAction: WideString;
   lForm: TForm;
-  lObjectResult: LRESULT;
-  lObjectWParam: WPARAM;
   lPageControl: TPageControl;
   lPoint: TPoint;
   lState: Integer;
@@ -7403,10 +7556,8 @@ begin
     lPageControl.HandleNeeded;
     TAccessibilityManager.Install(lForm);
 
-    lObjectWParam := 0;
-    lObjectResult := SendMessage(lPageControl.Handle, WM_GETOBJECT, lObjectWParam, cObjIdClient);
-
-    lAccessible := AccessibleFromLResult(lObjectResult, lObjectWParam);
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
     lTabRect := lPageControl.TabRect(lTabTms.TabIndex);
     lPoint := lPageControl.ClientToScreen(lTabRect.CenterPoint);
     lTmsAccessible := AccessibleHitTestAt(lAccessible, lPoint);
@@ -7433,13 +7584,14 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallReusesPageControlMsaaWrapperAndDisconnectsItOnUninstall;
+procedure TAccessibilityManagerTests.FormInstallDisconnectsFrameworkMsaaTabHeaderOnUninstall;
 var
   lAccessible: IAccessible;
   lCoInit: HRESULT;
   lPageControl: TPageControl;
-  lTab: TTabSheet;
   lForm: TForm;
+  lTab: TTabSheet;
+  lTabAccessible: IAccessible;
 begin
   ResetManager;
   lCoInit := CoInitialize(nil);
@@ -7447,11 +7599,12 @@ begin
   try
     Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
     TAccessibilityManager.Install(lForm);
-    lAccessible := RepeatedMsaaAccessibleFromControl(lPageControl);
-    AssertManagerMsaaPageControlTab(lAccessible, lPageControl, lTab);
+    lAccessible := RepeatedMsaaAccessibleFromControl(lForm);
+    lTabAccessible := ManagerMsaaPageControlTab(lAccessible, lPageControl, lTab);
     TAccessibilityManager.Uninstall;
-    AssertMsaaAccessibleDisconnected(lAccessible);
+    AssertMsaaAccessibleDisconnected(lTabAccessible);
   finally
+    lTabAccessible := nil;
     lAccessible := nil;
     lForm.Free;
     if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
@@ -7507,6 +7660,7 @@ var
   lForm: TForm;
   lPageControl: TPageControl;
   lPoint: TPoint;
+  lState: OleVariant;
   lTabOrders: TTabSheet;
   lTabRect: TRect;
   lTabTms: TTabSheet;
@@ -7543,10 +7697,9 @@ begin
     lTabRect := lPageControl.TabRect(lTabTms.TabIndex);
     lPoint := lPageControl.ClientToScreen(lTabRect.CenterPoint);
     lAccessible := WaitForAccessibleObjectFromPointAt(lPoint, 'TMS grid', ROLE_SYSTEM_PAGETAB, lChild);
-
-    Assert.AreEqual(CHILDID_SELF, Integer(lChild));
-    Assert.AreEqual('TMS grid', AccessibleName(lAccessible));
-    Assert.AreEqual(ROLE_SYSTEM_PAGETAB, AccessibleRole(lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(lChild, lState));
+    Assert.AreEqual(STATE_SYSTEM_SELECTABLE, Integer(lState) and
+      (STATE_SYSTEM_SELECTABLE or STATE_SYSTEM_SELECTED));
   finally
     lForm.Free;
     if (lCoInit = S_OK) or (lCoInit = S_FALSE) then

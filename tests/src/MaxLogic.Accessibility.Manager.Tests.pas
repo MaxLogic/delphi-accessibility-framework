@@ -8,6 +8,7 @@ uses
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
     rpProviderDisconnect);
+  TInstallReentryOuter = (ioUninstall, ioDestroyForm);
 
   [TestFixture]
   [Category('AccessibilityManager')]
@@ -83,6 +84,16 @@ type
     [TestCase('ProviderDisconnect', 'rpProviderDisconnect')]
     [Category('AccessibilityManager,ActionMenuHookLifetime')]
     procedure ActionMenuReentrySequences(aPoint: TActionMenuReentryPoint);
+    [TestCase('Uninstall', 'ioUninstall')]
+    [TestCase('DestroyForm', 'ioDestroyForm')]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure InstallReentryDuringTeardownIsMemorySafe(aOuter: TInstallReentryOuter);
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure InstallOnEveryDisconnectDuringUninstallTerminates;
+    [Test]
+    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    procedure HintDispatchUninstallReleasesControllerOnce;
 
     [Test]
     [Category('AccessibilityManager,ActionMenuSpeech')]
@@ -492,6 +503,13 @@ const
   cShutdownProbeReleasedScreen = 1;
   cShutdownProbeReleasedIdle = 2;
   cShutdownProbeReleasedBase = 80;
+  cReentryCalloutDisconnect = 'Disconnect';
+  cReentryCalloutMappingRelease = 'MappingRelease';
+  cReentryWatchCapacity = 1024;
+  // The manager's marker-removal bound: the markers present at the start plus two re-installs of every form.
+  cReentryNestedInstallRounds = 2;
+  // Nested installs allowed beyond that bound before the test stops installing, so an unbounded loop fails, not hangs.
+  cReentryRepeatGuardMargin = 8;
 
 type
   TWinControlAccess = class(TWinControl);
@@ -514,10 +532,14 @@ type
     procedure FailNextInstall;
   end;
 
+  // Observes every UIA callout that can pump messages during teardown: provider disconnects and mapping releases.
+  TManagerTestCallout = reference to procedure(const aKind: string; aHwnd: HWND;
+    const aProvider: IRawElementProviderSimple);
 
   IManagerTestUiaApi = interface(IAccessibilityUiaApi)
     ['{40F38FD9-3290-4894-A855-082E2884C0C1}']
     function ActionMenuMapping: IRawElementProviderSimple;
+    procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
     function ClientsAreListeningCalls: Integer;
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectCalls: Integer;
@@ -557,6 +579,7 @@ type
     fActionMenuHwnd: HWND;
     fActionMenuMapping: IRawElementProviderSimple;
     fActionMenuDisconnectTarget: IRawElementProviderSimple;
+    fCalloutObserver: TManagerTestCallout;
     fOnActionMenuReentry: TProc;
     fWatchPoint: TActionMenuReentryPoint;
     fDisconnectCalls: Integer;
@@ -589,6 +612,7 @@ type
     function ClientsAreListening: Boolean;
     function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
+    procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function DisconnectCalls: Integer;
@@ -829,6 +853,74 @@ type
     destructor Destroy; override;
     procedure CheckSingleListenerQuery;
     procedure Run(const aOperations: array of TActionMenuReentryOperation; aInitiallyCovered: Boolean);
+  end;
+
+  TInstallReentryAction = (naUninstall, naInstallApplication, naInstallForm, naDestroyForm);
+  TInstallReentryDelivery = (rdDirect, rdDispatched);
+
+  // Re-enters the manager at one recorded UIA callout of an outer teardown and checks that no framework object
+  // is released while its frame is on the stack (M1) and that every one is released exactly once (M2).
+  TInstallReentryFixture = class(TActionMenuHookFixture)
+  private
+    fAction: TInstallReentryAction;
+    fActionHook: TActionMenuHookLifetimeProbe;
+    fCalloutClasses: TStringList;
+    fCalloutDispatchable: TList<Boolean>;
+    fCalloutIndex: Integer;
+    fDelivery: TInstallReentryDelivery;
+    fEdit: TEdit;
+    fEditChain: TList<TActionMenuHookLifetimeProbe>;
+    fEditControlHook: TActionMenuHookLifetimeProbe;
+    fEditHwnd: HWND;
+    fEditLifetime: TActionMenuHookLifetimeProbe;
+    fEditProbe: TWindowHookShutdownProbe;
+    fFailures: TStrings;
+    fFormHook: TActionMenuHookLifetimeProbe;
+    fFormHwnd: HWND;
+    fInNested: Boolean;
+    fMarker: TActionMenuHookLifetimeProbe;
+    fMarkerFormHooks: TList<TActionMenuHookLifetimeProbe>;
+    fMarkerProbes: TList<TActionMenuHookLifetimeProbe>;
+    fMenuControlHook: TActionMenuHookLifetimeProbe;
+    fMenuHwnd: HWND;
+    fMenuProvider: IRawElementProviderSimple;
+    fNativeResults: TArray<LRESULT>;
+    fNestedRuns: Integer;
+    fOuter: TInstallReentryOuter;
+    fOuterMarkerReleases: Integer;
+    fProbes: TObjectList<TWindowHookShutdownProbe>;
+    fRecording: Boolean;
+    fRepeatBound: Integer;
+    fRepeatGuardHit: Boolean;
+    fRepeatNested: Boolean;
+    fSequence: string;
+    fTrigger: Integer;
+    fTriggerClass: string;
+    fTriggered: Boolean;
+    fWatched: TObjectList<TActionMenuHookLifetimeProbe>;
+    fWatchSlots: TList<Integer>;
+    procedure Callout(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple);
+    procedure CheckFrame(aFrame: TList<TActionMenuHookLifetimeProbe>; const aWhere: string);
+    procedure CheckRepeatedOuter;
+    function ClassifyCallout(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple): string;
+    procedure CollectOuterFrame(const aClass: string; aHwnd: HWND; aFrame: TList<TActionMenuHookLifetimeProbe>);
+    procedure DeliverNested(const aClass: string; aHwnd: HWND);
+    function EditDispatchable: Boolean;
+    procedure Fail(const aText: string);
+    function NativeResults: TArray<LRESULT>;
+    procedure RunNestedAction;
+    procedure AddWatch(aComponent: TComponent);
+    function FindWatched(aComponent: TComponent): TActionMenuHookLifetimeProbe;
+    function Watch(aComponent: TComponent): TActionMenuHookLifetimeProbe;
+    procedure WatchChainOf(aProbe: TWindowHookShutdownProbe; aChain: TList<TActionMenuHookLifetimeProbe>);
+    procedure WatchFrameworkObjects;
+  public
+    constructor Create(aOuter: TInstallReentryOuter; aTrigger: Integer; aAction: TInstallReentryAction;
+      aDelivery: TInstallReentryDelivery; aFailures: TStrings);
+    destructor Destroy; override;
+    procedure Run;
+    property CalloutClasses: TStringList read fCalloutClasses;
+    property CalloutDispatchable: TList<Boolean> read fCalloutDispatchable;
   end;
 
   TMsaaControlSnapshot = record
@@ -2540,7 +2632,16 @@ begin
   begin
     fOnActionMenuReentry;
   end;
+  if Assigned(fCalloutObserver) then
+  begin
+    fCalloutObserver(cReentryCalloutDisconnect, 0, aProvider);
+  end;
   Result := S_OK;
+end;
+
+procedure TManagerTestUiaApi.SetCalloutObserver(const aObserver: TManagerTestCallout);
+begin
+  fCalloutObserver := aObserver;
 end;
 
 function TManagerTestUiaApi.DisconnectCalls: Integer;
@@ -2756,6 +2857,10 @@ begin
     begin
       fOnActionMenuReentry;
     end;
+  end;
+  if (aProvider = nil) and Assigned(fCalloutObserver) then
+  begin
+    fCalloutObserver(cReentryCalloutMappingRelease, aHwnd, nil);
   end;
   Result := 2468;
 end;
@@ -4223,6 +4328,989 @@ begin
     Assert.AreEqual(0, lFailures.Count, lFailures.Text);
   finally
     lFailures.Free;
+  end;
+end;
+
+var
+  gReentryMemoryManager: TMemoryManagerEx;
+  gReentryRecorderActive: Boolean;
+  gReentryBlocks: array[0..Pred(cReentryWatchCapacity)] of Pointer;
+  gReentryFrees: array[0..Pred(cReentryWatchCapacity)] of Integer;
+  gReentryRetired: array[0..Pred(cReentryWatchCapacity)] of Boolean;
+  gReentryBlockCount: Integer;
+
+procedure RetireReusedReentryBlock(aBlock: Pointer);
+var
+  i: Integer;
+begin
+  if aBlock = nil then
+  begin
+    Exit;
+  end;
+
+  // A freed watched block handed out again belongs to a new object; stop counting its frees.
+  for i := 0 to Pred(gReentryBlockCount) do
+  begin
+    if (gReentryBlocks[i] = aBlock) and (gReentryFrees[i] > 0) then
+    begin
+      gReentryRetired[i] := True;
+    end;
+  end;
+end;
+
+function RecordReentryGetMem(aSize: NativeInt): Pointer;
+begin
+  Result := gReentryMemoryManager.GetMem(aSize);
+  RetireReusedReentryBlock(Result);
+end;
+
+function RecordReentryAllocMem(aSize: NativeInt): Pointer;
+begin
+  Result := gReentryMemoryManager.AllocMem(aSize);
+  RetireReusedReentryBlock(Result);
+end;
+
+function RecordReentryReallocMem(aBlock: Pointer; aSize: NativeInt): Pointer;
+begin
+  Result := gReentryMemoryManager.ReallocMem(aBlock, aSize);
+  if Result <> aBlock then
+  begin
+    RetireReusedReentryBlock(Result);
+  end;
+end;
+
+function RecordReentryFree(aBlock: Pointer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to Pred(gReentryBlockCount) do
+  begin
+    if (gReentryBlocks[i] = aBlock) and not gReentryRetired[i] then
+    begin
+      Inc(gReentryFrees[i]);
+    end;
+  end;
+  Result := gReentryMemoryManager.FreeMem(aBlock);
+end;
+
+procedure StartReentryFreeRecorder;
+var
+  lManager: TMemoryManagerEx;
+begin
+  Assert.IsFalse(gReentryRecorderActive, 'The FreeMem recorder must not be nested.');
+  gReentryBlockCount := 0;
+  GetMemoryManager(gReentryMemoryManager);
+  lManager := gReentryMemoryManager;
+  lManager.GetMem := RecordReentryGetMem;
+  lManager.FreeMem := RecordReentryFree;
+  lManager.ReallocMem := RecordReentryReallocMem;
+  if Assigned(lManager.AllocMem) then
+  begin
+    lManager.AllocMem := RecordReentryAllocMem;
+  end;
+  SetMemoryManager(lManager);
+  gReentryRecorderActive := True;
+end;
+
+procedure StopReentryFreeRecorder;
+begin
+  if gReentryRecorderActive then
+  begin
+    SetMemoryManager(gReentryMemoryManager);
+    gReentryRecorderActive := False;
+  end;
+  gReentryBlockCount := 0;
+end;
+
+function WatchReentryBlock(aBlock: Pointer): Integer;
+begin
+  Result := -1;
+  if (aBlock = nil) or (gReentryBlockCount >= cReentryWatchCapacity) then
+  begin
+    Exit;
+  end;
+
+  Result := gReentryBlockCount;
+  gReentryBlocks[Result] := aBlock;
+  gReentryFrees[Result] := 0;
+  gReentryRetired[Result] := False;
+  gReentryBlockCount := Result + 1;
+end;
+
+function ReentryFreeCount(aSlot: Integer): Integer;
+begin
+  if (aSlot < 0) or (aSlot >= gReentryBlockCount) then
+  begin
+    Exit(-1);
+  end;
+  Result := gReentryFrees[aSlot];
+end;
+
+function ReentryActionName(aAction: TInstallReentryAction): string;
+begin
+  Result := GetEnumName(TypeInfo(TInstallReentryAction), Ord(aAction));
+end;
+
+constructor TInstallReentryFixture.Create(aOuter: TInstallReentryOuter; aTrigger: Integer;
+  aAction: TInstallReentryAction; aDelivery: TInstallReentryDelivery; aFailures: TStrings);
+begin
+  inherited Create(False);
+  fOuter := aOuter;
+  fTrigger := aTrigger;
+  fAction := aAction;
+  fDelivery := aDelivery;
+  fFailures := aFailures;
+  fCalloutClasses := TStringList.Create;
+  fCalloutDispatchable := TList<Boolean>.Create;
+  fEditChain := TList<TActionMenuHookLifetimeProbe>.Create;
+  fMarkerFormHooks := TList<TActionMenuHookLifetimeProbe>.Create;
+  fMarkerProbes := TList<TActionMenuHookLifetimeProbe>.Create;
+  fProbes := TObjectList<TWindowHookShutdownProbe>.Create(True);
+  fWatched := TObjectList<TActionMenuHookLifetimeProbe>.Create(True);
+  fWatchSlots := TList<Integer>.Create;
+  fSequence := Format('outer=%s k=%d action=%s delivery=%s', [
+    GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), aTrigger, ReentryActionName(aAction),
+    GetEnumName(TypeInfo(TInstallReentryDelivery), Ord(aDelivery))]);
+
+  fEdit := TEdit.Create(fForm);
+  fEdit.Parent := fForm;
+  fEdit.Hint := 'Reentry edit hint';
+  fEdit.ShowHint := True;
+  fEditLifetime := TActionMenuHookLifetimeProbe.Create(nil);
+  fEditLifetime.Watch(fEdit);
+  // Native probes sit below every framework hook; the edit probe also delivers dispatched reentry.
+  fEditProbe := TWindowHookShutdownProbe.Create(fEdit);
+  fProbes.Add(fEditProbe);
+  fProbes.Add(TWindowHookShutdownProbe.Create(fMenuBar));
+  fProbes.Add(TWindowHookShutdownProbe.Create(fForm));
+  fForm.HandleNeeded;
+  fEdit.HandleNeeded;
+  fNativeResults := NativeResults;
+
+  Install;
+  fMenuHwnd := fMenuBar.Handle;
+  fFormHwnd := fForm.Handle;
+  fEditHwnd := fEdit.Handle;
+  Assert.AreEqual<LRESULT>(2468, fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+    'The action bar must map its UIA provider before teardown.');
+  fMenuProvider := fApi.ReturnedProvider;
+  Assert.IsTrue(fMenuProvider <> nil, 'The action-bar provider must be known to classify its callouts.');
+  Assert.AreEqual<LRESULT>(2468, fForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+    'The form must map its UIA provider before teardown.');
+  fEdit.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
+  Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount, 'Only the fixture form may be installed.');
+end;
+
+destructor TInstallReentryFixture.Destroy;
+begin
+  if fApi <> nil then
+  begin
+    fApi.SetCalloutObserver(nil);
+  end;
+  try
+    inherited Destroy;
+  finally
+    // The controls are gone, so no WindowProc still refers to the native probes.
+    fProbes.Free;
+    fEditChain.Free;
+    fMarkerFormHooks.Free;
+    fMarkerProbes.Free;
+    fWatched.Free;
+    fWatchSlots.Free;
+    fEditLifetime.Free;
+    fCalloutDispatchable.Free;
+    fCalloutClasses.Free;
+  end;
+end;
+
+function TInstallReentryFixture.NativeResults: TArray<LRESULT>;
+begin
+  Result := [fForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId), fForm.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)),
+    fEdit.Perform(WM_GETOBJECT, 0, UiaRootObjectId), fEdit.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)),
+    fMenuBar.Perform(WM_GETOBJECT, 0, UiaRootObjectId), fMenuBar.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT))];
+end;
+
+procedure TInstallReentryFixture.Fail(const aText: string);
+begin
+  fFailures.Add(fSequence + ': ' + aText);
+end;
+
+function TInstallReentryFixture.FindWatched(aComponent: TComponent): TActionMenuHookLifetimeProbe;
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  for lProbe in fWatched do
+  begin
+    if lProbe.Hook = aComponent then
+    begin
+      Exit(lProbe);
+    end;
+  end;
+  Result := nil;
+end;
+
+procedure TInstallReentryFixture.AddWatch(aComponent: TComponent);
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  if FindWatched(aComponent) <> nil then
+  begin
+    Exit;
+  end;
+
+  lProbe := TActionMenuHookLifetimeProbe.Create(nil);
+  fWatched.Add(lProbe);
+  lProbe.Watch(aComponent);
+  fWatchSlots.Add(WatchReentryBlock(aComponent));
+end;
+
+function TInstallReentryFixture.Watch(aComponent: TComponent): TActionMenuHookLifetimeProbe;
+begin
+  AddWatch(aComponent);
+  Result := FindWatched(aComponent);
+end;
+
+procedure TInstallReentryFixture.WatchChainOf(aProbe: TWindowHookShutdownProbe;
+  aChain: TList<TActionMenuHookLifetimeProbe>);
+var
+  lComponent: TComponent;
+  lContext: TRttiContext;
+  lField: TRttiField;
+  lProc: TWndMethod;
+  lSteps: Integer;
+  lWatched: TActionMenuHookLifetimeProbe;
+begin
+  lContext := TRttiContext.Create;
+  try
+    lProc := aProbe.fControl.WindowProc;
+    lSteps := 0;
+    while (TMethod(lProc).Data <> Pointer(aProbe.fNative)) and (lSteps < 16) do
+    begin
+      Inc(lSteps);
+      if not (TObject(TMethod(lProc).Data) is TComponent) then
+      begin
+        Fail(aProbe.fControl.ClassName + ' WindowProc chain contains an unknown object.');
+        Exit;
+      end;
+      lComponent := TComponent(TMethod(lProc).Data);
+      lField := lContext.GetType(lComponent.ClassType).GetField('fOriginalWindowProc');
+      if lField = nil then
+      begin
+        Fail(lComponent.ClassName + ' does not expose its predecessor.');
+        Exit;
+      end;
+      lWatched := Watch(lComponent);
+      if (aChain <> nil) and (aChain.IndexOf(lWatched) < 0) then
+      begin
+        aChain.Add(lWatched);
+      end;
+      lField.GetValue(lComponent).ExtractRawData(@@lProc);
+    end;
+  finally
+    lContext.Free;
+  end;
+end;
+
+procedure TInstallReentryFixture.WatchFrameworkObjects;
+var
+  i: Integer;
+  lChildHook: TComponent;
+  lFormHook: TComponent;
+  lFormHookProbe: TActionMenuHookLifetimeProbe;
+  lNewMarker: TActionMenuHookLifetimeProbe;
+  lProbe: TActionMenuHookLifetimeProbe;
+  lShowHint: TShowHintEvent;
+begin
+  if fForm = nil then
+  begin
+    Exit;
+  end;
+
+  lNewMarker := nil;
+  for i := 0 to Pred(fForm.ComponentCount) do
+  begin
+    if fForm.Components[i].ClassNameIs('TAccessibilityInstalledFormMarker') then
+    begin
+      if FindWatched(fForm.Components[i]) = nil then
+      begin
+        lNewMarker := Watch(fForm.Components[i]);
+      end;
+      lProbe := Watch(fForm.Components[i]);
+      if fMarker = nil then
+      begin
+        fMarker := lProbe;
+      end;
+    end;
+  end;
+
+  lFormHookProbe := nil;
+  TAccessibilityManagerInternals.ReadInstalledWindowHooks(fForm, fEdit, lFormHook, lChildHook);
+  if lFormHook <> nil then
+  begin
+    lFormHookProbe := Watch(lFormHook);
+    if fFormHook = nil then
+    begin
+      fFormHook := lFormHookProbe;
+    end;
+  end;
+  if lNewMarker <> nil then
+  begin
+    // The form hook read here belongs to the marker that is on the form now.
+    fMarkerProbes.Add(lNewMarker);
+    fMarkerFormHooks.Add(lFormHookProbe);
+  end;
+  if lChildHook <> nil then
+  begin
+    lProbe := Watch(lChildHook);
+    if fEditControlHook = nil then
+    begin
+      fEditControlHook := lProbe;
+    end;
+  end;
+  if fMenuBar <> nil then
+  begin
+    TAccessibilityManagerInternals.ReadInstalledWindowHooks(fForm, fMenuBar, lFormHook, lChildHook);
+    if lChildHook <> nil then
+    begin
+      lProbe := Watch(lChildHook);
+      if fMenuControlHook = nil then
+      begin
+        fMenuControlHook := lProbe;
+      end;
+    end;
+  end;
+  if (fActionHook = nil) and (fHookLifetime.Hook <> nil) then
+  begin
+    fActionHook := Watch(fHookLifetime.Hook);
+  end;
+
+  lShowHint := Application.OnShowHint;
+  if Assigned(lShowHint) and (TObject(TMethod(lShowHint).Data) is TComponent) and
+    TObject(TMethod(lShowHint).Data).ClassNameIs('TAccessibilityHintController') then
+  begin
+    AddWatch(TComponent(TMethod(lShowHint).Data));
+  end;
+
+  WatchChainOf(fEditProbe, fEditChain);
+  for i := 1 to Pred(fProbes.Count) do
+  begin
+    WatchChainOf(fProbes[i], nil);
+  end;
+end;
+
+function TInstallReentryFixture.EditDispatchable: Boolean;
+begin
+  Result := fEditLifetime.Hook <> nil;
+end;
+
+function TInstallReentryFixture.ClassifyCallout(const aKind: string; aHwnd: HWND;
+  const aProvider: IRawElementProviderSimple): string;
+begin
+  if aKind = cReentryCalloutMappingRelease then
+  begin
+    if aHwnd = fMenuHwnd then
+    begin
+      Exit('ActionMenuMappingRelease');
+    end;
+    if aHwnd = fFormHwnd then
+    begin
+      Exit('FormMappingRelease');
+    end;
+    Exit('ControlMappingRelease');
+  end;
+
+  if (fMenuProvider <> nil) and (aProvider = fMenuProvider) then
+  begin
+    Exit('ActionMenuDisconnect');
+  end;
+  Result := 'FormProviderDisconnect';
+end;
+
+procedure TInstallReentryFixture.CollectOuterFrame(const aClass: string; aHwnd: HWND;
+  aFrame: TList<TActionMenuHookLifetimeProbe>);
+var
+  i: Integer;
+  lCandidates: TArray<TActionMenuHookLifetimeProbe>;
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  // The objects whose methods are on the stack when this callout class runs.
+  if aClass.StartsWith('ActionMenu') then
+  begin
+    lCandidates := [fActionHook];
+  end else if fRepeatNested and (aClass = 'FormProviderDisconnect') then
+  begin
+    // Repeated installs replace the marker: the one being destroyed and its form hook are on the stack.
+    lCandidates := nil;
+    for i := 0 to Pred(fMarkerProbes.Count) do
+    begin
+      if (fMarkerProbes[i].Hook <> nil) and (csDestroying in fMarkerProbes[i].Hook.ComponentState) then
+      begin
+        lCandidates := lCandidates + [fMarkerProbes[i], fMarkerFormHooks[i]];
+      end;
+    end;
+    if lCandidates = nil then
+    begin
+      Fail('a provider-disconnect callout ran while no watched marker was being destroyed');
+    end;
+  end else if aClass = 'FormProviderDisconnect' then
+  begin
+    if fOuter = TInstallReentryOuter.ioUninstall then
+    begin
+      lCandidates := [fFormHook, fMarker];
+    end else begin
+      lCandidates := [fFormHook];
+    end;
+  end else if aClass = 'FormMappingRelease' then
+  begin
+    lCandidates := [fFormHook];
+  end else if aHwnd = fEditHwnd then
+  begin
+    lCandidates := [fEditControlHook];
+  end else begin
+    lCandidates := nil;
+  end;
+
+  for lProbe in lCandidates do
+  begin
+    if (lProbe <> nil) and (lProbe.ReleaseCount = 0) then
+    begin
+      aFrame.Add(lProbe);
+    end;
+  end;
+end;
+
+procedure TInstallReentryFixture.CheckFrame(aFrame: TList<TActionMenuHookLifetimeProbe>; const aWhere: string);
+var
+  lFrees: Integer;
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  for lProbe in aFrame do
+  begin
+    lFrees := ReentryFreeCount(fWatchSlots[fWatched.IndexOf(lProbe)]);
+    if (lProbe.ReleaseCount <> 0) or (lFrees <> 0) then
+    begin
+      Fail(Format('M1 %s was released while its %s frame was on the stack (releases=%d, frees=%d)',
+        [lProbe.fHookClassName, aWhere, lProbe.ReleaseCount, lFrees]));
+    end;
+  end;
+end;
+
+procedure TInstallReentryFixture.CheckRepeatedOuter;
+var
+  lProbe: TActionMenuHookLifetimeProbe;
+begin
+  fOuterMarkerReleases := 0;
+  for lProbe in fMarkerProbes do
+  begin
+    fOuterMarkerReleases := fOuterMarkerReleases + lProbe.ReleaseCount;
+  end;
+
+  if fNestedRuns < 2 then
+  begin
+    Fail(Format('the install on every disconnect ran %d times; it must repeat', [fNestedRuns]));
+  end;
+  if fOuterMarkerReleases < 2 then
+  begin
+    Fail(Format('the uninstall released %d markers; it must also release a re-installed one',
+      [fOuterMarkerReleases]));
+  end;
+  if fOuterMarkerReleases > fRepeatBound then
+  begin
+    Fail(Format('the uninstall released %d markers; the bound is %d', [fOuterMarkerReleases, fRepeatBound]));
+  end;
+  // What the last nested install leaves installed is slice 2's subject; it can only be the fixture form.
+  if TAccessibilityManagerInternals.InstalledFormCount > 1 then
+  begin
+    Fail(Format('%d forms are installed after the bounded uninstall',
+      [TAccessibilityManagerInternals.InstalledFormCount]));
+  end;
+end;
+
+procedure TInstallReentryFixture.RunNestedAction;
+begin
+  case fAction of
+    TInstallReentryAction.naUninstall:
+      TAccessibilityManager.Uninstall;
+    TInstallReentryAction.naInstallApplication:
+      TAccessibilityManager.Install(Application);
+    TInstallReentryAction.naInstallForm:
+      if fForm <> nil then
+      begin
+        TAccessibilityManager.Install(fForm);
+      end;
+    TInstallReentryAction.naDestroyForm:
+      begin
+        fMenuBar := nil;
+        FreeAndNil(fForm);
+      end;
+  end;
+  // Objects created by a nested install must also be released exactly once.
+  WatchFrameworkObjects;
+end;
+
+procedure TInstallReentryFixture.DeliverNested(const aClass: string; aHwnd: HWND);
+var
+  lFrame: TList<TActionMenuHookLifetimeProbe>;
+  lNative: TWindowProcProbe;
+  lRan: Boolean;
+begin
+  lFrame := TList<TActionMenuHookLifetimeProbe>.Create;
+  try
+    CollectOuterFrame(aClass, aHwnd, lFrame);
+    fInNested := True;
+    try
+      try
+        if fDelivery = TInstallReentryDelivery.rdDirect then
+        begin
+          RunNestedAction;
+        end else if not EditDispatchable then
+        begin
+          Fail('dispatched delivery has no live control at ' + aClass);
+        end else begin
+          // The message passes every framework hook on the edit before the native probe runs the action.
+          lNative := fEditProbe.fNative;
+          lRan := False;
+          lNative.fBeforeForward :=
+            procedure
+            var
+              lEditFrame: TList<TActionMenuHookLifetimeProbe>;
+              lProbe: TActionMenuHookLifetimeProbe;
+            begin
+              if lRan then
+              begin
+                Exit;
+              end;
+              lRan := True;
+              lEditFrame := TList<TActionMenuHookLifetimeProbe>.Create;
+              try
+                for lProbe in fEditChain do
+                begin
+                  // A Scanner hook only forwards active messages and touches nothing after its predecessor returns.
+                  if (lProbe.Hook <> nil) and (lProbe.fHookClassName <> 'TAccessibilityControlHook') then
+                  begin
+                    lEditFrame.Add(lProbe);
+                  end;
+                end;
+                try
+                  RunNestedAction;
+                finally
+                  CheckFrame(lEditFrame, 'edit dispatch');
+                end;
+                if fEditLifetime.Hook = nil then
+                begin
+                  // The edit is gone; do not forward to its released procedure.
+                  lNative.fPrior := nil;
+                end;
+              finally
+                lEditFrame.Free;
+              end;
+            end;
+          try
+            fEdit.Perform(cActionMenuProbeMessage, 0, 0);
+          finally
+            lNative.fBeforeForward := nil;
+          end;
+          if not lRan then
+          begin
+            Fail('dispatched delivery did not reach the native procedure at ' + aClass);
+          end;
+        end;
+      except
+        on E: Exception do
+        begin
+          Fail(Format('nested %s raised %s: %s', [ReentryActionName(fAction), E.ClassName, E.Message]));
+        end;
+      end;
+    finally
+      fInNested := False;
+      CheckFrame(lFrame, aClass);
+    end;
+  finally
+    lFrame.Free;
+  end;
+end;
+
+procedure TInstallReentryFixture.Callout(const aKind: string; aHwnd: HWND;
+  const aProvider: IRawElementProviderSimple);
+var
+  lClass: string;
+  lRouteResult: LRESULT;
+begin
+  if (not fRecording) or fInNested then
+  begin
+    Exit;
+  end;
+
+  Inc(fCalloutIndex);
+  lClass := ClassifyCallout(aKind, aHwnd, aProvider);
+  fCalloutClasses.Add(lClass);
+  fCalloutDispatchable.Add(EditDispatchable);
+  if fRepeatNested then
+  begin
+    if lClass <> 'FormProviderDisconnect' then
+    begin
+      Exit;
+    end;
+    fTriggered := True;
+    fTriggerClass := lClass;
+    if fMarkerProbes.Count > (fRepeatBound + cReentryRepeatGuardMargin) then
+    begin
+      // Stop re-installing so that an unbounded removal loop fails here instead of hanging the runner.
+      if not fRepeatGuardHit then
+      begin
+        fRepeatGuardHit := True;
+        Fail(Format('the uninstall was still releasing markers after %d were created; the bound is %d releases',
+          [fMarkerProbes.Count, fRepeatBound]));
+      end;
+      Exit;
+    end;
+    Inc(fNestedRuns);
+    DeliverNested(lClass, aHwnd);
+    Exit;
+  end;
+
+  if (fCalloutIndex = fTrigger) and not fTriggered then
+  begin
+    fTriggered := True;
+    fTriggerClass := lClass;
+    fSequence := fSequence + ' class=' + lClass;
+    if (lClass = 'FormProviderDisconnect') and (fOuter = TInstallReentryOuter.ioUninstall) and (fForm <> nil) then
+    begin
+      // A synchronous client can query the form from inside the callout.
+      lRouteResult := fForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
+      if lRouteResult <> fNativeResults[0] then
+      begin
+        Fail(Format('WM_GETOBJECT returned %d, the provider being disconnected, instead of the native %d',
+          [lRouteResult, fNativeResults[0]]));
+      end;
+    end;
+    DeliverNested(lClass, aHwnd);
+  end;
+end;
+
+procedure TInstallReentryFixture.Run;
+var
+  i: Integer;
+  lFrees: Integer;
+  lNative: TArray<LRESULT>;
+begin
+  StartReentryFreeRecorder;
+  try
+    if fRepeatNested then
+    begin
+      fRepeatBound := TAccessibilityManagerInternals.InstalledFormCount +
+        (cReentryNestedInstallRounds * Screen.CustomFormCount);
+    end;
+    WatchFrameworkObjects;
+    fApi.SetCalloutObserver(Callout);
+    fRecording := True;
+    try
+      try
+        case fOuter of
+          TInstallReentryOuter.ioUninstall:
+            TAccessibilityManager.Uninstall;
+          TInstallReentryOuter.ioDestroyForm:
+            begin
+              fMenuBar := nil;
+              FreeAndNil(fForm);
+            end;
+        end;
+      except
+        on E: Exception do
+        begin
+          Fail(Format('outer teardown raised %s: %s', [E.ClassName, E.Message]));
+        end;
+      end;
+    finally
+      fRecording := False;
+      fApi.SetCalloutObserver(nil);
+    end;
+
+    if (fTrigger > 0) and not fTriggered then
+    begin
+      Fail('the requested callout was not reached');
+    end;
+
+    if fRepeatNested then
+    begin
+      CheckRepeatedOuter;
+    end;
+
+    // The installed state after a nested install is slice 2's subject; teardown-only sequences must end uninstalled.
+    if (not fRepeatNested) and
+      ((fTrigger = 0) or (fAction in [TInstallReentryAction.naUninstall, TInstallReentryAction.naDestroyForm])) then
+    begin
+      if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
+      begin
+        Fail(Format('%d forms are still installed', [TAccessibilityManagerInternals.InstalledFormCount]));
+      end;
+      if (fForm <> nil) and (fOuter = TInstallReentryOuter.ioUninstall) then
+      begin
+        lNative := NativeResults;
+        for i := 0 to High(lNative) do
+        begin
+          if lNative[i] <> fNativeResults[i] then
+          begin
+            Fail(Format('WM_GETOBJECT route %d returned %d instead of the native %d', [i, lNative[i],
+              fNativeResults[i]]));
+          end;
+        end;
+      end;
+    end;
+
+    try
+      TAccessibilityManager.Uninstall;
+      if fRepeatNested and (TAccessibilityManagerInternals.InstalledFormCount <> 0) then
+      begin
+        Fail(Format('a plain Uninstall after the bounded one left %d forms installed',
+          [TAccessibilityManagerInternals.InstalledFormCount]));
+      end;
+      fMenuBar := nil;
+      FreeAndNil(fForm);
+    except
+      on E: Exception do
+      begin
+        Fail(Format('final teardown raised %s: %s', [E.ClassName, E.Message]));
+      end;
+    end;
+
+    for i := 0 to Pred(fWatched.Count) do
+    begin
+      lFrees := ReentryFreeCount(fWatchSlots[i]);
+      if (fWatched[i].ReleaseCount <> 1) or (lFrees <> 1) then
+      begin
+        Fail(Format('M2 %s must be released and freed exactly once (releases=%d, frees=%d)',
+          [fWatched[i].fHookClassName, fWatched[i].ReleaseCount, lFrees]));
+      end;
+    end;
+  finally
+    StopReentryFreeRecorder;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.InstallReentryDuringTeardownIsMemorySafe(aOuter: TInstallReentryOuter);
+var
+  k: Integer;
+  lAction: TInstallReentryAction;
+  lActions: TArray<TInstallReentryAction>;
+  lCalloutClasses: TStringList;
+  lCases: Integer;
+  lDelivery: TInstallReentryDelivery;
+  lDispatchable: TArray<Boolean>;
+  lExpectedCases: Integer;
+  lFailures: TStringList;
+  lFixture: TInstallReentryFixture;
+  lRequired: string;
+  lRequiredClasses: TArray<string>;
+begin
+  lFailures := TStringList.Create;
+  lCalloutClasses := TStringList.Create;
+  try
+    // Dry run: record the callouts of an undisturbed teardown; it must already release everything once.
+    lFixture := TInstallReentryFixture.Create(aOuter, 0, TInstallReentryAction.naUninstall,
+      TInstallReentryDelivery.rdDirect, lFailures);
+    try
+      lFixture.Run;
+      lCalloutClasses.Assign(lFixture.CalloutClasses);
+      lDispatchable := lFixture.CalloutDispatchable.ToArray;
+    finally
+      lFixture.Free;
+    end;
+    Assert.AreEqual(0, lFailures.Count, 'Undisturbed teardown: ' + lFailures.Text);
+    lRequiredClasses := ['ActionMenuMappingRelease', 'ActionMenuDisconnect', 'FormProviderDisconnect'];
+    for lRequired in lRequiredClasses do
+    begin
+      Assert.IsTrue(lCalloutClasses.IndexOf(lRequired) >= 0,
+        'The teardown must make a ' + lRequired + ' callout: ' + lCalloutClasses.CommaText);
+    end;
+    if aOuter = TInstallReentryOuter.ioUninstall then
+    begin
+      lActions := [TInstallReentryAction.naUninstall, TInstallReentryAction.naInstallApplication,
+        TInstallReentryAction.naInstallForm, TInstallReentryAction.naDestroyForm];
+    end else begin
+      // Install(Form) on the form being destroyed is out of scope; it is no longer reachable through the fixture.
+      Assert.IsTrue(lCalloutClasses.IndexOf('FormMappingRelease') >= 0,
+        'Form destruction must release the form UIA mapping: ' + lCalloutClasses.CommaText);
+      lActions := [TInstallReentryAction.naUninstall, TInstallReentryAction.naInstallApplication];
+    end;
+
+    lExpectedCases := 0;
+    for k := 0 to Pred(lCalloutClasses.Count) do
+    begin
+      lExpectedCases := lExpectedCases + Length(lActions) * (1 + Ord(lDispatchable[k]));
+    end;
+
+    lCases := 0;
+    for k := 1 to lCalloutClasses.Count do
+    begin
+      for lAction in lActions do
+      begin
+        for lDelivery := Low(TInstallReentryDelivery) to High(TInstallReentryDelivery) do
+        begin
+          if (lDelivery = TInstallReentryDelivery.rdDispatched) and not lDispatchable[Pred(k)] then
+          begin
+            // No live control can carry a dispatched message at this callout.
+            Continue;
+          end;
+          Inc(lCases);
+          try
+            lFixture := TInstallReentryFixture.Create(aOuter, k, lAction, lDelivery, lFailures);
+            try
+              lFixture.Run;
+              if lFixture.fTriggerClass <> lCalloutClasses[Pred(k)] then
+              begin
+                lFixture.Fail('callout class differs from the dry run: ' + lCalloutClasses[Pred(k)]);
+              end;
+            finally
+              lFixture.Free;
+            end;
+          except
+            on E: Exception do
+            begin
+              lFailures.Add(Format('outer=%d k=%d action=%s delivery=%d: %s: %s', [Ord(aOuter), k,
+                ReentryActionName(lAction), Ord(lDelivery), E.ClassName, E.Message]));
+            end;
+          end;
+        end;
+      end;
+    end;
+
+    Writeln(Format('INSTALL_REENTRY outer=%s callouts=%d [%s] cases=%d failures=%d',
+      [GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), lCalloutClasses.Count, lCalloutClasses.CommaText,
+      lCases, lFailures.Count]));
+    Assert.AreEqual(lExpectedCases, lCases, 'Every callout, nested action and delivery must run.');
+    Assert.AreEqual(0, lFailures.Count, lFailures.Text);
+  finally
+    lCalloutClasses.Free;
+    lFailures.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.InstallOnEveryDisconnectDuringUninstallTerminates;
+var
+  lDelivery: TInstallReentryDelivery;
+  lFailures: TStringList;
+  lFixture: TInstallReentryFixture;
+begin
+  lFailures := TStringList.Create;
+  try
+    for lDelivery := Low(TInstallReentryDelivery) to High(TInstallReentryDelivery) do
+    begin
+      try
+        lFixture := TInstallReentryFixture.Create(TInstallReentryOuter.ioUninstall, 0,
+          TInstallReentryAction.naInstallForm, lDelivery, lFailures);
+        try
+          // An application handler that installs the form again on every provider-disconnect callout.
+          lFixture.fRepeatNested := True;
+          lFixture.fSequence := lFixture.fSequence + ' repeat=every-disconnect';
+          lFixture.Run;
+          Writeln(Format('INSTALL_REENTRY_REPEAT delivery=%s nested=%d marker_releases=%d bound=%d guard_hit=%s',
+            [GetEnumName(TypeInfo(TInstallReentryDelivery), Ord(lDelivery)), lFixture.fNestedRuns,
+            lFixture.fOuterMarkerReleases, lFixture.fRepeatBound, BoolToStr(lFixture.fRepeatGuardHit, True)]));
+        finally
+          lFixture.Free;
+        end;
+      except
+        on E: Exception do
+        begin
+          lFailures.Add(Format('repeat delivery=%d: %s: %s', [Ord(lDelivery), E.ClassName, E.Message]));
+        end;
+      end;
+    end;
+    Assert.AreEqual(0, lFailures.Count, lFailures.Text);
+  finally
+    lFailures.Free;
+  end;
+end;
+
+type
+  TReentrantShowHintHandler = class
+  private
+    fCalls: Integer;
+    fController: TActionMenuHookLifetimeProbe;
+    fControllerReleasesInside: Integer;
+    fNewController: Pointer;
+    fReenter: Boolean;
+  public
+    procedure ShowHint(var aHintStr: string; var aCanShow: Boolean; var aHintInfo: Vcl.Controls.THintInfo);
+  end;
+
+procedure TReentrantShowHintHandler.ShowHint(var aHintStr: string; var aCanShow: Boolean;
+  var aHintInfo: Vcl.Controls.THintInfo);
+begin
+  Inc(fCalls);
+  if fReenter then
+  begin
+    fReenter := False;
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManager.Install(Application);
+    fControllerReleasesInside := fController.ReleaseCount;
+    fNewController := TMethod(Application.OnShowHint).Data;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HintDispatchUninstallReleasesControllerOnce;
+var
+  lCanShow: Boolean;
+  lController: TComponent;
+  lFixture: TActionMenuHookFixture;
+  lHandler: TReentrantShowHintHandler;
+  lHintInfo: Vcl.Controls.THintInfo;
+  lHintStr: string;
+  lPrevious: TShowHintEvent;
+  lSlot: Integer;
+begin
+  lPrevious := Application.OnShowHint;
+  lHandler := TReentrantShowHintHandler.Create;
+  lHandler.fController := TActionMenuHookLifetimeProbe.Create(nil);
+  lFixture := nil;
+  try
+    Application.OnShowHint := lHandler.ShowHint;
+    lFixture := TActionMenuHookFixture.Create;
+    lController := TComponent(TMethod(Application.OnShowHint).Data);
+    Assert.AreEqual('TAccessibilityHintController', TObject(lController).ClassName,
+      'The framework hint controller must sit on top of the application handler.');
+    StartReentryFreeRecorder;
+    try
+      lHandler.fController.Watch(lController);
+      lSlot := WatchReentryBlock(lController);
+      lHandler.fReenter := True;
+      lHintStr := 'Reentrant hint';
+      lCanShow := False;
+      lHintInfo := Default(Vcl.Controls.THintInfo);
+      Application.OnShowHint(lHintStr, lCanShow, lHintInfo);
+
+      Assert.AreEqual('Reentrant hint', lHintStr, 'The dispatch must keep the hint text.');
+      Assert.IsFalse(lCanShow, 'The dispatch must not show a suppressed hint.');
+      Assert.IsNull(lHintInfo.HintControl, 'The dispatch must not invent a hint control.');
+      Assert.AreEqual(1, lHandler.fCalls, 'The application handler must run once.');
+      Assert.AreEqual(0, lHandler.fControllerReleasesInside,
+        'The controller was released while its dispatch was on the stack.');
+      Assert.AreEqual(1, lHandler.fController.ReleaseCount, 'The old controller must be released once.');
+      Assert.AreEqual(1, ReentryFreeCount(lSlot), 'The old controller must be freed once.');
+      Assert.IsTrue(lHandler.fNewController <> nil, 'The nested install must create a controller.');
+      Assert.IsTrue(TMethod(Application.OnShowHint).Data = lHandler.fNewController,
+        'The new controller must stay on top of the application handler.');
+      Assert.AreEqual('TAccessibilityHintController', TObject(lHandler.fNewController).ClassName);
+
+      Application.OnShowHint(lHintStr, lCanShow, lHintInfo);
+      Assert.AreEqual(2, lHandler.fCalls, 'The new controller must forward to the application handler.');
+      TAccessibilityManager.Uninstall;
+      Assert.IsTrue(TMethod(Application.OnShowHint).Data = Pointer(lHandler),
+        'Uninstall must restore the application handler.');
+    finally
+      StopReentryFreeRecorder;
+    end;
+  finally
+    // Uninstall through the fixture while the controller chain is intact, so a failed assertion cannot leave a
+    // retained controller behind; restore the application handler afterwards.
+    try
+      lFixture.Free;
+    finally
+      Application.OnShowHint := lPrevious;
+      lHandler.fController.Free;
+      lHandler.Free;
+    end;
   end;
 end;
 

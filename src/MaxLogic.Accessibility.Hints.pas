@@ -993,14 +993,17 @@ begin
 end;
 
 procedure TAccessibilityHintController.DisconnectProvider;
+var
+  lProvider: IAccessibilityProviderNode;
 begin
-  if fProvider <> nil then
-  begin
-    fProvider.Disconnect;
-    fProvider := nil;
-  end;
-
+  // Clear the fields before Disconnect calls out, so a nested release finds nothing to disconnect again.
+  lProvider := fProvider;
+  fProvider := nil;
   fApi := nil;
+  if lProvider <> nil then
+  begin
+    lProvider.Disconnect;
+  end;
 end;
 
 procedure TAccessibilityHintController.EndDispatch;

@@ -1855,14 +1855,24 @@ begin
 end;
 
 destructor TAccessibilityInstalledFormMarker.Destroy;
+var
+  lHook: TAccessibilityFormWindowHook;
 begin
-  if fHook <> nil then
+  // The hook's provider disconnect can call out and re-enter Install or Uninstall. Leave the form first, so FindOn
+  // and form destruction cannot reach this marker again, and release the hook only through a local reference.
+  if Owner <> nil then
   begin
-    if not fHook.Passivate then
+    Owner.RemoveComponent(Self);
+  end;
+
+  lHook := fHook;
+  fHook := nil;
+  if lHook <> nil then
+  begin
+    if not lHook.Passivate then
     begin
-      fHook.Free;
+      lHook.Free;
     end;
-    fHook := nil;
   end;
 
   inherited Destroy;
@@ -2300,14 +2310,19 @@ begin
 end;
 
 procedure TAccessibilityFormWindowHook.DisconnectProvider;
+var
+  lProvider: IAccessibilityProviderNode;
 begin
   fUiaProviderReturned := False;
   fMsaaAccessible := nil;
   fHoverCache.Clear;
-  if fProvider <> nil then
+  // Withdraw the provider before Disconnect calls out: a WM_GETOBJECT sent from the callout must not return it,
+  // and a nested disconnect must find nothing to release.
+  lProvider := fProvider;
+  fProvider := nil;
+  if lProvider <> nil then
   begin
-    fProvider.Disconnect;
-    fProvider := nil;
+    lProvider.Disconnect;
   end;
 end;
 
@@ -2546,14 +2561,20 @@ begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent = fForm) then
   begin
-    if SameWndMethod(fForm.WindowProc, WindowProc) then
-    begin
-      fForm.WindowProc := fOriginalWindowProc;
-    end;
+    // The provider disconnect can call out; the dispatch guard keeps a nested uninstall from freeing this hook here.
+    Inc(fDispatchDepth);
+    try
+      if SameWndMethod(fForm.WindowProc, WindowProc) then
+      begin
+        fForm.WindowProc := fOriginalWindowProc;
+      end;
 
-    fForm := nil;
-    fObservedScan := nil;
-    DisconnectProvider;
+      fForm := nil;
+      fObservedScan := nil;
+      DisconnectProvider;
+    finally
+      Dec(fDispatchDepth);
+    end;
     ReleaseIfUnchained;
   end;
 end;
@@ -4729,20 +4750,41 @@ begin
 end;
 
 procedure TAccessibilityManagerState.RemoveInstalledMarkers;
+const
+  // A nested install can add at most one marker per form; two such rounds cover every one-shot reinstall.
+  cNestedInstallRounds = 2;
 var
   i: Integer;
   lMarker: TAccessibilityInstalledFormMarker;
+  lReleaseBudget: Integer;
+  lReleased: Boolean;
 begin
-  for i := Pred(Screen.CustomFormCount) downto 0 do
-  begin
-    repeat
-      lMarker := TAccessibilityInstalledFormMarker.FindOn(Screen.CustomForms[i]);
+  // A marker's callouts can destroy, add or reorder forms. Re-read the live form list after every release and
+  // repeat until a whole pass releases nothing. A handler that installs again on every callout would refill the
+  // list forever, so stop after the markers present now plus two re-installs of every form; whatever the last
+  // nested install created stays installed for a later Uninstall.
+  lReleaseBudget := InstalledFormCount + (cNestedInstallRounds * Screen.CustomFormCount);
+  repeat
+    lReleased := False;
+    i := Pred(Screen.CustomFormCount);
+    while (i >= 0) and (lReleaseBudget > 0) do
+    begin
+      lMarker := nil;
+      if i < Screen.CustomFormCount then
+      begin
+        lMarker := TAccessibilityInstalledFormMarker.FindOn(Screen.CustomForms[i]);
+      end;
+
       if lMarker <> nil then
       begin
+        Dec(lReleaseBudget);
         lMarker.Free;
+        lReleased := True;
+      end else begin
+        Dec(i);
       end;
-    until lMarker = nil;
-  end;
+    end;
+  until (not lReleased) or (lReleaseBudget <= 0);
 end;
 
 procedure TAccessibilityManagerState.ReleaseActionMenuHooks;
@@ -4757,19 +4799,22 @@ begin
 end;
 
 procedure TAccessibilityManagerState.ReleaseHintController;
+var
+  lController: TAccessibilityHintController;
 begin
-  if fHintController = nil then
+  lController := fHintController;
+  if lController = nil then
   begin
     Exit;
   end;
 
-  if not fHintController.Passivate then
-  begin
-    fHintController.Free;
-  end;
-
+  // Clear the state before the controller can call out, so a nested uninstall cannot release it a second time.
   fHintController := nil;
   fHintControllerAppWide := False;
+  if not lController.Passivate then
+  begin
+    lController.Free;
+  end;
 end;
 
 procedure TAccessibilityManagerState.RestoreScreenHook;

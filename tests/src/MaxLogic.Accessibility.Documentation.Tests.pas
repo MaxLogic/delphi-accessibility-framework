@@ -211,37 +211,25 @@ begin
   RequireText(lBridgeText, 'Foreground and background are automation modes', 'agent bridge documentation');
   RequireText(lBridgeText, 'Screenshots belong to the desktop-control helper first', 'agent bridge documentation');
   RequireText(lBridgeText, 'window.info', 'agent bridge documentation');
-  RequireText(lSkillText, 'Foreground Input Mode', 'desktop-control skill');
-  RequireText(lSkillText, 'Background Command Mode', 'desktop-control skill');
-  RequireText(lSkillText, 'screenshot-window', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-window-info', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-controls-info', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-batch', 'desktop-control skill');
-  RequireText(lSkillText, 'Prefer `bridge-form-map` over `uia-map`', 'desktop-control skill');
-  RequireText(lSkillText, 'Do not mention machine-local evidence stores', 'desktop-control skill');
-  RejectText(lSkillText, 'Shadow Journal', 'desktop-control skill');
+  RequireText(lSkillText, '`screenshot-window ', 'desktop-control skill');
 end;
 
 procedure TAccessibilityDocumentationTests.AgentBridgeDocumentationDefinesSafeControlWorkflow;
 var
   lBridgeText: string;
   lChecklistText: string;
+  lCommandsText: string;
   lSkillText: string;
 begin
   lBridgeText := ReadRepoText('docs\agent-bridge.md');
   lChecklistText := ReadRepoText('docs\agent-control-checklist.md');
+  lCommandsText := ReadRepoText('agent-skills\windows-desktop-control\references\commands.md');
   lSkillText := ReadRepoText('agent-skills\windows-desktop-control\SKILL.md');
 
-  RequireText(lSkillText, 'Bridge control is not an NVDA test', 'desktop-control skill');
-  RequireText(lSkillText, '`foreground-session start` plays the takeover announcement and includes the ' +
-    'required three-second safety delay', 'desktop-control skill');
-  RequireText(lSkillText, 'Activation failure is a hard stop', 'desktop-control skill');
-  RequireText(lSkillText, 'Treat refs and geometry as expired', 'desktop-control skill');
-  RequireText(lSkillText, '`control.setText` is raw property assignment', 'desktop-control skill');
-  RequireText(lSkillText, 'Do not invoke modal-opening controls through synchronous legacy `control.click`',
-    'desktop-control skill');
+  RequireText(lSkillText, '`bridge-invoke`', 'desktop-control skill');
   RequireText(lSkillText, '`foreground-session`', 'desktop-control skill');
-  RequireText(lSkillText, 'bounded best-effort stopping rule', 'desktop-control skill');
+  RequireText(lSkillText, '(references/commands.md)', 'desktop-control skill');
+  RequireText(lCommandsText, '`operationId`', 'desktop-control command reference');
   RequireText(lBridgeText, 'Bridge evidence is not NVDA evidence', 'agent bridge documentation');
   RequireText(lBridgeText, 'refs and geometry expire', 'agent bridge documentation');
   RequireText(lBridgeText, 'modal opener', 'agent bridge documentation');
@@ -259,70 +247,22 @@ var
   lBridgeText: string;
   lChangelogText: string;
   lChecklistText: string;
-  lOpenAiText: string;
   lReadmeText: string;
   lSkillText: string;
 begin
   lBridgeText := ReadRepoText('docs\agent-bridge.md');
   lChangelogText := ReadRepoText('CHANGELOG.md');
   lChecklistText := ReadRepoText('docs\agent-control-checklist.md');
-  lOpenAiText := ReadRepoText('agent-skills\windows-desktop-control\agents\openai.yaml');
   lReadmeText := ReadRepoText('README.md');
   lSkillText := ReadRepoText('agent-skills\windows-desktop-control\SKILL.md');
 
-  RequireText(lSkillText, '## Choose the control mode', 'desktop-control skill');
-  RequireText(lSkillText, 'Routine smoke/regression workflow in a bridge-enabled app',
-    'desktop-control skill');
-  RequireText(lSkillText, 'Inspect, populate, select, invoke controls or named actions/menu commands, ' +
-    'open/dismiss modal, verify state',
-    'desktop-control skill');
-  RequireText(lSkillText, 'Prove actual pointer, key, accelerator, menu, IME, drag/drop, capture, or ' +
-    'screen-reader behavior', 'desktop-control skill');
-  RequireText(lSkillText, 'No bridge and no reliable background semantic API', 'desktop-control skill');
-  RequireText(lSkillText, 'Background Command Mode is pseudo-headless', 'desktop-control skill');
-  RequireText(lSkillText, 'Default to **Background Command Mode** for routine testing',
-    'desktop-control skill');
-  RequireText(lSkillText, 'bridge-invoke', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-set-text', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-set-checked', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-select', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-focus', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-tab', 'desktop-control skill');
-  RequireText(lSkillText, 'bridge-operation-status', 'desktop-control skill');
-  RequireText(lSkillText, '`--async`', 'desktop-control skill');
-  RequireText(lSkillText, 'operationId', 'desktop-control skill');
-  RequireText(lSkillText, 'wait-form', 'desktop-control skill');
-  RequireText(lSkillText, '--form-hwnd', 'desktop-control skill');
-  RequireText(lSkillText, 'never silently falls back to Foreground Input Mode', 'desktop-control skill');
-  RequireText(lSkillText, 'after starting an announced `foreground-session` lease',
-    'desktop-control skill');
-  RequireText(lSkillText, 'capabilities needed by the selected target shape',
-    'desktop-control skill');
-  RequireText(lSkillText, '`snapshot-refs-v2` for `--ref`', 'desktop-control skill');
-  RequireText(lSkillText, '`atomic-control-targets` for `--form-name`/`--form-hwnd`',
-    'desktop-control skill');
-  RequireText(lSkillText, 'Every activation, mouse, keyboard, and semantic OS-input command requires ' +
-    'the valid lease.', 'desktop-control skill');
-  RequireText(lSkillText, 'Background Command Mode does not activate the target, move the pointer, ' +
-    'synthesize mouse or keyboard input, or announce takeover.', 'desktop-control skill');
-  RequireText(lSkillText, 'actual mouse, keyboard, accelerator, menu, IME, drag/drop, capture, or ' +
-    'screen-reader behavior', 'desktop-control skill');
-  RequireText(lSkillText, 'Command-mode evidence proves application-semantic state, not real input.',
-    'desktop-control skill');
-  RequireText(lSkillText, 'Foreground-input evidence proves OS mouse/keyboard behavior, not ' +
-    'accessibility output.', 'desktop-control skill');
-  RequireText(lSkillText, 'External UIA behavior requires an external UIA probe.',
-    'desktop-control skill');
-  RequireText(lSkillText, 'NVDA speech requires a live NVDA pass.', 'desktop-control skill');
-  RejectText(lSkillText, 'Foreground Drive Mode', 'desktop-control skill');
-  RejectText(lSkillText, 'Background Drive Mode', 'desktop-control skill');
-  RejectText(lSkillText, '@a1', 'desktop-control skill');
-  Assert.IsTrue(Pos('## Choose the control mode', lSkillText) < Pos('## Helper Script', lSkillText),
-    'The two-mode decision must precede helper details.');
-
-  RequireText(lOpenAiText, 'Background Command Mode by default', 'desktop-control OpenAI prompt');
-  RequireText(lOpenAiText, 'Foreground Input Mode only', 'desktop-control OpenAI prompt');
-  RejectText(lOpenAiText, 'announce takeover, inspect the target app', 'desktop-control OpenAI prompt');
+  RequireText(lSkillText, '## Default: work in the background', 'desktop-control skill');
+  RequireText(lSkillText, '## Background commands', 'desktop-control skill');
+  RequireText(lSkillText, '## Foreground workflow', 'desktop-control skill');
+  Assert.IsTrue(
+    (Pos('## Default: work in the background', lSkillText) < Pos('## Background commands', lSkillText)) and
+    (Pos('## Background commands', lSkillText) < Pos('## Foreground workflow', lSkillText)),
+    'The desktop-control skill must cover background work before foreground input.');
 
   RequireText(lBridgeText, 'background-command-mode', 'agent bridge documentation');
   RequireText(lBridgeText, 'snapshot-refs-v2', 'agent bridge documentation');

@@ -343,9 +343,11 @@ type
     fUiaApi: IAccessibilityUiaApi;
     fUninstallDeferred: Boolean;
     class procedure ActiveFormChanged(aSender: TObject);
+    function ActiveFormWithoutScreenHook: TCustomForm;
     procedure ActionMenuFocusChanged(aHwnd: HWND; aObjectId: Integer; aChildId: Integer);
     class procedure ApplicationIdle(aSender: TObject; var aDone: Boolean);
     procedure BeginInstall;
+    procedure DiscoverActiveForm;
     procedure DoInstallApplication(aApplication: TApplication; const aRegistry: IAccessibilityAdapterRegistry);
     procedure DoInstallApplicationWithRegistrars(aApplication: TApplication;
       const aAdditionalAdapters: array of TAccessibilityAdapterRegistrar);
@@ -373,7 +375,7 @@ type
     procedure RestoreScreenHook;
     procedure RestoreApplicationIdleHook;
     procedure ScanCurrentForms;
-    class procedure SynchronizeInstalledFormProperties; static;
+    class function SynchronizeInstalledFormProperties(aDiscoveryForm: TCustomForm): Boolean; static;
   public
     constructor Create;
     destructor Destroy; override;
@@ -4536,7 +4538,6 @@ end;
 
 class procedure TAccessibilityManagerState.ActiveFormChanged(aSender: TObject);
 var
-  lActiveForm: TCustomForm;
   lState: TAccessibilityManagerState;
 begin
   // An application wrapper can still forward here during VCL shutdown.
@@ -4545,28 +4546,49 @@ begin
     gPreviousActiveFormChange(aSender);
   end;
 
-  if (not TryGetManagerState(lState)) or (not lState.fAppInstalled) or
-    (lState.fOperation = TManagerOperation.moUninstall) then
+  if TryGetManagerState(lState) then
+  begin
+    lState.DiscoverActiveForm;
+  end;
+end;
+
+function TAccessibilityManagerState.ActiveFormWithoutScreenHook: TCustomForm;
+begin
+  Result := nil;
+  if fAppInstalled and not SameNotifyEvent(Screen.OnActiveFormChange, ActiveFormChanged) then
+  begin
+    Result := Screen.ActiveCustomForm;
+    if not ShouldInstallForm(Result) or (csDestroying in Result.ComponentState) then
+    begin
+      Result := nil;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerState.DiscoverActiveForm;
+var
+  lActiveForm: TCustomForm;
+begin
+  if (not fAppInstalled) or (fOperation = TManagerOperation.moUninstall) then
   begin
     Exit;
   end;
-  if lState.fOperation = TManagerOperation.moInstall then
+  if fOperation = TManagerOperation.moInstall then
   begin
-    // VCL activates forms synchronously from install callouts. Installing now would nest an install, so the
-    // running install installs the active form when its body has finished.
-    lState.fActiveFormInstallPending := True;
+    // VCL activates forms synchronously from install callouts. The running install serves the pending activation.
+    fActiveFormInstallPending := True;
     Exit;
   end;
 
   lActiveForm := Screen.ActiveCustomForm;
   if lActiveForm <> nil then
   begin
-    lState.fOperation := TManagerOperation.moInstall;
+    BeginInstall;
     try
-      lState.DoInstallFormWithRegistry(lActiveForm, lState.fApplicationRegistry);
-      lState.InstallPendingActiveForms;
+      DoInstallFormWithRegistry(lActiveForm, fApplicationRegistry);
+      InstallPendingActiveForms;
     finally
-      lState.EndInstall;
+      EndInstall;
     end;
   end;
 end;
@@ -4677,6 +4699,7 @@ end;
 class procedure TAccessibilityManagerState.ApplicationIdle(aSender: TObject; var aDone: Boolean);
 var
   i: Integer;
+  lDiscoveryForm: TCustomForm;
   lState: TAccessibilityManagerState;
   lTopIndex: Integer;
 begin
@@ -4726,7 +4749,14 @@ begin
     if TryGetManagerState(lState) and lState.fIdleHookInstalled and
       (lState.fOperation = TManagerOperation.moNone) then
     begin
-      SynchronizeInstalledFormProperties;
+      lDiscoveryForm := lState.ActiveFormWithoutScreenHook;
+      if SynchronizeInstalledFormProperties(lDiscoveryForm) and TryGetManagerState(lState) and
+        lState.fIdleHookInstalled and (lState.fOperation = TManagerOperation.moNone) and
+        (lState.ActiveFormWithoutScreenHook = lDiscoveryForm) then
+      begin
+        // Runtime sync can call out. Recheck the state and the active form before starting the install.
+        lState.DiscoverActiveForm;
+      end;
     end;
   finally
     gIdleNext := -1;
@@ -4765,17 +4795,25 @@ begin
   end;
 end;
 
-class procedure TAccessibilityManagerState.SynchronizeInstalledFormProperties;
+class function TAccessibilityManagerState.SynchronizeInstalledFormProperties(
+  aDiscoveryForm: TCustomForm): Boolean;
 var
   i: Integer;
+  lForm: TCustomForm;
   lMarker: TAccessibilityInstalledFormMarker;
 begin
+  Result := False;
   for i := 0 to Pred(Screen.CustomFormCount) do
   begin
-    lMarker := TAccessibilityInstalledFormMarker.FindOn(Screen.CustomForms[i]);
+    lForm := Screen.CustomForms[i];
+    lMarker := TAccessibilityInstalledFormMarker.FindOn(lForm);
     if (lMarker <> nil) and (lMarker.fHook <> nil) then
     begin
       lMarker.fHook.SynchronizeRuntimeProperties;
+    end else if (lMarker = nil) and (lForm = aDiscoveryForm) then
+    begin
+      // Reuse this pass's marker lookup; the fallback does not scan other forms or replay the Screen event.
+      Result := True;
     end;
   end;
 end;
@@ -4968,12 +5006,22 @@ begin
   // Runs at the end of a successful install body, still inside the install section. Each install can activate
   // another form from its callouts, so the rounds are bounded.
   lRounds := 0;
-  while fActiveFormInstallPending and (not fUninstallDeferred) and (lRounds < cMaxPendingActiveFormInstalls) do
+  while fAppInstalled and (not fUninstallDeferred) and (lRounds < cMaxPendingActiveFormInstalls) do
   begin
+    if fActiveFormInstallPending then
+    begin
+      lActiveForm := Screen.ActiveCustomForm;
+    end else begin
+      // A non-forwarding replacement cannot set the pending flag. Check the current form at the same boundary.
+      lActiveForm := ActiveFormWithoutScreenHook;
+      if (lActiveForm = nil) or (TAccessibilityInstalledFormMarker.FindOn(lActiveForm) <> nil) then
+      begin
+        Exit;
+      end;
+    end;
     fActiveFormInstallPending := False;
     Inc(lRounds);
-    lActiveForm := Screen.ActiveCustomForm;
-    if fAppInstalled and (lActiveForm <> nil) then
+    if lActiveForm <> nil then
     begin
       DoInstallFormWithRegistry(lActiveForm, fApplicationRegistry);
     end;
@@ -5067,6 +5115,8 @@ begin
     fApplicationRegistry := aRegistry;
     fAppInstalled := True;
     HookScreen;
+    // App-wide discovery needs idle even when there are no forms to install yet.
+    HookApplicationIdle;
   end;
 
   InstallHintController(aApplication, True);

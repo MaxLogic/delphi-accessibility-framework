@@ -29,6 +29,16 @@ type
     [Test]
     procedure ApplicationInstallDiscoversFutureFormsAndChainsActiveFormChange;
     [Test]
+    [TestCase('NonForwarding', 'False')]
+    [TestCase('Forwarding', 'True')]
+    [Category('AccessibilityManager,ManagerEventShutdown,ActiveFormDiscovery')]
+    procedure ApplicationDiscoversActiveFormUnderReplacement(aForward: Boolean);
+    [Test]
+    [TestCase('InstallCompletes', 'False')]
+    [TestCase('DeferredUninstall', 'True')]
+    [Category('AccessibilityManager,InstallReentrancy,ActiveFormDiscovery')]
+    procedure ActiveFormHandlerReplacedDuringInstall(aUninstall: Boolean);
+    [Test]
     [Category('T112Performance')]
     procedure ApplicationActiveFormChangeTouchesOnlyActiveFutureFormAtScale;
     [Test]
@@ -83,6 +93,9 @@ type
     [Test]
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownPreFrameworkChild')]
     procedure PreFrameworkHandlersSurviveManagerFinalization;
+    [Test]
+    [Category('AccessibilityManager,ManagerEventShutdown,ActiveFormDiscovery,ActiveFormDiscoveryShutdownChild')]
+    procedure NonForwardingActiveFormHandlerSurvivesFinalization;
     [Test]
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownHaltChild')]
     procedure HaltDuringInstallCalloutExitsCleanly;
@@ -637,6 +650,7 @@ const
   cShutdownProbeReleasedIdle = 2;
   cShutdownProbeReleasedBase = 80;
   cPreFrameworkShutdownChild = '--include:ManagerEventShutdownPreFrameworkChild';
+  cActiveFormDiscoveryShutdownChild = '--include:ActiveFormDiscoveryShutdownChild';
   // The pre-framework child exits with this base plus the failure flags below, or 0 when every check passed.
   cPreFrameworkResultBase = $1000;
   cPreFrameworkScreenFirst = $1;
@@ -836,6 +850,7 @@ type
   private
     fForms: TList<TCustomForm>;
     fFailNextInstall: Boolean;
+    fOnInstall: TProc<TCustomForm>;
   public
     constructor Create;
     destructor Destroy; override;
@@ -963,12 +978,13 @@ type
     fForm: TForm;
     fReceiverA: TShutdownChainReceiver;
     fReceiverB: TShutdownChainReceiver;
+    fForwardScreen: Boolean;
     function ChainIsIntact: Boolean;
     function DispatchRound(aScreenFlag, aIdleFlag: Integer): Integer;
     function RunChecks: Integer;
   public
     destructor Destroy; override;
-    procedure Install;
+    procedure Install(aForwardScreen: Boolean);
   end;
 
   TWindowProcProbe = class
@@ -1503,6 +1519,10 @@ begin
   end;
 
   fForms.Add(aForm);
+  if Assigned(fOnInstall) then
+  begin
+    fOnInstall(aForm);
+  end;
 end;
 
 function TWinEventRecorder.CallCount: Integer;
@@ -1775,6 +1795,7 @@ end;
 function TPreFrameworkShutdownProbe.DispatchRound(aScreenFlag, aIdleFlag: Integer): Integer;
 var
   lDone: Boolean;
+  lExpectedScreenA: Integer;
   lIdleA: Integer;
   lIdleB: Integer;
   lScreenA: Integer;
@@ -1785,7 +1806,8 @@ begin
   lScreenA := fReceiverA.fScreenCalls;
   lScreenB := fReceiverB.fScreenCalls;
   Screen.OnActiveFormChange(Screen);
-  if ((fReceiverB.fScreenCalls - lScreenB) <> 1) or ((fReceiverA.fScreenCalls - lScreenA) <> 1) then
+  lExpectedScreenA := lScreenA + Ord(fForwardScreen);
+  if ((fReceiverB.fScreenCalls - lScreenB) <> 1) or (fReceiverA.fScreenCalls <> lExpectedScreenA) then
   begin
     Result := Result or aScreenFlag;
   end;
@@ -1819,6 +1841,13 @@ begin
     begin
       lFlags := lFlags or cPreFrameworkStateVisible;
     end;
+    if not fForwardScreen then
+    begin
+      if not fForm.SetFocusedControl(fForm) or (Screen.ActiveCustomForm <> fForm) then
+      begin
+        Exit(cPreFrameworkResultBase + cPreFrameworkCallRaised);
+      end;
+    end;
     lFlags := lFlags or DispatchRound(cPreFrameworkScreenFirst, cPreFrameworkIdleFirst);
     // Public calls after Manager finalization must do nothing, raise nothing and leave every handler in place.
     try
@@ -1835,6 +1864,7 @@ begin
     begin
       lFlags := lFlags or cPreFrameworkHandlerChanged;
     end;
+    lFlags := lFlags or DispatchRound(cPreFrameworkScreenSecond, cPreFrameworkIdleSecond);
     if TAccessibilityManagerInternals.TryGetInstalledFormProvider(fForm, lProvider) then
     begin
       lFlags := lFlags or cPreFrameworkFormInstalled;
@@ -1844,7 +1874,6 @@ begin
     begin
       lFlags := lFlags or cPreFrameworkStateVisible;
     end;
-    lFlags := lFlags or DispatchRound(cPreFrameworkScreenSecond, cPreFrameworkIdleSecond);
   except
     on Exception do
     begin
@@ -1863,10 +1892,11 @@ begin
   Result := cPreFrameworkResultBase + lFlags;
 end;
 
-procedure TPreFrameworkShutdownProbe.Install;
+procedure TPreFrameworkShutdownProbe.Install(aForwardScreen: Boolean);
 var
   lMemoryManager: TMemoryManagerEx;
 begin
+  fForwardScreen := aForwardScreen;
   fReceiverA := TShutdownChainReceiver.Create;
   fReceiverB := TShutdownChainReceiver.Create;
   Screen.OnActiveFormChange := fReceiverA.ActiveFormChanged;
@@ -1878,7 +1908,10 @@ begin
     'The manager must install the active-form handler above receiver A.');
   Assert.IsTrue(Assigned(Application.OnIdle) and (TMethod(Application.OnIdle).Data <> fReceiverA),
     'The manager must install the idle handler above receiver A.');
-  fReceiverB.fPriorActiveFormChange := Screen.OnActiveFormChange;
+  if fForwardScreen then
+  begin
+    fReceiverB.fPriorActiveFormChange := Screen.OnActiveFormChange;
+  end;
   fReceiverB.fPriorIdle := Application.OnIdle;
   Screen.OnActiveFormChange := fReceiverB.ActiveFormChanged;
   Application.OnIdle := fReceiverB.Idle;
@@ -4858,11 +4891,30 @@ begin
   begin
     // Application owns the probe and invokes it during Vcl.Forms finalization.
     lProbe := TPreFrameworkShutdownProbe.Create(Application);
-    lProbe.Install;
+    lProbe.Install(True);
     Exit;
   end;
 
   lExitCode := RunManagerEventShutdownChild(cPreFrameworkShutdownChild);
+  if lExitCode <> 0 then
+  begin
+    Assert.Fail(DescribePreFrameworkShutdownResult(lExitCode));
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NonForwardingActiveFormHandlerSurvivesFinalization;
+var
+  lExitCode: DWORD;
+  lProbe: TPreFrameworkShutdownProbe;
+begin
+  if ParamStr(1) = cActiveFormDiscoveryShutdownChild then
+  begin
+    lProbe := TPreFrameworkShutdownProbe.Create(Application);
+    lProbe.Install(False);
+    Exit;
+  end;
+
+  lExitCode := RunManagerEventShutdownChild(cActiveFormDiscoveryShutdownChild);
   if lExitCode <> 0 then
   begin
     Assert.Fail(DescribePreFrameworkShutdownResult(lExitCode));
@@ -8735,6 +8787,153 @@ var
 begin
   lDone := True;
   Application.OnIdle(Application, lDone);
+end;
+
+procedure TAccessibilityManagerTests.ApplicationDiscoversActiveFormUnderReplacement(aForward: Boolean);
+var
+  lCallsBefore: Integer;
+  lDone: Boolean;
+  lForm: TForm;
+  lIdle: TIdleEvent;
+  lInactiveForm: TForm;
+  lOriginal: TNotifyEvent;
+  lPrior: TActiveFormChangeProbe;
+  lPriorCallsBefore: Integer;
+  lRecorder: IFormInstallRecorder;
+  lReplacement: TChainedActiveFormChangeProbe;
+  lReplacementHandler: TNotifyEvent;
+begin
+  ResetManager;
+  lOriginal := Screen.OnActiveFormChange;
+  lPrior := TActiveFormChangeProbe.Create;
+  lReplacement := TChainedActiveFormChangeProbe.Create;
+  lForm := nil;
+  lInactiveForm := nil;
+  try
+    Screen.OnActiveFormChange := lPrior.HandleActiveFormChange;
+    lRecorder := TFormInstallRecorder.Create;
+    TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
+    TAccessibilityManager.Install(Application);
+    if aForward then
+    begin
+      lReplacement.Prior := Screen.OnActiveFormChange;
+    end;
+    lReplacementHandler := lReplacement.HandleActiveFormChange;
+    Screen.OnActiveFormChange := lReplacementHandler;
+
+    lInactiveForm := TForm.Create(nil);
+    lForm := TForm.Create(nil);
+    lCallsBefore := lReplacement.Calls;
+    lPriorCallsBefore := lPrior.Calls;
+    lForm.Show;
+    if Screen.ActiveCustomForm <> lForm then
+    begin
+      Assert.IsTrue(lForm.SetFocusedControl(lForm));
+    end;
+    Assert.IsTrue(Screen.ActiveCustomForm = lForm);
+    Assert.AreEqual(Succ(lCallsBefore), lReplacement.Calls);
+    Assert.AreEqual(lPriorCallsBefore + Ord(aForward), lPrior.Calls);
+
+    if Assigned(Application.OnIdle) then
+    begin
+      DispatchApplicationIdle;
+      DispatchApplicationIdle;
+    end;
+    Assert.AreEqual(1, lRecorder.CountFor(lForm), 'The newly active form must be installed exactly once.');
+    Assert.AreEqual(0, lRecorder.CountFor(lInactiveForm), 'An inactive future form must not be installed by idle.');
+    Assert.AreEqual(Succ(lCallsBefore), lReplacement.Calls, 'Idle discovery must not replay the Screen event.');
+
+    lIdle := Application.OnIdle;
+    TAccessibilityManager.Uninstall;
+    Assert.IsTrue((TMethod(Screen.OnActiveFormChange).Code = TMethod(lReplacementHandler).Code) and
+      (TMethod(Screen.OnActiveFormChange).Data = TMethod(lReplacementHandler).Data));
+    Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
+
+    Assert.IsTrue(lInactiveForm.SetFocusedControl(lInactiveForm));
+    lDone := True;
+    lIdle(Application, lDone);
+    Assert.AreEqual(0, lRecorder.CountFor(lInactiveForm), 'Uninstall must disable idle discovery.');
+  finally
+    Screen.OnActiveFormChange := lPrior.HandleActiveFormChange;
+    ResetManager;
+    Screen.OnActiveFormChange := lOriginal;
+    HideTestForm(lForm);
+    lForm.Free;
+    lInactiveForm.Free;
+    lReplacement.Free;
+    lPrior.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActiveFormHandlerReplacedDuringInstall(aUninstall: Boolean);
+var
+  lFutureForm: TForm;
+  lOriginal: TNotifyEvent;
+  lOuterForm: TForm;
+  lPrior: TActiveFormChangeProbe;
+  lRecorder: IFormInstallRecorder;
+  lRecorderObject: TFormInstallRecorder;
+  lReplacement: TChainedActiveFormChangeProbe;
+  lReplacementHandler: TNotifyEvent;
+begin
+  ResetManager;
+  lOriginal := Screen.OnActiveFormChange;
+  lPrior := TActiveFormChangeProbe.Create;
+  lReplacement := TChainedActiveFormChangeProbe.Create;
+  lFutureForm := nil;
+  lOuterForm := nil;
+  lRecorderObject := TFormInstallRecorder.Create;
+  lRecorder := lRecorderObject;
+  try
+    Screen.OnActiveFormChange := lPrior.HandleActiveFormChange;
+    TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
+    TAccessibilityManager.Install(Application);
+
+    lOuterForm := TForm.Create(nil);
+    lReplacementHandler := lReplacement.HandleActiveFormChange;
+    lRecorderObject.fOnInstall :=
+      procedure(aForm: TCustomForm)
+      begin
+        if aForm <> lOuterForm then
+        begin
+          Exit;
+        end;
+        Screen.OnActiveFormChange := lReplacementHandler;
+        lFutureForm := TForm.Create(nil);
+        Assert.IsTrue(lFutureForm.SetFocusedControl(lFutureForm));
+        Assert.IsTrue(Screen.ActiveCustomForm = lFutureForm);
+        if Assigned(Application.OnIdle) then
+        begin
+          DispatchApplicationIdle;
+        end;
+        Assert.AreEqual(0, lRecorder.CountFor(lFutureForm), 'Idle must respect the in-flight install.');
+        if aUninstall then
+        begin
+          TAccessibilityManager.Uninstall;
+        end;
+      end;
+
+    TAccessibilityManager.Install(lOuterForm);
+    Assert.IsNotNull(lFutureForm, 'The install callout did not run.');
+    Assert.AreEqual(1, lReplacement.Calls);
+    Assert.AreEqual(1 - Ord(aUninstall), lRecorder.CountFor(lFutureForm));
+    Assert.AreEqual(not aUninstall, TAccessibilityManagerInternals.ApplicationInstalled);
+    if aUninstall then
+    begin
+      Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
+    end;
+    Assert.IsTrue((TMethod(Screen.OnActiveFormChange).Code = TMethod(lReplacementHandler).Code) and
+      (TMethod(Screen.OnActiveFormChange).Data = TMethod(lReplacementHandler).Data));
+  finally
+    lRecorderObject.fOnInstall := nil;
+    Screen.OnActiveFormChange := lPrior.HandleActiveFormChange;
+    ResetManager;
+    Screen.OnActiveFormChange := lOriginal;
+    lFutureForm.Free;
+    lOuterForm.Free;
+    lReplacement.Free;
+    lPrior.Free;
+  end;
 end;
 
 function IsIdleHandler(const aHandler: TIdleEvent; aProbe: TIdleProbe): Boolean;

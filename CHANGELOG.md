@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-22
+### Fixed
+- App-wide installation still discovers a newly active form at idle when the application replaces `Screen.OnActiveFormChange` without forwarding. Uninstall preserves the application's replacement.
+
 ## 2026-11-21
 ### Changed
 - Framework UI Automation Invoke and MSAA default actions that use it now return after posting the click, before the button's handler runs. This lets automation clients continue while the handler opens a modal dialog. Click-handler exceptions go to VCL's `Application.HandleException`.

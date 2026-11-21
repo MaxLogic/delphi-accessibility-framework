@@ -21,6 +21,7 @@ type
     fFailedWaitStarted: TEvent;
     procedure CountFailedWaitClick(aSender: TObject);
     procedure CheckCaptureWaitFailure(aCaptureStarted: Boolean);
+    procedure CheckStopDuringCapture(aStopDuringClick: Boolean);
 {$ENDIF}
   public
 {$IFDEF DEBUG}
@@ -30,6 +31,16 @@ type
     [Test]
     [Category('AgentBridge,AgentBridgeFailedCaptureWait')]
     procedure PipeCaptureWaitFailureKeepsRunningCaptureAlive;
+    [Test]
+    procedure StopBetweenConnectionsBeforePublishingPipe;
+    [Test]
+    procedure StopBeforeSubmittingRead;
+    [Test]
+    procedure StopBeforeSubmittingWrite;
+    [Test]
+    procedure StopWithPendingCapture;
+    [Test]
+    procedure StopWithRunningCapture;
 {$ENDIF}
     [Test]
     procedure LargeRequestReadDoesNotResizeBufferPerByte;
@@ -494,6 +505,249 @@ begin
     lDone.Free;
   end;
 end;
+
+{$IFDEF DEBUG}
+const
+  cStopTestBoundMs = 1000;
+  cStopTestSetupMs = 5000;
+
+type
+  TPipeStopClick = class
+  public
+    ClickDone: TEvent;
+    Count: Integer;
+    StopWorker: TThread;
+    StopWait: DWORD;
+    procedure Click(aSender: TObject);
+  end;
+
+procedure TPipeStopClick.Click(aSender: TObject);
+begin
+  Inc(Count);
+  if StopWorker <> nil then
+  begin
+    StopWorker.Start;
+    StopWait := WaitForSingleObject(StopWorker.Handle, cStopTestBoundMs);
+  end;
+  ClickDone.SetEvent;
+end;
+
+function CreateStopWorker: TThread;
+begin
+  Result := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      TAccessibilityAgentBridgePipeServer.Stop;
+    end);
+  Result.FreeOnTerminate := False;
+end;
+
+procedure CheckStopAtPipePoint(aPoint: TAgentBridgePipeTestPoint);
+var
+  lFirstPipe: Boolean;
+  lPipe: THandle;
+  lPipeName: string;
+  lReleasePoint: TEvent;
+  lStepReached: TEvent;
+  lStopRequested: TEvent;
+  lStopWait: DWORD;
+  lStopWorker: TThread;
+  lWakePipe: THandle;
+begin
+  lFirstPipe := True;
+  lPipe := INVALID_HANDLE_VALUE;
+  lPipeName := Format('MaxLogicA11yBridgeStopPoint.%d.%d', [GetCurrentProcessId, Ord(aPoint)]);
+  lReleasePoint := TEvent.Create(nil, True, False, '');
+  lStepReached := TEvent.Create(nil, True, False, '');
+  lStopRequested := TEvent.Create(nil, True, False, '');
+  lStopWorker := nil;
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(
+      procedure(aReached: TAgentBridgePipeTestPoint)
+      begin
+        if aReached = ptStopRequested then
+        begin
+          lStopRequested.SetEvent;
+        end else if aReached = aPoint then
+        begin
+          if (aReached = ptBeforePublish) and lFirstPipe then
+          begin
+            lFirstPipe := False;
+            Exit;
+          end;
+          lStepReached.SetEvent;
+          lReleasePoint.WaitFor(2 * cStopTestSetupMs);
+        end;
+      end);
+
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lPipe := OpenPipe(lPipeName);
+    case aPoint of
+      ptBeforePublish:
+        begin
+          CloseHandle(lPipe);
+          lPipe := INVALID_HANDLE_VALUE;
+        end;
+      ptBeforeWrite:
+        // The client leaves the response (including the unknown command text) unread.
+        WritePipeLine(lPipe, '{"cmd":"' + StringOfChar('x', 262144) + '"}');
+    end;
+    if aPoint = ptBeforeWrite then
+    begin
+      PumpUntilSignaled(lStepReached, cStopTestSetupMs, 'Pipe worker did not reach the write checkpoint.');
+    end else begin
+      Assert.IsTrue(lStepReached.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+        'Pipe worker did not reach the stop checkpoint.');
+    end;
+
+    lStopWorker := CreateStopWorker;
+    lStopWorker.Start;
+    Assert.IsTrue(lStopRequested.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+      'Stop did not request cancellation.');
+    lReleasePoint.SetEvent;
+    lStopWait := WaitForSingleObject(lStopWorker.Handle, cStopTestBoundMs);
+    if lStopWait = WAIT_TIMEOUT then
+    begin
+      // Release the old synchronous I/O so RED exits with an assertion and no stranded server.
+      if aPoint = ptBeforePublish then
+      begin
+        lWakePipe := OpenPipe(lPipeName);
+        CloseHandle(lWakePipe);
+      end else begin
+        CloseHandle(lPipe);
+        lPipe := INVALID_HANDLE_VALUE;
+      end;
+      Assert.AreEqual(DWORD(WAIT_OBJECT_0), WaitForSingleObject(lStopWorker.Handle, cStopTestSetupMs),
+        'Stop did not finish after releasing the client-side block.');
+    end;
+    Assert.AreEqual(DWORD(WAIT_OBJECT_0), lStopWait, 'Stop timed out after the pipe worker resumed.');
+    Assert.IsNull(lStopWorker.FatalException);
+  finally
+    lReleasePoint.SetEvent;
+    if lPipe <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lPipe);
+    end;
+    if lStopWorker = nil then
+    begin
+      StopPipeServerBounded;
+    end else begin
+      CancelAndJoinWorker(lStopWorker, False);
+    end;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+    lStopRequested.Free;
+    lStepReached.Free;
+    lReleasePoint.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopBetweenConnectionsBeforePublishingPipe;
+begin
+  CheckStopAtPipePoint(ptBeforePublish);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopBeforeSubmittingRead;
+begin
+  CheckStopAtPipePoint(ptBeforeRead);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopBeforeSubmittingWrite;
+begin
+  CheckStopAtPipePoint(ptBeforeWrite);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.CheckStopDuringCapture(aStopDuringClick: Boolean);
+var
+  lButton: TButton;
+  lCaptureQueued: TEvent;
+  lClick: TPipeStopClick;
+  lForm: TForm;
+  lPipe: THandle;
+  lPipeName: string;
+  lStopWait: DWORD;
+  lStopWorker: TThread;
+begin
+  lCaptureQueued := TEvent.Create(nil, True, False, '');
+  lClick := TPipeStopClick.Create;
+  lClick.ClickDone := TEvent.Create(nil, True, False, '');
+  lForm := TForm.Create(nil);
+  lPipe := INVALID_HANDLE_VALUE;
+  lStopWorker := nil;
+  try
+    lForm.Name := 'PipeStopCaptureForm';
+    lButton := TButton.Create(lForm);
+    lButton.Name := 'StopButton';
+    lButton.Parent := lForm;
+    lButton.OnClick := lClick.Click;
+    lForm.Show;
+    lPipeName := Format('MaxLogicA11yBridgeStopCapture.%d.%d', [GetCurrentProcessId, Ord(aStopDuringClick)]);
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    TThread.OnSynchronize :=
+      procedure(aThreadId: TThreadID; var aQueueEvent, aForceQueue: Boolean;
+        var aMethod: TThreadMethod; var aProcedure: TThreadProcedure)
+      begin
+        if aQueueEvent and aForceQueue and Assigned(aProcedure) then
+        begin
+          lCaptureQueued.SetEvent;
+        end;
+      end;
+    lPipe := OpenPipe(lPipeName);
+    WritePipeLine(lPipe,
+      '{"cmd":"control.click","target":{"formName":"PipeStopCaptureForm","controlName":"StopButton"}}');
+    Assert.IsTrue(lCaptureQueued.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+      'Pipe worker did not queue the click capture.');
+
+    lStopWorker := CreateStopWorker;
+    if aStopDuringClick then
+    begin
+      lClick.StopWorker := lStopWorker;
+      PumpUntilSignaled(lClick.ClickDone, cStopTestSetupMs, 'The click capture did not run.');
+      lStopWait := lClick.StopWait;
+    end else begin
+      lStopWorker.Start;
+      // Keep the VCL thread out of CheckSynchronize while Stop joins the pipe worker.
+      lStopWait := WaitForSingleObject(lStopWorker.Handle, cStopTestBoundMs);
+    end;
+
+    // In RED, finish the capture before inspecting the saved timeout result.
+    CheckSynchronize;
+    Assert.AreEqual(DWORD(WAIT_OBJECT_0), WaitForSingleObject(lStopWorker.Handle, cStopTestSetupMs),
+      'Stop did not finish after releasing the capture.');
+    Assert.AreEqual(DWORD(WAIT_OBJECT_0), lStopWait, 'Stop timed out waiting for VCL capture.');
+    Assert.IsNull(lStopWorker.FatalException);
+    Assert.AreEqual<Integer>(Ord(aStopDuringClick), lClick.Count);
+  finally
+    TThread.OnSynchronize := nil;
+    if (lClick.StopWorker <> nil) and (lClick.Count = 0) then
+    begin
+      lStopWorker.Start;
+    end;
+    lClick.StopWorker := nil;
+    if lPipe <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lPipe);
+    end;
+    CancelAndJoinWorker(lStopWorker, False);
+    StopPipeServerBounded;
+    TAccessibilityAgentBridge.SetMutationEnabled(False);
+    lForm.Free;
+    lClick.ClickDone.Free;
+    lClick.Free;
+    lCaptureQueued.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopWithPendingCapture;
+begin
+  CheckStopDuringCapture(False);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopWithRunningCapture;
+begin
+  CheckStopDuringCapture(True);
+end;
+{$ENDIF}
 
 procedure TAccessibilityAgentBridgePipeServerTests.LargeRequestReadDoesNotResizeBufferPerByte;
 const

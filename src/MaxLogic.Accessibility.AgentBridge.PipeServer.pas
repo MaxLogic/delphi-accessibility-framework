@@ -13,6 +13,15 @@ type
     class procedure Stop; static;
   end;
 
+{$IFDEF DEBUG}
+  TAgentBridgePipeTestPoint = (ptBeforePublish, ptBeforeRead, ptBeforeWrite, ptStopRequested);
+  TAgentBridgePipeTestHook = reference to procedure(aPoint: TAgentBridgePipeTestPoint);
+
+  TAccessibilityAgentBridgePipeServerInternals = record
+    class procedure SetTestHook(const aHook: TAgentBridgePipeTestHook); static;
+  end;
+{$ENDIF}
+
 implementation
 
 uses
@@ -30,19 +39,18 @@ const
 type
   TAccessibilityAgentBridgePipeServerThread = class(TThread)
   private
-    fCurrentPipe: THandle;
-    fLock: TObject;
+    fIoEvent: TEvent;
     fPipeName: string;
     fPipePath: string;
     fReadyError: string;
     fReadyEvent: TEvent;
-    function CurrentPipe: THandle;
-    function ExecuteBridge(const aRequest: string): string;
+    fStopEvent: TEvent;
+    function CompletePendingIo(aPipe: THandle; var aOverlapped: TOverlapped; out aTransferred: DWORD): Boolean;
     function ReadRequest(aPipe: THandle; out aRequest: string): Boolean;
     procedure HandleClient(aPipe: THandle);
     procedure MarkReady(const aError: string);
     procedure ReportClientException(aException: Exception);
-    procedure SetCurrentPipe(aPipe: THandle);
+    procedure PrepareOverlapped(out aOverlapped: TOverlapped);
     procedure WriteResponse(aPipe: THandle; const aResponse: string);
   protected
     procedure Execute; override;
@@ -50,7 +58,7 @@ type
     constructor Create(const aPipeName: string);
     destructor Destroy; override;
     function WaitUntilReady(aTimeoutMs: Cardinal): Boolean;
-    procedure RequestStop;
+    procedure StopAndWait;
     property PipeName: string read fPipeName;
     property PipePath: string read fPipePath;
     property ReadyError: string read fReadyError;
@@ -59,6 +67,22 @@ type
 var
   gPipeServerLock: TObject;
   gPipeServerThread: TAccessibilityAgentBridgePipeServerThread;
+{$IFDEF DEBUG}
+  gPipeTestHook: TAgentBridgePipeTestHook;
+
+class procedure TAccessibilityAgentBridgePipeServerInternals.SetTestHook(const aHook: TAgentBridgePipeTestHook);
+begin
+  gPipeTestHook := aHook;
+end;
+
+procedure NotifyTestHook(aPoint: TAgentBridgePipeTestPoint);
+begin
+  if Assigned(gPipeTestHook) then
+  begin
+    gPipeTestHook(aPoint);
+  end;
+end;
+{$ENDIF}
 
 function NormalizePipeName(const aPipeName: string): string;
 begin
@@ -73,47 +97,65 @@ constructor TAccessibilityAgentBridgePipeServerThread.Create(const aPipeName: st
 begin
   inherited Create(True);
   FreeOnTerminate := False;
-  fCurrentPipe := INVALID_HANDLE_VALUE;
-  fLock := TObject.Create;
-  try
-    fReadyEvent := TEvent.Create(nil, True, False, '');
-    fPipeName := aPipeName;
-    fPipePath := TAccessibilityAgentBridgePipeServer.PipePath(aPipeName);
-  except
-    fReadyEvent.Free;
-    fLock.Free;
-    raise;
-  end;
+  fIoEvent := TEvent.Create(nil, True, False, '');
+  fReadyEvent := TEvent.Create(nil, True, False, '');
+  fStopEvent := TEvent.Create(nil, True, False, '');
+  fPipeName := aPipeName;
+  fPipePath := TAccessibilityAgentBridgePipeServer.PipePath(aPipeName);
 end;
 
 destructor TAccessibilityAgentBridgePipeServerThread.Destroy;
 begin
-  fReadyEvent.Free;
-  fLock.Free;
   inherited Destroy;
+  fStopEvent.Free;
+  fReadyEvent.Free;
+  fIoEvent.Free;
 end;
 
-function TAccessibilityAgentBridgePipeServerThread.CurrentPipe: THandle;
+function TAccessibilityAgentBridgePipeServerThread.CompletePendingIo(aPipe: THandle;
+  var aOverlapped: TOverlapped; out aTransferred: DWORD): Boolean;
+var
+  lError: DWORD;
+  lHandles: array[0..1] of THandle;
+  lWait: DWORD;
 begin
-  TMonitor.Enter(fLock);
-  try
-    Result := fCurrentPipe;
-  finally
-    TMonitor.Exit(fLock);
+  if GetLastError <> ERROR_IO_PENDING then
+  begin
+    Exit(False);
   end;
+
+  lHandles[0] := fStopEvent.Handle;
+  lHandles[1] := aOverlapped.hEvent;
+  lWait := WaitForMultipleObjects(Length(lHandles), @lHandles, False, INFINITE);
+  if lWait = WAIT_OBJECT_0 + 1 then
+  begin
+    Exit(GetOverlappedResult(aPipe, aOverlapped, aTransferred, False));
+  end;
+
+  lError := ERROR_OPERATION_ABORTED;
+  if lWait = WAIT_FAILED then
+  begin
+    lError := GetLastError;
+  end;
+  // Cancellation can race with completion. Drain the operation before releasing its buffer or OVERLAPPED.
+  CancelIoEx(aPipe, @aOverlapped);
+  GetOverlappedResult(aPipe, aOverlapped, aTransferred, True);
+  SetLastError(lError);
+  Result := False;
 end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.Execute;
 var
   lConnected: Boolean;
-  lError: DWORD;
+  lOverlapped: TOverlapped;
   lPipe: THandle;
   lReadyMarked: Boolean;
+  lTransferred: DWORD;
 begin
   lReadyMarked := False;
   while not Terminated do
   begin
-    lPipe := CreateNamedPipe(PChar(fPipePath), PIPE_ACCESS_DUPLEX,
+    lPipe := CreateNamedPipe(PChar(fPipePath), PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED,
       PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or cPipeRejectRemoteClients, 1, cPipeBufferSize,
       cPipeBufferSize, 0, nil);
     if lPipe = INVALID_HANDLE_VALUE then
@@ -122,20 +164,19 @@ begin
       Exit;
     end;
 
-    SetCurrentPipe(lPipe);
-    if not lReadyMarked then
-    begin
-      MarkReady('');
-      lReadyMarked := True;
-    end;
-
     try
-      lConnected := ConnectNamedPipe(lPipe, nil);
-      if not lConnected then
+{$IFDEF DEBUG}
+      NotifyTestHook(ptBeforePublish);
+{$ENDIF}
+      if not lReadyMarked then
       begin
-        lError := GetLastError;
-        lConnected := lError = ERROR_PIPE_CONNECTED;
+        MarkReady('');
+        lReadyMarked := True;
       end;
+
+      PrepareOverlapped(lOverlapped);
+      lConnected := ConnectNamedPipe(lPipe, @lOverlapped) or (GetLastError = ERROR_PIPE_CONNECTED) or
+        CompletePendingIo(lPipe, lOverlapped, lTransferred);
 
       try
         if lConnected and not Terminated then
@@ -150,15 +191,9 @@ begin
       end;
       DisconnectNamedPipe(lPipe);
     finally
-      SetCurrentPipe(INVALID_HANDLE_VALUE);
       CloseHandle(lPipe);
     end;
   end;
-end;
-
-function TAccessibilityAgentBridgePipeServerThread.ExecuteBridge(const aRequest: string): string;
-begin
-  Result := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(aRequest);
 end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.HandleClient(aPipe: THandle);
@@ -168,8 +203,11 @@ var
 begin
   while not Terminated and ReadRequest(aPipe, lRequest) do
   begin
-    lResponse := ExecuteBridge(lRequest);
-    WriteResponse(aPipe, lResponse);
+    lResponse := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(lRequest, fStopEvent.Handle);
+    if not Terminated then
+    begin
+      WriteResponse(aPipe, lResponse);
+    end;
   end;
 end;
 
@@ -177,6 +215,13 @@ procedure TAccessibilityAgentBridgePipeServerThread.MarkReady(const aError: stri
 begin
   fReadyError := aError;
   fReadyEvent.SetEvent;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerThread.PrepareOverlapped(out aOverlapped: TOverlapped);
+begin
+  fIoEvent.ResetEvent;
+  aOverlapped := Default(TOverlapped);
+  aOverlapped.hEvent := fIoEvent.Handle;
 end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.ReportClientException(aException: Exception);
@@ -202,6 +247,7 @@ var
   lLength: Integer;
   lMetricsEnabled: Boolean;
   lNewCapacity: Integer;
+  lOverlapped: TOverlapped;
   lResizeCount: Integer;
   lStopwatch: TStopwatch;
 begin
@@ -216,7 +262,12 @@ begin
   end;
   while not Terminated do
   begin
-    if not ReadFile(aPipe, lBuffer, SizeOf(lBuffer), lBytesRead, nil) then
+{$IFDEF DEBUG}
+    NotifyTestHook(ptBeforeRead);
+{$ENDIF}
+    PrepareOverlapped(lOverlapped);
+    if not ReadFile(aPipe, lBuffer, SizeOf(lBuffer), lBytesRead, @lOverlapped) and
+      not CompletePendingIo(aPipe, lOverlapped, lBytesRead) then
     begin
       lError := GetLastError;
       if (lError = ERROR_BROKEN_PIPE) or (lError = ERROR_OPERATION_ABORTED) then
@@ -275,34 +326,17 @@ begin
   Result := False;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerThread.RequestStop;
-var
-  lPipe: THandle;
+procedure TAccessibilityAgentBridgePipeServerThread.StopAndWait;
 begin
   Terminate;
-  if Handle <> 0 then
+  fStopEvent.SetEvent;
+{$IFDEF DEBUG}
+  NotifyTestHook(ptStopRequested);
+{$ENDIF}
+  // On the VCL thread TThread.WaitFor dispatches queued callbacks, including bridge commands.
+  if WaitForSingleObject(Handle, INFINITE) = WAIT_FAILED then
   begin
-    CancelSynchronousIo(Handle);
-  end;
-
-  if CurrentPipe <> INVALID_HANDLE_VALUE then
-  begin
-    lPipe := CreateFile(PChar(fPipePath), GENERIC_READ or GENERIC_WRITE, 0, nil, OPEN_EXISTING,
-      FILE_ATTRIBUTE_NORMAL, 0);
-    if lPipe <> INVALID_HANDLE_VALUE then
-    begin
-      CloseHandle(lPipe);
-    end;
-  end;
-end;
-
-procedure TAccessibilityAgentBridgePipeServerThread.SetCurrentPipe(aPipe: THandle);
-begin
-  TMonitor.Enter(fLock);
-  try
-    fCurrentPipe := aPipe;
-  finally
-    TMonitor.Exit(fLock);
+    RaiseLastOSError;
   end;
 end;
 
@@ -315,9 +349,15 @@ procedure TAccessibilityAgentBridgePipeServerThread.WriteResponse(aPipe: THandle
 var
   lBytes: TBytes;
   lBytesWritten: DWORD;
+  lOverlapped: TOverlapped;
 begin
   lBytes := TEncoding.UTF8.GetBytes(aResponse + #10);
-  if (Length(lBytes) > 0) and not WriteFile(aPipe, lBytes[0], DWORD(Length(lBytes)), lBytesWritten, nil) then
+{$IFDEF DEBUG}
+  NotifyTestHook(ptBeforeWrite);
+{$ENDIF}
+  PrepareOverlapped(lOverlapped);
+  if not WriteFile(aPipe, lBytes[0], DWORD(Length(lBytes)), lBytesWritten, @lOverlapped) and
+    not CompletePendingIo(aPipe, lOverlapped, lBytesWritten) then
   begin
     RaiseLastOSError;
   end;
@@ -396,16 +436,14 @@ begin
       if not lThread.WaitUntilReady(cReadyTimeoutMs) then
       begin
         gPipeServerThread := nil;
-        lThread.RequestStop;
-        lThread.WaitFor;
+        lThread.StopAndWait;
         raise Exception.Create('Timed out while starting agent bridge pipe server.');
       end;
 
       if lThread.ReadyError <> '' then
       begin
         gPipeServerThread := nil;
-        lThread.RequestStop;
-        lThread.WaitFor;
+        lThread.StopAndWait;
         raise Exception.Create('Could not start agent bridge pipe server: ' + lThread.ReadyError);
       end;
     except
@@ -438,8 +476,7 @@ begin
     Exit;
   end;
 
-  lThread.RequestStop;
-  lThread.WaitFor;
+  lThread.StopAndWait;
   lThread.Free;
 end;
 

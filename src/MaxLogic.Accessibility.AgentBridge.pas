@@ -22,7 +22,8 @@ type
 
   TAccessibilityAgentBridgeInternals = record
   public
-    class function ExecuteTransportRequest(const aRequestJson: string): string; static;
+    class function ExecuteTransportRequest(const aRequestJson: string): string; overload; static;
+    class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle: THandle): string; overload; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
 {$IFDEF DEBUG}
@@ -3721,7 +3722,7 @@ type
   IAgentBridgeCapture = interface
     ['{9BC9A23E-B7DC-4FEA-81A2-54AF2054E039}']
     procedure Run;
-    function WaitForCompletion: string;
+    function WaitForCompletion(aStopHandle: THandle): string;
     function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
   end;
 
@@ -3735,11 +3736,12 @@ type
     fState: Integer;
     fSynchronizedTicks: Int64;
     fThreadId: Cardinal;
+    function CaptureCompleted(aStopHandle: THandle): Boolean;
   public
     constructor Create(var aRequest: TJSONObject);
     destructor Destroy; override;
     procedure Run;
-    function WaitForCompletion: string;
+    function WaitForCompletion(aStopHandle: THandle): string;
     function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
   end;
 
@@ -3795,9 +3797,30 @@ begin
   end;
 end;
 
-function TAgentBridgeCapture.WaitForCompletion: string;
+function TAgentBridgeCapture.CaptureCompleted(aStopHandle: THandle): Boolean;
+var
+  lHandles: array[0..1] of THandle;
 begin
-  if fCompleted.WaitFor(INFINITE) = TWaitResult.wrSignaled then
+{$IFDEF DEBUG}
+  // Keep the injected completion event's virtual wait available to the failure tests.
+  if fCompleted.ClassType <> TEvent then
+  begin
+    Exit(fCompleted.WaitFor(INFINITE) = TWaitResult.wrSignaled);
+  end;
+{$ENDIF}
+  if aStopHandle = 0 then
+  begin
+    Exit(fCompleted.WaitFor(INFINITE) = TWaitResult.wrSignaled);
+  end;
+
+  lHandles[0] := aStopHandle;
+  lHandles[1] := fCompleted.Handle;
+  Result := WaitForMultipleObjects(Length(lHandles), @lHandles, False, INFINITE) = WAIT_OBJECT_0 + 1;
+end;
+
+function TAgentBridgeCapture.WaitForCompletion(aStopHandle: THandle): string;
+begin
+  if CaptureCompleted(aStopHandle) then
   begin
     Exit('');
   end;
@@ -3829,8 +3852,8 @@ begin
   fResponse := nil;
 end;
 
-function SynchronizeBridgeCapture(var aRequest: TJSONObject; out aCaptureTicks, aSynchronizedTicks: Int64;
-  out aThreadId: Cardinal): TJSONObject;
+function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle: THandle;
+  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
 var
   lCapture: IAgentBridgeCapture;
   lFailureMessage: string;
@@ -3849,7 +3872,7 @@ begin
   begin
     OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
   end;
-  lFailureMessage := lCapture.WaitForCompletion;
+  lFailureMessage := lCapture.WaitForCompletion(aStopHandle);
   if lFailureMessage <> '' then
   begin
     aCaptureTicks := 0;
@@ -3860,7 +3883,8 @@ begin
   Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
 end;
 
-function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean): string;
+function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean;
+  aStopHandle: THandle): string;
 var
   lPhaseStartedTicks: Int64;
   lRequest: TJSONObject;
@@ -3879,7 +3903,7 @@ begin
     begin
       if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
       begin
-        lResponse := SynchronizeBridgeCapture(lRequest, lTicks[btpCapture], lTicks[btpSynchronized],
+        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, lTicks[btpCapture], lTicks[btpSynchronized],
           lThreadIds[btpCapture]);
       end else begin
         lPhaseStartedTicks := TStopwatch.GetTimeStamp;
@@ -3907,12 +3931,18 @@ begin
     Exit(FailureResponse('wrong_thread', 'Agent bridge commands must run on the VCL main thread.'));
   end;
 
-  Result := ExecuteBridgeRequest(aRequestJson, False);
+  Result := ExecuteBridgeRequest(aRequestJson, False, 0);
 end;
 
 class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string): string;
 begin
-  Result := ExecuteBridgeRequest(aRequestJson, True);
+  Result := ExecuteTransportRequest(aRequestJson, 0);
+end;
+
+class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string;
+  aStopHandle: THandle): string;
+begin
+  Result := ExecuteBridgeRequest(aRequestJson, True, aStopHandle);
 end;
 
 class function TAccessibilityAgentBridge.MutationEnabled: Boolean;

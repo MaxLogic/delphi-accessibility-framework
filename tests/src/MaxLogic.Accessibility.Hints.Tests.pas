@@ -112,7 +112,9 @@ type
     fLastNotificationWindow: HWND;
     fLastHostWindow: HWND;
     fNotificationCalls: Integer;
+    fObservedActivityId: WideString;
   public
+    constructor Create(const aObservedActivityId: WideString = '');
     function ClientsAreListening: Boolean;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
@@ -323,6 +325,12 @@ begin
   end;
 end;
 
+constructor THintTestUiaApi.Create(const aObservedActivityId: WideString);
+begin
+  inherited Create;
+  fObservedActivityId := aObservedActivityId;
+end;
+
 function THintTestUiaApi.ClientsAreListening: Boolean;
 begin
   Result := fClientsAreListening;
@@ -384,6 +392,11 @@ var
   lHostProvider: IRawElementProviderSimple;
   lNativeHandle: OleVariant;
 begin
+  if (fObservedActivityId <> '') and (aActivityId <> fObservedActivityId) then
+  begin
+    Exit(S_OK);
+  end;
+
   Inc(fNotificationCalls);
   fLastDisplayString := aDisplayString;
   fLastNotificationProcessing := aNotificationProcessing;
@@ -923,7 +936,8 @@ var
   lValue: OleVariant;
 begin
   TAccessibilityManager.Uninstall;
-  lApi := THintTestUiaApi.Create;
+  // The visible demo can also raise notifications for controls under the desktop pointer.
+  lApi := THintTestUiaApi.Create('vcl-balloon-hint');
   lApi.SetClientsAreListening(True);
   lForm := TAccessibilityDemoMainForm.Create(nil);
   try

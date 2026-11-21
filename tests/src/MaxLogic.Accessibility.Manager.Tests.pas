@@ -51,28 +51,28 @@ type
     [Test]
     procedure ApplicationInstallScansCurrentFormsAndIsIdempotent;
     [Test]
-    [Category('AccessibilityManager,ActionMenuSpeech')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuSpeech')]
     procedure ApplicationInstallAnnouncesActionBarSelectionAndUnhooksCleanly;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ChainedActionMenuHookPassivatesAndForwards;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure TopActionMenuHookRestoresPreviousWindowProc;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ChainedActionMenuHookIsFreedWithControl;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ReinstallAddsFreshActionMenuHookAbovePassiveChain;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ActionMenuHookSurvivesReentrantUninstallDuringForwarding;
     [TestCase('BareInstalled', 'False,False')]
     [TestCase('BareUninstalled', 'False,True')]
     [TestCase('CoveredInstalled', 'True,False')]
     [TestCase('CoveredUninstalled', 'True,True')]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure FrameworkWindowHooksSurviveFinalization(aCovered, aUninstallFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownChainedChild,ManagerEventShutdownBareChild')]
@@ -84,10 +84,10 @@ type
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownHaltChild')]
     procedure HaltDuringInstallCalloutExitsCleanly;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure PassiveScannerHookSurvivesNestedDispatch;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ActionMenuSelectionChecksClientsOnce;
     [TestCase('UIA', 'rpUia')]
     [TestCase('MSAA', 'rpMsaa')]
@@ -97,42 +97,42 @@ type
     [TestCase('Notification', 'rpNotification')]
     [TestCase('MappingRelease', 'rpMappingRelease')]
     [TestCase('ProviderDisconnect', 'rpProviderDisconnect')]
-    [Category('AccessibilityManager,ActionMenuHookLifetime')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ActionMenuReentrySequences(aPoint: TActionMenuReentryPoint);
     [TestCase('Uninstall', 'ioUninstall')]
     [TestCase('DestroyForm', 'ioDestroyForm')]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure InstallReentryDuringTeardownIsMemorySafe(aOuter: TInstallReentryOuter);
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure InstallOnEveryDisconnectDuringUninstallTerminates;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure HintDispatchUninstallReleasesControllerOnce;
     // The second value is the exact number of generated cases: callouts x 7 nested actions x live deliveries.
     [TestCase('Uninstall', 'ioUninstall,84')]
     [TestCase('InstallApplication', 'ioInstallApplication,28')]
     [TestCase('InstallForm', 'ioInstallForm,28')]
     [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication,28')]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure NestedManagerCallsFollowSerializationTable(aOuter: TInstallReentryOuter; aExpectedCases: Integer);
     [TestCase('InstallApplication', 'ioInstallApplication')]
     [TestCase('InstallForm', 'ioInstallForm')]
     [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication')]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure DeferredUninstallRunsWhenInstallBodyRaises(aOuter: TInstallReentryOuter);
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure ApplicationScanInstallsFormShiftedByDestroyedForm;
     [Test]
-    [Category('AccessibilityManager,ActionMenuHookLifetime,InstallReentrancy')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure ApplicationScanTerminatesWhenCalloutsKeepCreatingForms;
 
     [Test]
-    [Category('AccessibilityManager,ActionMenuSpeech')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuSpeech')]
     procedure ApplicationInstallPublishesActionPopupSelectionThroughMsaa;
     [Test]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaQueriesUseVclChildIds;
     [TestCase('Location', 'Location')]
     [TestCase('Description', 'Description')]
@@ -142,13 +142,13 @@ type
     [TestCase('DefaultAction', 'DefaultAction')]
     [TestCase('DoDefaultAction', 'DoDefaultAction')]
     [TestCase('Child', 'Child')]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaMembersUseVclChildIds(const aMember: string);
     [Test]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaUsesContextItems;
     [Test]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaValidatesNumericChildIds;
     [TestCase('Enabled', 'Enabled,Execute')]
     [TestCase('Disabled', 'Disabled,Unavailable')]
@@ -156,26 +156,38 @@ type
     [TestCase('HiddenClient', 'HiddenClient,Unavailable')]
     [TestCase('Separator', 'Separator,Unavailable')]
     [TestCase('Submenu', 'Submenu,Open')]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaDefaultActionAvailability(const aState, aExpectedAction: string);
     [TestCase('NaN', 'NaN')]
     [TestCase('PositiveInfinity', 'PositiveInfinity')]
     [TestCase('NegativeInfinity', 'NegativeInfinity')]
     [TestCase('Fraction', 'Fraction')]
     [TestCase('OutOfRange', 'OutOfRange')]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupMsaaRejectsInvalidDoubleChildIds(const aInput: string);
     [Test]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionMainMenuMsaaRefusesDefaultActionOnDisabledForm;
+    [TestCase('MDI child behind modal', 'MdiChild')]
+    [TestCase('ParentWindow host behind modal', 'ParentWindow')]
+    [TestCase('Hosted form with disabled HWND', 'DisabledChildWindow')]
+    [TestCase('Hidden form', 'Hidden')]
+    [TestCase('Reachable form', 'Reachable')]
+    [TestCase('Top-level form behind modal', 'TopLevel')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus,ActionMenuReachability,Msaa')]
+    procedure ActionMainMenuMsaaDefaultActionRespectsReachability(const aLayout: string);
+    [TestCase('During modal', 'Modal')]
+    [TestCase('After closing', 'Closed')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus,ActionMenuReachability,Msaa')]
+    procedure ActionPopupMsaaRefusesDefaultActionWhenUnreachable(const aState: string);
     [Test]
-    [Category('AccessibilityManager,ActionMenuChildFocus')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuChildFocus')]
     procedure ActionPopupRaisesOneFocusEventPerItemMove;
     [Test]
-    [Category('AccessibilityManager,ActionMenuSpeech')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuSpeech')]
     procedure ApplicationInstallAnnouncesParentlessActionBarThroughRootOwner;
     [Test]
-    [Category('AccessibilityManager,ActionMenuSpeech')]
+    [Category('AccessibilityManager,ActionMenu,ActionMenuSpeech')]
     procedure ApplicationInstallSkipsActionBarSelectionWhenNoUiaClients;
     [Test]
     procedure RunInstallsCurrentFormsAndUninstallsAfterApplicationRun;
@@ -6723,7 +6735,7 @@ type
 
 destructor TActionPopupFocusProbe.Destroy;
 begin
-  if InMenuLoop then
+  if PopupStack <> nil then
   begin
     InMenuLoop := False;
     DoneMenuLoop;
@@ -6739,7 +6751,7 @@ begin
 end;
 
 function CreateActionPopup(aForm: TForm; const aCaptions: array of string;
-  aContextBar: Boolean = False): TActionPopupFocusProbe;
+  aContextBar: Boolean = False; aShow: Boolean = False): TActionPopupFocusProbe;
 var
   lAction: TAction;
   lBarItem: TActionBarItem;
@@ -6776,10 +6788,15 @@ begin
   end;
   lMenuBar.RecreateControls;
   Result := TActionPopupFocusProbe.Create(lMenuBar);
+  if aShow then
+  begin
+    aForm.Show;
+  end;
   Result.Parent := lMenuBar;
   Result.ContextBar := aContextBar;
   Result.ActionClient := lFileItem;
   Result.HandleNeeded;
+  Result.Visible := aShow;
   Result.StartMenu;
 end;
 
@@ -6909,7 +6926,8 @@ begin
   ResetManager;
   lForm := TForm.Create(nil);
   try
-    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit'], False,
+      (aMember = 'DefaultAction') or (aMember = 'DoDefaultAction'));
     lPopup.ActionControls[0].Selected := True;
     TAccessibilityManager.Install(Application);
     lItem := lPopup.ActionControls[1];
@@ -7065,7 +7083,7 @@ begin
   ResetManager;
   lForm := TForm.Create(nil);
   try
-    lPopup := CreateActionPopup(lForm, ['&Open', '&Save']);
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save'], False, True);
     TAccessibilityManager.Install(Application);
     lItem := lPopup.ActionControls[0];
     lItem.Selected := True;
@@ -7178,6 +7196,7 @@ var
 begin
   lFixture := TActionMenuHookFixture.Create;
   try
+    lFixture.fForm.Show;
     lFixture.fMenuBar.ActionControls[0].ActionClient.Items.Add.Caption := 'Nested item';
     lFixture.fMenuBar.ActionControls[0].Selected := True;
     Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lFixture.fMenuBar.Handle, OBJID_CLIENT,
@@ -7204,6 +7223,260 @@ begin
     end;
   finally
     lFixture.Free;
+  end;
+end;
+
+type
+  TActionMenuDefaultActionObservation = record
+    GetResult: HRESULT;
+    DoResult: HRESULT;
+    ActionText: WideString;
+    Posted: Boolean;
+    MessageItem: LPARAM;
+  end;
+
+  TActionMenuDefaultActionProbe = class
+  private
+    fAccessible: IAccessible;
+    fItem: TCustomActionControl;
+    fFormHandle: HWND;
+    fMenuHandle: HWND;
+    fRootHandle: HWND;
+    fModalObserved: Boolean;
+    fRootDisabled: Boolean;
+    fFormWindowEnabled: Boolean;
+    fMenuVisible: Boolean;
+    fExecutions: Integer;
+    fObservations: array[CHILDID_SELF..1] of TActionMenuDefaultActionObservation;
+    procedure ExecuteAction(aSender: TObject);
+    procedure ReadActions(aDispatch: Boolean);
+    procedure ReadActionsDuringModal(aSender: TObject);
+    procedure AssertActions(const aContext: string; aReachable: Boolean);
+  end;
+
+procedure TActionMenuDefaultActionProbe.ExecuteAction(aSender: TObject);
+begin
+  Inc(fExecutions);
+end;
+
+procedure TActionMenuDefaultActionProbe.ReadActions(aDispatch: Boolean);
+var
+  lChildId: Integer;
+  lMessage: TMsg;
+  lObservation: ^TActionMenuDefaultActionObservation;
+  lRemove: UINT;
+begin
+  if aDispatch then
+    lRemove := PM_NOREMOVE
+  else
+    lRemove := PM_REMOVE;
+  for lChildId := Low(fObservations) to High(fObservations) do
+  begin
+    fItem.Selected := True;
+    lObservation := @fObservations[lChildId];
+    lObservation.GetResult := fAccessible.Get_accDefaultAction(lChildId, lObservation.ActionText);
+    lObservation.DoResult := fAccessible.accDoDefaultAction(lChildId);
+    lObservation.Posted := PeekMessage(lMessage, fMenuHandle, CM_ITEMKEYED, CM_ITEMKEYED, lRemove);
+    if lObservation.Posted then
+    begin
+      lObservation.MessageItem := lMessage.LParam;
+      if aDispatch then
+      begin
+        // A fallback Escape bounds the VCL menu loop if it does not consume the command.
+        PostMessage(fMenuHandle, WM_KEYDOWN, VK_ESCAPE, 0);
+        (fItem.ActionBar as TCustomActionMenuBar).TrackMenu;
+        PeekMessage(lMessage, fMenuHandle, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+      end;
+    end;
+  end;
+end;
+
+procedure TActionMenuDefaultActionProbe.ReadActionsDuringModal(aSender: TObject);
+begin
+  try
+    fModalObserved := True;
+    fRootDisabled := not IsWindowEnabled(fRootHandle);
+    fFormWindowEnabled := IsWindowEnabled(fFormHandle);
+    fMenuVisible := IsWindowVisible(fMenuHandle);
+    ReadActions(False);
+  finally
+    PostMessage((aSender as TForm).Handle, WM_CLOSE, 0, 0);
+  end;
+end;
+
+procedure TActionMenuDefaultActionProbe.AssertActions(const aContext: string; aReachable: Boolean);
+var
+  lChildId: Integer;
+  lContext: string;
+  lObservation: TActionMenuDefaultActionObservation;
+begin
+  for lChildId := Low(fObservations) to High(fObservations) do
+  begin
+    lObservation := fObservations[lChildId];
+    lContext := Format('%s child ID %d: Get=$%.8x Do=$%.8x posted=%s executions=%d',
+      [aContext, lChildId, Cardinal(lObservation.GetResult), Cardinal(lObservation.DoResult),
+      BoolToStr(lObservation.Posted, True), fExecutions]);
+    if aReachable then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lObservation.GetResult, lContext);
+      Assert.AreEqual('Execute', string(lObservation.ActionText), lContext);
+      Assert.AreEqual<HRESULT>(S_OK, lObservation.DoResult, lContext);
+      Assert.IsTrue(lObservation.Posted, lContext);
+      Assert.AreEqual<LPARAM>(LPARAM(fItem), lObservation.MessageItem, lContext);
+    end else begin
+      Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lObservation.GetResult, lContext);
+      Assert.AreEqual<HRESULT>(DISP_E_MEMBERNOTFOUND, lObservation.DoResult, lContext);
+      Assert.IsEmpty(string(lObservation.ActionText), lContext);
+      Assert.IsFalse(lObservation.Posted, lContext);
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMainMenuMsaaDefaultActionRespectsReachability(const aLayout: string);
+var
+  lFixture: TActionMenuHookFixture;
+  lHost: TForm;
+  lModal: TForm;
+  lProbe: TActionMenuDefaultActionProbe;
+begin
+  lHost := nil;
+  lFixture := nil;
+  lModal := nil;
+  lProbe := TActionMenuDefaultActionProbe.Create;
+  try
+    if aLayout = 'MdiChild' then
+    begin
+      Application.CreateForm(TForm, lHost);
+      lHost.FormStyle := fsMDIForm;
+      lHost.Show;
+    end else if (aLayout = 'ParentWindow') or (aLayout = 'DisabledChildWindow') then
+    begin
+      lHost := TForm.CreateNew(nil);
+      lHost.Show;
+    end;
+
+    lFixture := TActionMenuHookFixture.Create(False);
+    if aLayout = 'MdiChild' then
+      lFixture.fForm.FormStyle := fsMDIChild
+    else if lHost <> nil then
+    begin
+      lFixture.fForm.BorderStyle := bsNone;
+      lFixture.fForm.ParentWindow := lHost.Handle;
+      Assert.IsNull(lFixture.fForm.Parent, 'The hosted form must have only an HWND parent.');
+    end;
+
+    lFixture.fForm.Show;
+    lFixture.Install;
+    lProbe.fItem := lFixture.fMenuBar.ActionControls[0];
+    (lProbe.fItem.Action as TAction).OnExecute := lProbe.ExecuteAction;
+    lProbe.fItem.Selected := True;
+    lProbe.fFormHandle := lFixture.fForm.Handle;
+    lProbe.fMenuHandle := lFixture.fMenuBar.Handle;
+    lProbe.fRootHandle := GetAncestor(lProbe.fMenuHandle, GA_ROOT);
+    if lHost <> nil then
+      Assert.AreEqual<HWND>(lHost.Handle, lProbe.fRootHandle)
+    else
+      Assert.AreEqual<HWND>(lProbe.fFormHandle, lProbe.fRootHandle);
+    if aLayout = 'MdiChild' then
+    begin
+      Assert.AreEqual<HWND>(lHost.ClientHandle, GetParent(lProbe.fFormHandle));
+    end;
+    Assert.IsTrue(IsWindowVisible(lProbe.fMenuHandle));
+    Assert.IsTrue(IsWindowEnabled(lProbe.fRootHandle));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lProbe.fMenuHandle, OBJID_CLIENT,
+      IID_IAccessible, lProbe.fAccessible));
+
+    if aLayout = 'Reachable' then
+      lProbe.ReadActions(True)
+    else if aLayout = 'Hidden' then
+    begin
+      lFixture.fForm.Hide;
+      Assert.IsFalse(IsWindowVisible(lProbe.fMenuHandle));
+      lProbe.ReadActions(False);
+    end else if aLayout = 'DisabledChildWindow' then
+    begin
+      Winapi.Windows.EnableWindow(lProbe.fFormHandle, False);
+      try
+        Assert.IsFalse(IsWindowEnabled(lProbe.fFormHandle));
+        Assert.IsTrue(lFixture.fForm.Enabled);
+        Assert.IsTrue(IsWindowEnabled(lProbe.fMenuHandle));
+        Assert.IsTrue(IsWindowEnabled(lProbe.fRootHandle));
+        lProbe.ReadActions(False);
+      finally
+        Winapi.Windows.EnableWindow(lProbe.fFormHandle, True);
+      end;
+    end else begin
+      lModal := TForm.CreateNew(nil);
+      lModal.OnShow := lProbe.ReadActionsDuringModal;
+      lModal.ShowModal;
+      Assert.IsTrue(lProbe.fModalObserved);
+      Assert.IsTrue(lProbe.fRootDisabled, 'ShowModal must disable the menu window''s root.');
+      Assert.AreEqual(lHost <> nil, lProbe.fFormWindowEnabled,
+        'Only top-level windows are disabled by ShowModal.');
+    end;
+
+    lProbe.AssertActions(aLayout, aLayout = 'Reachable');
+    if aLayout = 'Reachable' then
+      Assert.AreEqual(2, lProbe.fExecutions)
+    else
+      Assert.AreEqual(0, lProbe.fExecutions);
+  finally
+    lModal.Free;
+    lFixture.Free;
+    lHost.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionPopupMsaaRefusesDefaultActionWhenUnreachable(const aState: string);
+var
+  lForm: TForm;
+  lModal: TForm;
+  lPopup: TCustomActionPopupMenu;
+  lProbe: TActionMenuDefaultActionProbe;
+begin
+  ResetManager;
+  lForm := TForm.CreateNew(nil);
+  lProbe := nil;
+  lModal := nil;
+  try
+    lProbe := TActionMenuDefaultActionProbe.Create;
+    lPopup := CreateActionPopup(lForm, ['&Open'], False, True);
+    TAccessibilityManager.Install(Application);
+    lProbe.fItem := lPopup.ActionControls[0];
+    (lProbe.fItem.Action as TAction).OnExecute := lProbe.ExecuteAction;
+    lProbe.fItem.Selected := True;
+    lProbe.fFormHandle := lForm.Handle;
+    lProbe.fMenuHandle := lPopup.Handle;
+    lProbe.fRootHandle := GetAncestor(lPopup.Handle, GA_ROOT);
+    Assert.AreEqual<HWND>(lPopup.Handle, lProbe.fRootHandle);
+    Assert.IsTrue(IsWindowVisible(lPopup.Handle));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT,
+      IID_IAccessible, lProbe.fAccessible));
+    lProbe.ReadActions(False);
+    lProbe.AssertActions('Open popup', True);
+
+    if aState = 'Modal' then
+    begin
+      lModal := TForm.CreateNew(nil);
+      lModal.OnShow := lProbe.ReadActionsDuringModal;
+      lModal.ShowModal;
+      Assert.IsTrue(lProbe.fModalObserved);
+      Assert.IsFalse(lProbe.fFormWindowEnabled);
+      Assert.IsTrue(lProbe.fRootDisabled or not lProbe.fMenuVisible,
+        'ShowModal must make the popup window unreachable.');
+    end else begin
+      lPopup.CloseMenu;
+      Assert.IsFalse(IsWindowVisible(lPopup.Handle));
+      lProbe.ReadActions(False);
+    end;
+    lProbe.AssertActions(aState, False);
+    Assert.AreEqual(0, lProbe.fExecutions);
+  finally
+    lModal.Free;
+    lForm.Free;
+    lProbe.Free;
+    ResetManager;
   end;
 end;
 

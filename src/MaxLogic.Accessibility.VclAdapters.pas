@@ -1407,8 +1407,9 @@ end;
 class function TAccessibilityVclAdapters.ControlActionIsReachable(aControl: TControl): Boolean;
 var
   lControl: TControl;
-  lForm: TCustomForm;
+  lHwnd: HWND;
   lRoot: HWND;
+  lWindow: TWinControl;
 begin
   Result := False;
   if (aControl = nil) or not ControlIsInActiveVisibleTree(aControl) then
@@ -1416,31 +1417,55 @@ begin
     Exit;
   end;
 
-  lForm := GetParentForm(aControl);
-  if (lForm = nil) or not lForm.HandleAllocated then
-  begin
-    Exit;
-  end;
-
-  // ShowModal disables the root HWND without changing the VCL Enabled property.
-  lRoot := GetAncestor(lForm.Handle, GA_ROOT);
-  if (lRoot = 0) or not IsWindowVisible(lForm.Handle) or not IsWindowEnabled(lRoot) then
-  begin
-    Exit;
-  end;
-
+  lHwnd := 0;
   lControl := aControl;
   while lControl <> nil do
   begin
-    if not lControl.Enabled or ((lControl is TWinControl) and not TWinControl(lControl).Showing) then
+    if not lControl.Enabled then
     begin
       Exit;
+    end;
+
+    if lControl is TWinControl then
+    begin
+      lWindow := lControl as TWinControl;
+      if not lWindow.Showing then
+      begin
+        Exit;
+      end;
+      if lHwnd = 0 then
+      begin
+        if not lWindow.HandleAllocated then
+        begin
+          Exit;
+        end;
+        lHwnd := lWindow.Handle;
+      end;
     end;
 
     lControl := lControl.Parent;
   end;
 
-  Result := True;
+  // ShowModal disables visible roots without changing VCL Enabled properties.
+  // Follow HWND parents so hosted forms and top-level popups use their own roots.
+  lRoot := GetAncestor(lHwnd, GA_ROOT);
+  if (lRoot = 0) or not IsWindowVisible(lHwnd) then
+  begin
+    Exit;
+  end;
+
+  while lHwnd <> 0 do
+  begin
+    if not IsWindowEnabled(lHwnd) then
+    begin
+      Exit;
+    end;
+    if lHwnd = lRoot then
+    begin
+      Exit(True);
+    end;
+    lHwnd := GetAncestor(lHwnd, GA_PARENT);
+  end;
 end;
 
 function GridRowIsVisible(aGrid: TStringGrid; aRow: Integer): Boolean;

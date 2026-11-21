@@ -22,7 +22,7 @@ implementation
 uses
   System.Classes, System.Math, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX,
-  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls, Vcl.Forms,
+  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
 
 type
@@ -301,30 +301,19 @@ end;
 
 function MenuItemDefaultAction(aItem: TCustomActionControl): string;
 var
-  lBar: TCustomActionBar;
   lClient: TActionClientItem;
-  lForm: TCustomForm;
 begin
   Result := '';
-  if (aItem = nil) or not aItem.Enabled or not aItem.Visible or aItem.Separator then
+  if (aItem = nil) or aItem.Separator then
   begin
     Exit;
   end;
 
-  lBar := aItem.ActionBar;
   lClient := aItem.ActionClient;
-  if not (lBar is TCustomActionMenuBar) or (lClient = nil) or not lClient.Visible then
+  if not (aItem.ActionBar is TCustomActionMenuBar) or (lClient = nil) or not lClient.Visible or
+    not TAccessibilityVclAdapters.ControlActionIsReachable(aItem) then
   begin
     Exit;
-  end;
-  if lBar is TCustomActionMainMenuBar then
-  begin
-    // A modal form disables the HWND without changing the VCL Enabled property.
-    lForm := GetParentForm(lBar);
-    if (lForm <> nil) and lForm.HandleAllocated and not IsWindowEnabled(lForm.Handle) then
-    begin
-      Exit;
-    end;
   end;
 
   if lClient.HasItems then

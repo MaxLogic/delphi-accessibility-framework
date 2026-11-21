@@ -379,7 +379,7 @@ object AccessibilityDemoMainForm: TAccessibilityDemoMainForm
           'Accessibility audit'
           'Manual review')
       end
-      object StaticTextQueue: TLabel
+      object StaticTextQueue: TStaticText
         Left = 0
         Top = 0
         Width = 288
@@ -388,7 +388,7 @@ object AccessibilityDemoMainForm: TAccessibilityDemoMainForm
         AutoSize = False
         Caption = 'Queue'
         FocusControl = cmbQueue
-        Layout = tlCenter
+        TabStop = False
       end
     end
     object pnlFilterLabeledEditRow: TPanel

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-21
+### Fixed
+- The demo's Queue combo box now uses a windowed label so NVDA can announce its name on keyboard focus.
+
 ## 2026-11-20
 ### Fixed
 - Removed duplicate framework focus events on keyboard entry. When focus enters a group through a radio button, one UI Automation notification announces the group name and hint before the radio. Entry through other controls relies on the screen reader's group announcement.

@@ -94,7 +94,7 @@ type
     staticDynamicCaption: TStaticText;
     staticDynamicEditLabel: TStaticText;
     StaticTextEvents: TStaticText;
-    StaticTextQueue: TLabel;
+    StaticTextQueue: TStaticText;
     staticRuntimeSyncState: TStaticText;
     StaticTextSearch: TStaticText;
     StatusBar: TStatusBar;

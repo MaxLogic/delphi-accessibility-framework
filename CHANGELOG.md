@@ -2,7 +2,7 @@
 
 ## 2026-11-21
 ### Fixed
-- The agent bridge pipe server can stop while switching connections, waiting on a client, or waiting for a VCL command.
+- The agent bridge pipe server can stop while switching connections, waiting on a client, or waiting for a VCL command. `Stop` cancels a command still queued for the VCL thread and no longer waits for one that is already running; the client then sees a closed pipe instead of a response.
 - MSAA and UI Automation clients can now activate non-windowed speed and tool buttons, including the demo's Balloon button, and windowed buttons reached through the framework's MSAA wrapper.
 - The demo's Queue combo box now uses a windowed label so NVDA can announce its name on keyboard focus.
 

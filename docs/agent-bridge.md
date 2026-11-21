@@ -39,7 +39,7 @@ begin
 end;
 ```
 
-`Start` and `Stop` are idempotent when repeated for the same pipe name. The default pipe name is process-specific and available through `TAccessibilityAgentBridgePipeServer.DefaultPipeName`; the active pipe path is `\\.\pipe\` plus `TAccessibilityAgentBridgePipeServer.PipeName`.
+`Start` and `Stop` are idempotent when repeated for the same pipe name. `Stop` returns without waiting for a client or for the VCL thread: a command still queued for the VCL thread is cancelled and does not run, and a command that has already started there finishes on its own after `Stop` has returned. In both cases the client sees a closed pipe instead of a response. The default pipe name is process-specific and available through `TAccessibilityAgentBridgePipeServer.DefaultPipeName`; the active pipe path is `\\.\pipe\` plus `TAccessibilityAgentBridgePipeServer.PipeName`.
 
 The pipe protocol is one UTF-8 JSON object per line in, one UTF-8 JSON object per line out. The pipe worker parses the request, synchronizes only VCL/provider capture and detached response-tree construction to the VCL main thread, serializes that detached tree on the pipe worker, and writes one response line before reading the next request. A client may send one request and close, or keep the connection open for a sequential request/response batch. Batching avoids repeated pipe connection setup during automation loops while preserving the bridge rule that VCL state is only touched on the UI thread.
 

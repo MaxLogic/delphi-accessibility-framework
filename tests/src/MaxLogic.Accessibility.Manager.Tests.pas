@@ -14232,19 +14232,16 @@ begin
     lHandler.TargetRadio := lSecondRadio;
     lFirstRadio.OnKeyDown := lHandler.SelectTargetRadio;
 
-    lForm.Show;
+    // The hidden form is enough for direct key dispatch to the installed hooks.
     lFirstRadio.HandleNeeded;
     lSecondRadio.HandleNeeded;
     TAccessibilityManager.Install(lForm);
-    lFirstRadio.SetFocus;
-    Application.ProcessMessages;
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     lApi.ResetClientsAreListeningCalls;
 
     lFirstRadio.Perform(WM_KEYDOWN, VK_DOWN, 0);
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Application.ProcessMessages;
 
     AssertCheckedInteractionFanout(lSecondRadio, lMetrics, 'grouped radio arrow navigation', Fanout(1, 1, 0, 2, 1, 1, 2));
     Assert.AreEqual(1, lApi.ClientsAreListeningCalls,

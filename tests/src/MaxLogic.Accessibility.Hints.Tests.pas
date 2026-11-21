@@ -878,11 +878,12 @@ begin
     lLabel.ShowHint := True;
     lForm.HandleNeeded;
     ShowWindow(lForm.Handle, SW_SHOWNOACTIVATE);
-    TAccessibilityManager.Install(Application);
 
+    // Resolve and subscribe to the native HWND before installing the form's provider.
     RequireHintNotification(lForm.Handle, lText,
       procedure
       begin
+        TAccessibilityManager.Install(Application);
         InvokeApplicationShowHint(lLabel, lText, True);
       end);
   finally

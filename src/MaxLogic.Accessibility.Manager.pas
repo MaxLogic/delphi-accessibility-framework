@@ -251,6 +251,7 @@ type
     fApi: IAccessibilityUiaApi;
     fControl: TWinControl;
     fControlKey: Pointer;
+    fFocusPublished: Boolean;
     fFormHook: TAccessibilityFormWindowHook;
     fHasLastGridCell: Boolean;
     fHasLastListBoxIndex: Boolean;
@@ -288,6 +289,7 @@ type
     function NativeListBoxShouldHandleGetObject(const aMessage: TMessage): Boolean;
     function NativeListBoxShouldHandleNavigationMessage(const aMessage: TMessage): Boolean;
     function NativeFocusUsesOnlyNativeStateEvents: Boolean;
+    function OwnsFocusWindow(aWindow: HWND): Boolean;
     procedure NotifyListBoxSelectionMayHaveChanged;
     function CanPublishStringGridFocus: Boolean;
     procedure MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
@@ -3579,6 +3581,20 @@ begin
     not ProviderNeedsSupplementalRadioAnnouncements(fProvider);
 end;
 
+function TAccessibilityControlWindowHook.OwnsFocusWindow(aWindow: HWND): Boolean;
+var
+  lWindow: HWND;
+begin
+  Result := False;
+  if (aWindow = 0) or (fControl = nil) or not fControl.HandleAllocated then
+  begin
+    Exit;
+  end;
+
+  lWindow := fControl.Handle;
+  Result := (aWindow = lWindow) or ((fControl is TCustomCombo) and IsChild(lWindow, aWindow));
+end;
+
 procedure TAccessibilityControlWindowHook.NotifyListBoxSelectionMayHaveChanged;
 begin
   if fListBoxSelectionTracker <> nil then
@@ -4111,6 +4127,7 @@ end;
 procedure TAccessibilityControlWindowHook.HandleActiveWindowMessage(var aMessage: TMessage);
 var
   lDestroyedHwnd: HWND;
+  lFocusBefore: HWND;
   lFocusTarget: TWinControl;
   lHasOldProviderState: Boolean;
   lHasNonHoverPostMessageWork: Boolean;
@@ -4118,6 +4135,7 @@ var
   lHoverClientsKnown: Boolean;
   lHoverClientsListening: Boolean;
   lIsBlurMessage: Boolean;
+  lIsComboNotification: Boolean;
   lIsFocusMessage: Boolean;
   lIsGridNavigationMessage: Boolean;
   lListBoxSelectionMayChange: Boolean;
@@ -4136,6 +4154,7 @@ var
   lOldProviderState: TProviderStateSnapshot;
   lOldSelectedRadio: TRadioButton;
   lPublishFocus: Boolean;
+  lPublishGroupEntry: Boolean;
   lResult: Winapi.Windows.LRESULT;
 begin
   lDestroyedHwnd := 0;
@@ -4220,18 +4239,44 @@ begin
   end;
 
   lIsBlurMessage := aMessage.Msg = CM_EXIT;
-  lIsFocusMessage := (aMessage.Msg = CM_ENTER) or (aMessage.Msg = WM_SETFOCUS);
-  // The native HWND reports focus on tab and grid entry. The grid provider still supplies the current cell.
-  lPublishFocus := lIsFocusMessage and not fProviderIsGrid and not (fControl is TPageControl);
-  if lPublishFocus and (aMessage.Msg = CM_ENTER) and (fControl <> nil) and
-    (fProvider = fRootProvider) then
+  lIsComboNotification := (aMessage.Msg = CN_COMMAND) and (fControl is TCustomCombo);
+  // The embedded edit can gain or lose focus without a focus message on the combo's own HWND.
+  if lIsBlurMessage or ((aMessage.Msg = WM_KILLFOCUS) and not OwnsFocusWindow(HWND(aMessage.WParam))) or
+    (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_KILLFOCUS) and not OwnsFocusWindow(GetFocus)) then
   begin
-    // VCL sends CM_ENTER along the entire path to the control receiving focus.
+    fFocusPublished := False;
+  end;
+  lIsFocusMessage := (aMessage.Msg = CM_ENTER) or (aMessage.Msg = WM_SETFOCUS) or
+    (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_SETFOCUS) and OwnsFocusWindow(GetFocus));
+  lFocusBefore := 0;
+  lPublishFocus := lIsFocusMessage and not fProviderIsGrid;
+  lPublishGroupEntry := False;
+  if lIsFocusMessage then
+  begin
+    lFocusBefore := GetFocus;
+    if (aMessage.Msg = WM_SETFOCUS) and OwnsFocusWindow(lFocusBefore) and
+      not OwnsFocusWindow(HWND(aMessage.WParam)) then
+    begin
+      fFocusPublished := False;
+    end;
+  end;
+  lPublishFocus := lPublishFocus and not fFocusPublished;
+  if lPublishFocus and (aMessage.Msg = CM_ENTER) and (fControl <> nil) then
+  begin
+    // VCL sends CM_ENTER only to the newly entered part of the ancestor path.
     lFocusTarget := Screen.ActiveControl;
     if (lFocusTarget <> fControl) and fControl.ContainsControl(lFocusTarget) then
     begin
       lPublishFocus := False;
+      lPublishGroupEntry := (lFocusTarget is TRadioButton) and (lFocusTarget.Parent is TCustomGroupBox) and
+        lFocusTarget.HandleAllocated and (lFocusBefore = lFocusTarget.Handle) and (fProvider <> nil) and
+        ProviderUsesHoverFocusEvent(fProvider);
     end;
+  end;
+  if lPublishFocus and ((fControl is TCustomTabControl) or (fControl is TCustomListBox)) then
+  begin
+    // Native entry identifies the selected tab or list item by an MSAA child ID.
+    lPublishFocus := FrameworkOwnsControlWindow;
   end;
   lIsGridNavigationMessage := fProviderIsGrid and (aMessage.Msg = WM_KEYDOWN) and
     IsGridNavigationKey(aMessage.WParam);
@@ -4271,7 +4316,7 @@ begin
   begin
     lOldSelectedRadio := nil;
   end;
-  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lIsBlurMessage or lPublishFocus or
+  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
     lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or lIsListBoxSelectionMessage or
     lIsRadioNavigationMessage;
   lHasPostMessageWork := lHasNonHoverPostMessageWork or lIsMouseMoveMessage;
@@ -4290,6 +4335,7 @@ begin
     end;
     if aMessage.Msg = WM_NCDESTROY then
     begin
+      fFocusPublished := False;
       RefreshProviderWindowHandle(0);
     end;
     if lDestroyedHwnd <> 0 then
@@ -4301,6 +4347,10 @@ begin
     begin
       NotifyListBoxSelectionMayHaveChanged;
     end;
+  end;
+  if lIsBlurMessage then
+  begin
+    fLastFocusAnnouncement := '';
   end;
   if (fFormHook <> nil) and (fProvider <> nil) and
     (RuntimePropertyDirtyingMessage(aMessage.Msg) or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED))) and
@@ -4315,10 +4365,28 @@ begin
   end;
   if (not fPassive) and (fControl <> nil) and (fProvider <> nil) and lHasPostMessageWork then
   begin
-    if lPublishFocus and NativeFocusUsesOnlyNativeStateEvents then
+    if lPublishGroupEntry then
     begin
-      RaiseFocusChanged;
+      // Grouped radios use their own announcement. Native focus on other children can announce the ancestry.
+      if (lFocusBefore <> 0) and (lFocusBefore = GetFocus) then
+      begin
+        RaiseProviderAnnouncement(fProvider, 'vcl-group-entry', fApi);
+      end;
       Exit;
+    end;
+    if lPublishFocus then
+    begin
+      // A nested CM_ENTER may have published already, or a VCL handler may have redirected the native focus.
+      if fFocusPublished or ((lFocusBefore <> GetFocus) and not OwnsFocusWindow(GetFocus)) then
+      begin
+        Exit;
+      end;
+      fFocusPublished := True;
+      if NativeFocusUsesOnlyNativeStateEvents then
+      begin
+        RaiseFocusChanged;
+        Exit;
+      end;
     end;
 
     if lIsMouseMoveMessage then
@@ -4401,11 +4469,6 @@ begin
       if lIsMouseMoveMessage then
       begin
         MaybeRaiseProviderHover(lMouseParam, lHoverClientsKnown, lHoverClientsListening);
-      end;
-
-      if lIsBlurMessage then
-      begin
-        fLastFocusAnnouncement := '';
       end;
 
       if lPublishFocus then

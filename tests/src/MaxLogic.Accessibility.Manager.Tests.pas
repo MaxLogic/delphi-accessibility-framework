@@ -11,6 +11,14 @@ type
   TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
     ioInstallFormWithApplication);
 
+  TFocusEntryCase = (
+    feTabControl, feGroupBox, feGroupBoxChild, feRadioGroup, feNestedRadioGroup,
+    feEdit, feLabeledEdit, feComboBox, feButton, feBitBtn,
+    feMemo, feListBox, feCheckListBox, feCheckBox, feRadioButton,
+    fePanel, fePanelChild, feTabSheetChild, feToolBar, feStatusBar,
+    feTabControlChild, feFrameChild, feOwnedTabControl, feStockTabControl, fePageControl,
+    feStringGrid, feAdvStringGrid, feStaticText, feActionToolBar, feDrawGrid);
+
   [TestFixture]
   [Category('AccessibilityManager')]
   TAccessibilityManagerTests = class
@@ -346,6 +354,55 @@ type
     [TestCase('Panel itself', 'false')]
     procedure FormInstallPublishesContainerFocusOnlyWhenItIsTheTarget(aFocusGrid: Boolean);
     [Test]
+    [Category('A11y175Focus,A11y175Fix1')]
+    [TestCase('Tab control with adapter', 'feTabControl,0,0')]
+    [TestCase('Group box itself', 'feGroupBox,1,1')]
+    [TestCase('Grouped radio button', 'feGroupBoxChild,1,1')]
+    [TestCase('Radio group item', 'feRadioGroup,1,1')]
+    [TestCase('Radio group item in group box', 'feNestedRadioGroup,1,1')]
+    [TestCase('Edit', 'feEdit,1,1')]
+    [TestCase('Labeled edit', 'feLabeledEdit,1,1')]
+    [TestCase('Combo box', 'feComboBox,1,1')]
+    [TestCase('Button', 'feButton,1,1')]
+    [TestCase('Bit button', 'feBitBtn,1,1')]
+    [TestCase('Memo', 'feMemo,1,1')]
+    [TestCase('Native list box', 'feListBox,0,0')]
+    [TestCase('Native check list box', 'feCheckListBox,0,0')]
+    [TestCase('Preserved check box', 'feCheckBox,1,0')]
+    [TestCase('Preserved standalone radio button', 'feRadioButton,1,0')]
+    [TestCase('Panel itself', 'fePanel,1,1')]
+    [TestCase('Edit inside panel', 'fePanelChild,1,1')]
+    [TestCase('Edit inside tab sheet', 'feTabSheetChild,1,1')]
+    [TestCase('Toolbar', 'feToolBar,1,1')]
+    [TestCase('Status bar', 'feStatusBar,1,1')]
+    [TestCase('Edit inside tab control', 'feTabControlChild,1,1')]
+    [TestCase('Edit inside frame', 'feFrameChild,1,1')]
+    [TestCase('Framework-owned tab control', 'feOwnedTabControl,1,1')]
+    [TestCase('Stock tab control', 'feStockTabControl,0,0')]
+    [TestCase('Page control', 'fePageControl,0,0')]
+    [TestCase('String grid', 'feStringGrid,0,0')]
+    [TestCase('Opt-in TMS grid', 'feAdvStringGrid,0,0')]
+    [TestCase('Native static text', 'feStaticText,0,0')]
+    [TestCase('Native action toolbar', 'feActionToolBar,0,0')]
+    [TestCase('Stock draw grid', 'feDrawGrid,0,0')]
+    procedure FormInstallPublishesFocusOncePerEntry(aCase: TFocusEntryCase;
+      aExpectedWinEvents, aExpectedUiaEvents: Integer);
+    [Test]
+    [Category('A11y175Fix1')]
+    [TestCase('Group box', 'False')]
+    [TestCase('Radio group', 'True')]
+    procedure FormInstallAnnouncesGroupOnEntryFromOutside(aRadioGroup: Boolean);
+    [Test]
+    [Category('A11y175Fix1')]
+    [TestCase('Nested groups', 'True')]
+    [TestCase('Group on a tab sheet', 'False')]
+    procedure FormInstallAnnouncesGroupsAlongFocusPath(aNested: Boolean);
+    [Test]
+    [Category('A11y175Fix1')]
+    [TestCase('OnExit', 'True')]
+    [TestCase('OnEnter', 'False')]
+    procedure FormInstallRejectsRedirectedFocus(aOnExit: Boolean);
+    [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     procedure FormInstallExposesPageControlTabHeadersThroughMsaaFormProvider;
     [Test]
@@ -543,8 +600,8 @@ uses
   System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Math,
   System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
-  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids,
-  Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
+  Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
+  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
   AdvGrid,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
@@ -635,6 +692,10 @@ type
     function LastNotificationProcessing: NotificationProcessing;
     function LastNotificationProvider: IRawElementProviderSimple;
     function LastNotificationText: string;
+    function PreviousNotificationText: string;
+    procedure RecordNotificationTexts(aTexts: TList<string>);
+    procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
+    function WatchedFocusCalls: Integer;
     function LastWParam: WPARAM;
     function LabeledByPropertyChangedCalls: Integer;
     function LastLabeledByNewValue: OleVariant;
@@ -675,6 +736,10 @@ type
     fLastNotificationProcessing: NotificationProcessing;
     fLastNotificationProvider: IRawElementProviderSimple;
     fLastNotificationText: string;
+    fPreviousNotificationText: string;
+    fRecordedNotificationTexts: TList<string>;
+    fWatchedFocusProvider: IRawElementProviderSimple;
+    fWatchedFocusCalls: Integer;
     fLabeledByPropertyChangedCalls: Integer;
     fLastLabeledByNewValue: OleVariant;
     fLastLabeledByOldValue: OleVariant;
@@ -709,6 +774,10 @@ type
     function LastNotificationProcessing: NotificationProcessing;
     function LastNotificationProvider: IRawElementProviderSimple;
     function LastNotificationText: string;
+    function PreviousNotificationText: string;
+    procedure RecordNotificationTexts(aTexts: TList<string>);
+    procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
+    function WatchedFocusCalls: Integer;
     function LabeledByPropertyChangedCalls: Integer;
     function LastLabeledByNewValue: OleVariant;
     function LastLabeledByOldValue: OleVariant;
@@ -763,18 +832,30 @@ type
     ['{1E3DBEBB-AB58-4B83-B10A-C7B7C5051814}']
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
+    function FocusCount: Integer;
+    function LastFocusHwnd: HWND;
+    procedure WatchFocus(aHwnd: HWND);
+    function WatchedFocusCount: Integer;
   end;
 
   TWinEventRecorder = class(TInterfacedObject, IAccessibilityWinEventSink, IWinEventRecorder)
   private
     fCalls: Integer;
+    fFocusCount: Integer;
     fLastChildId: Cardinal;
+    fLastFocusHwnd: HWND;
+    fWatchedFocusHwnd: HWND;
+    fWatchedFocusCount: Integer;
     fLastEvent: DWORD;
     fLastHwnd: HWND;
     fLastObjectId: Cardinal;
   public
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
+    function FocusCount: Integer;
+    function LastFocusHwnd: HWND;
+    procedure WatchFocus(aHwnd: HWND);
+    function WatchedFocusCount: Integer;
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     property Calls: Integer read fCalls;
     property LastChildId: Cardinal read fLastChildId;
@@ -1210,6 +1291,25 @@ type
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
   end;
 
+  TFocusOwnedTabAdapter = class(TAdditionalPanelAdapter, IAccessibilityVclProviderAdapter)
+  public
+    function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
+      const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+  end;
+
+  TFocusTransitionProbe = class
+  private
+    fTarget: TWinControl;
+    fModalResultCount: Integer;
+    fRedirects: Integer;
+  public
+    constructor Create(aTarget: TWinControl);
+    procedure CloseModal(aSender: TObject);
+    procedure RedirectFocus(aSender: TObject);
+    property ModalResultCount: Integer read fModalResultCount;
+    property Redirects: Integer read fRedirects;
+  end;
+
   TLyingRadioGroupAdapter = class(TInterfacedObject, IAccessibilityControlAdapter, IAccessibilityVclProviderAdapter)
   public
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
@@ -1400,9 +1500,39 @@ begin
     (fLastObjectId = Cardinal(OBJID_CLIENT)) and (fLastChildId = CHILDID_SELF);
 end;
 
+function TWinEventRecorder.FocusCount: Integer;
+begin
+  Result := fFocusCount;
+end;
+
+function TWinEventRecorder.LastFocusHwnd: HWND;
+begin
+  Result := fLastFocusHwnd;
+end;
+
+procedure TWinEventRecorder.WatchFocus(aHwnd: HWND);
+begin
+  fWatchedFocusHwnd := aHwnd;
+  fWatchedFocusCount := 0;
+end;
+
+function TWinEventRecorder.WatchedFocusCount: Integer;
+begin
+  Result := fWatchedFocusCount;
+end;
+
 procedure TWinEventRecorder.NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
 begin
   Inc(fCalls);
+  if aEvent = EVENT_OBJECT_FOCUS then
+  begin
+    Inc(fFocusCount);
+    fLastFocusHwnd := aHwnd;
+    if aHwnd = fWatchedFocusHwnd then
+    begin
+      Inc(fWatchedFocusCount);
+    end;
+  end;
   fLastEvent := aEvent;
   fLastHwnd := aHwnd;
   fLastObjectId := aObjectId;
@@ -3142,6 +3272,27 @@ begin
   Result := fLastNotificationProvider;
 end;
 
+procedure TManagerTestUiaApi.RecordNotificationTexts(aTexts: TList<string>);
+begin
+  fRecordedNotificationTexts := aTexts;
+end;
+
+procedure TManagerTestUiaApi.WatchFocusProvider(const aProvider: IRawElementProviderSimple);
+begin
+  fWatchedFocusProvider := aProvider;
+  fWatchedFocusCalls := 0;
+end;
+
+function TManagerTestUiaApi.WatchedFocusCalls: Integer;
+begin
+  Result := fWatchedFocusCalls;
+end;
+
+function TManagerTestUiaApi.PreviousNotificationText: string;
+begin
+  Result := fPreviousNotificationText;
+end;
+
 function TManagerTestUiaApi.LastNotificationText: string;
 begin
   Result := fLastNotificationText;
@@ -3218,6 +3369,11 @@ begin
   Inc(fEventCalls);
   fLastEventProvider := aProvider;
   fLastEventId := aEventId;
+  if (fWatchedFocusProvider <> nil) and (aProvider = fWatchedFocusProvider) and
+    (aEventId = UIA_AutomationFocusChangedEventId) then
+  begin
+    Inc(fWatchedFocusCalls);
+  end;
   Result := S_OK;
 end;
 
@@ -3245,7 +3401,12 @@ begin
   Inc(fNotificationCalls);
   fLastNotificationProcessing := aNotificationProcessing;
   fLastNotificationProvider := aProvider;
+  fPreviousNotificationText := fLastNotificationText;
   fLastNotificationText := aDisplayString;
+  if fRecordedNotificationTexts <> nil then
+  begin
+    fRecordedNotificationTexts.Add(aDisplayString);
+  end;
   if (fWatchPoint = rpNotification) and Assigned(fOnActionMenuReentry) then
   begin
     fOnActionMenuReentry;
@@ -3363,6 +3524,34 @@ function TAdditionalPanelAdapter.CreateInfo(aControl: TControl; const aFallback:
   TAccessibilityControlInfo;
 begin
   Result := TAccessibilityControlInfo.Include(aControl, 'Additional panel', aFallback.HelpText);
+end;
+
+function TFocusOwnedTabAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer;
+  const aName, aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+begin
+  Result := TTestVclControlProvider.Create(aControl, aRuntimeId, UIA_TabControlTypeId, aName, aHelpText, aApi) as
+    IAccessibilityProviderNode;
+end;
+
+constructor TFocusTransitionProbe.Create(aTarget: TWinControl);
+begin
+  inherited Create;
+  fTarget := aTarget;
+end;
+
+procedure TFocusTransitionProbe.CloseModal(aSender: TObject);
+begin
+  Inc(fModalResultCount);
+  PostMessage((aSender as TForm).Handle, WM_CLOSE, 0, 0);
+end;
+
+procedure TFocusTransitionProbe.RedirectFocus(aSender: TObject);
+begin
+  Inc(fRedirects);
+  if fRedirects = 1 then
+  begin
+    fTarget.SetFocus;
+  end;
 end;
 
 procedure RegisterAdditionalPanelAdapter(const aRegistry: IAccessibilityAdapterRegistry);
@@ -10864,6 +11053,434 @@ begin
   end;
 end;
 
+procedure AssertFocusEntry(const aApi: IManagerTestUiaApi; const aWinEvents: IWinEventRecorder;
+  aTarget: TWinControl; aExpectedWinEvents, aExpectedUiaEvents: Integer);
+begin
+  Assert.AreEqual(aExpectedWinEvents, aWinEvents.FocusCount, 'Framework MSAA focus events');
+  Assert.AreEqual(aExpectedUiaEvents, aApi.EventCalls, 'Framework UIA focus events');
+  if aExpectedWinEvents > 0 then
+  begin
+    Assert.AreEqual<HWND>(aTarget.Handle, aWinEvents.LastFocusHwnd);
+  end;
+  if aExpectedUiaEvents > 0 then
+  begin
+    Assert.AreEqual(UIA_AutomationFocusChangedEventId, aApi.LastEventId);
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallPublishesFocusOncePerEntry(aCase: TFocusEntryCase;
+  aExpectedWinEvents, aExpectedUiaEvents: Integer);
+const
+  cClasses: array[TFocusEntryCase] of TWinControlClass = (
+    TTabControl, TGroupBox, TGroupBox, TRadioGroup, TGroupBox,
+    TEdit, TLabeledEdit, TComboBox, TButton, TBitBtn,
+    TMemo, TListBox, TCheckListBox, TCheckBox, TRadioButton,
+    TPanel, TPanel, TPageControl, TToolBar, TStatusBar,
+    TTabControl, TFrame, TTabControl, TTabControl, TPageControl,
+    TStringGrid, TAdvStringGrid, TStaticText, TActionToolBar, TDrawGrid);
+var
+  lAccessible: IAccessible;
+  lAnchor: TEdit;
+  lApi: IManagerTestUiaApi;
+  lControl: TWinControl;
+  lFocusedWindow: HWND;
+  lForm: TForm;
+  lModal: TForm;
+  lModalReturnNotifications: Integer;
+  lOutsideReturnNotifications: Integer;
+  lOutside: TForm;
+  lProbe: TFocusTransitionProbe;
+  lRadioButton: TRadioButton;
+  lRadioGroup: TRadioGroup;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lTab: TTabSheet;
+  lTabControl: TTabControl;
+  lTarget: TWinControl;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+  lForm := TForm.Create(nil);
+  lOutside := nil;
+  lModal := nil;
+  lProbe := nil;
+  try
+    lAnchor := TEdit.Create(lForm);
+    lAnchor.Parent := lForm;
+    lAnchor.Text := 'Focus anchor';
+    lControl := cClasses[aCase].Create(lForm);
+    lControl.Parent := lForm;
+    lControl.Hint := 'Focus entry help';
+
+    case aCase of
+      TFocusEntryCase.feGroupBoxChild:
+        begin
+          lRadioButton := TRadioButton.Create(lForm);
+          lRadioButton.Parent := lControl;
+          lRadioButton.Caption := 'Compact';
+          lTarget := lRadioButton;
+        end;
+      TFocusEntryCase.feNestedRadioGroup:
+        begin
+          lTarget := TRadioGroup.Create(lForm);
+          lTarget.Parent := lControl;
+        end;
+      TFocusEntryCase.fePanelChild, TFocusEntryCase.feFrameChild, TFocusEntryCase.feTabControlChild:
+        begin
+          lControl.TabStop := False;
+          lTarget := TEdit.Create(lForm);
+          lTarget.Parent := lControl;
+        end;
+      TFocusEntryCase.feTabSheetChild:
+        begin
+          lTab := TTabSheet.Create(lForm);
+          lTab.Caption := 'Orders';
+          lTab.PageControl := lControl as TPageControl;
+          lTarget := TEdit.Create(lForm);
+          lTarget.Parent := lTab;
+        end;
+      TFocusEntryCase.fePageControl:
+        begin
+          lTab := TTabSheet.Create(lForm);
+          lTab.Caption := 'Orders';
+          lTab.PageControl := lControl as TPageControl;
+          lTarget := lControl;
+        end;
+    else
+      lTarget := lControl;
+    end;
+
+    if lTarget is TRadioGroup then
+    begin
+      lRadioGroup := TRadioGroup(lTarget);
+      lRadioGroup.Caption := 'Density';
+      lRadioGroup.Items.Add('Comfortable');
+      lRadioGroup.ItemIndex := 0;
+      lTarget := lRadioGroup.Buttons[0];
+    end;
+    lTarget.Hint := 'Focus target help';
+    lTarget.TabStop := True;
+    lTarget.HandleNeeded;
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aCase = TFocusEntryCase.feAdvStringGrid then
+    begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    if aCase in [TFocusEntryCase.feTabControl, TFocusEntryCase.feOwnedTabControl,
+      TFocusEntryCase.feStockTabControl] then
+    begin
+      lTabControl := lControl as TTabControl;
+      lTabControl.Tabs.Add('Overview');
+      lTabControl.TabIndex := 0;
+      if aCase = TFocusEntryCase.feOwnedTabControl then
+      begin
+        lRegistry.RegisterAdapter(TTabControl, TFocusOwnedTabAdapter.Create);
+      end else if aCase = TFocusEntryCase.feTabControl then
+      begin
+        lRegistry.RegisterAdapter(TTabControl, TAdditionalPanelAdapter.Create);
+      end;
+    end;
+
+    lOutside := TForm.CreateNew(nil);
+    lOutside.HandleNeeded;
+    lModal := TForm.CreateNew(nil);
+    lProbe := TFocusTransitionProbe.Create(lTarget);
+    lModal.OnShow := lProbe.CloseModal;
+    lForm.ActiveControl := lAnchor;
+    lForm.Show;
+    Assert.AreEqual<HWND>(lAnchor.Handle, GetFocus, 'Initial VCL focus');
+    TAccessibilityManager.Install(lForm, lRegistry);
+
+    lTarget.SetFocus;
+    Assert.IsTrue(lTarget.Focused, 'Initial native focus must reach the target');
+    AssertFocusEntry(lApi, lWinEvents, lTarget, aExpectedWinEvents, aExpectedUiaEvents);
+
+    if aCase in [TFocusEntryCase.feEdit, TFocusEntryCase.feComboBox] then
+    begin
+      Assert.AreEqual(1, lApi.NotificationCalls, 'Initial entry publishes the hint');
+    end;
+    lFocusedWindow := GetFocus;
+    if aCase = TFocusEntryCase.feComboBox then
+    begin
+      Assert.IsTrue(IsChild(lTarget.Handle, lFocusedWindow), 'Editable combo focus belongs to its embedded edit');
+    end;
+    Winapi.Windows.SetFocus(lOutside.Handle);
+    Assert.AreEqual<HWND>(lOutside.Handle, GetFocus, 'Focus really left the original form');
+    Winapi.Windows.SetFocus(lFocusedWindow);
+    Assert.IsTrue(lTarget.Focused, 'Native focus must return to the target');
+    lOutsideReturnNotifications := lApi.NotificationCalls;
+    AssertFocusEntry(lApi, lWinEvents, lTarget, 2 * aExpectedWinEvents, 2 * aExpectedUiaEvents);
+
+    Assert.AreEqual(0, lProbe.ModalResultCount, 'Modal has not opened yet');
+    lModal.ShowModal;
+    Assert.AreEqual(1, lProbe.ModalResultCount, 'Modal showed and posted its own close');
+    Assert.IsTrue(lTarget.Focused, 'Closing the modal must restore native focus');
+    lModalReturnNotifications := lApi.NotificationCalls;
+    AssertFocusEntry(lApi, lWinEvents, lTarget, 3 * aExpectedWinEvents, 3 * aExpectedUiaEvents);
+    if aCase in [TFocusEntryCase.feEdit, TFocusEntryCase.feComboBox] then
+    begin
+      Assert.IsTrue((lOutsideReturnNotifications = 1) and (lModalReturnNotifications = 1),
+        Format('Hint notification totals must stay at 1 after both returns (outside=%d, modal=%d).',
+          [lOutsideReturnNotifications, lModalReturnNotifications]));
+    end;
+
+    if aCase = TFocusEntryCase.feOwnedTabControl then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lTarget.Perform(WM_GETOBJECT, 17, UiaRootObjectId));
+      lAccessible := RepeatedMsaaAccessibleFromControl(lTarget);
+      Assert.AreEqual('Additional panel', AccessibleName(lAccessible));
+    end;
+  finally
+    lModal.Free;
+    lProbe.Free;
+    lOutside.Free;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallAnnouncesGroupOnEntryFromOutside(aRadioGroup: Boolean);
+var
+  lAnchor: TEdit;
+  lApi: IManagerTestUiaApi;
+  lGroupBox: TGroupBox;
+  lRadio: TRadioButton;
+  lSecond: TWinControl;
+  lFirst: TWinControl;
+  lForm: TForm;
+  lGroup: TCustomGroupBox;
+  lLookup: IAccessibilityVclProviderLookup;
+  lParentFragment: IRawElementProviderFragment;
+  lRadioProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+  lRadioGroup: TRadioGroup;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    lAnchor := TEdit.Create(lForm);
+    lAnchor.Parent := lForm;
+    lAnchor.Text := 'Anchor';
+    if aRadioGroup then
+    begin
+      lRadioGroup := TRadioGroup.Create(lForm);
+      lRadioGroup.Parent := lForm;
+      lRadioGroup.Caption := 'Choices';
+      lRadioGroup.Items.Add('First choice');
+      lRadioGroup.Items.Add('Second choice');
+      lRadioGroup.ItemIndex := 0;
+      lGroup := lRadioGroup;
+      lFirst := lRadioGroup.Buttons[0];
+      lSecond := lRadioGroup.Buttons[1];
+    end else begin
+      lGroupBox := TGroupBox.Create(lForm);
+      lGroupBox.Parent := lForm;
+      lGroupBox.Caption := 'Choices';
+      lGroup := lGroupBox;
+      lRadio := TRadioButton.Create(lForm);
+      lRadio.Parent := lGroup;
+      lRadio.Caption := 'First choice';
+      lFirst := lRadio;
+      lRadio := TRadioButton.Create(lForm);
+      lRadio.Parent := lGroup;
+      lRadio.Caption := 'Second choice';
+      lSecond := lRadio;
+    end;
+    lGroup.Hint := 'Choose a mode';
+    lForm.ActiveControl := lAnchor;
+    lForm.Show;
+
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lWinEvents := TWinEventRecorder.Create;
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+    TAccessibilityManager.Install(lForm);
+
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lFirst, lRadioProvider));
+    Assert.AreEqual(S_OK, FragmentFromSimple(lRadioProvider).Navigate(NavigateDirection_Parent, lParentFragment));
+    Assert.AreEqual(UIA_GroupControlTypeId, ProviderIntProperty(lParentFragment, UIA_ControlTypePropertyId));
+    Assert.AreEqual('Choices', ProviderStringProperty(lParentFragment, UIA_NamePropertyId));
+    Assert.AreEqual('Choose a mode', ProviderStringProperty(lParentFragment, UIA_HelpTextPropertyId));
+
+    lFirst.SetFocus;
+    Assert.AreEqual<HWND>(lFirst.Handle, GetFocus);
+    Assert.AreEqual(2, lApi.NotificationCalls, 'Entry publishes group context and the target');
+    Assert.AreEqual('Choices. Choose a mode', lApi.PreviousNotificationText);
+    Assert.AreEqual('First choice', lApi.LastNotificationText);
+    AssertFocusEntry(lApi, lWinEvents, lFirst, 1, 1);
+
+    lSecond.SetFocus;
+    Assert.AreEqual<HWND>(lSecond.Handle, GetFocus);
+    Assert.AreEqual(3, lApi.NotificationCalls, 'Moving inside the group only publishes the target');
+    Assert.AreEqual('Second choice', lApi.LastNotificationText);
+    AssertFocusEntry(lApi, lWinEvents, lSecond, 2, 2);
+
+    lAnchor.SetFocus;
+    lSecond.SetFocus;
+    Assert.AreEqual(6, lApi.NotificationCalls, 'Re-entry publishes the group again');
+    Assert.AreEqual('Choices. Choose a mode', lApi.PreviousNotificationText);
+    Assert.AreEqual('Second choice', lApi.LastNotificationText);
+    AssertFocusEntry(lApi, lWinEvents, lSecond, 4, 4);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallAnnouncesGroupsAlongFocusPath(aNested: Boolean);
+var
+  lAnchor: TEdit;
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lGroup: TGroupBox;
+  lInnerGroup: TRadioGroup;
+  lNotifications: TList<string>;
+  lPages: TPageControl;
+  lRadio: TRadioButton;
+  lTab: TTabSheet;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lWinEvents := TWinEventRecorder.Create;
+  lForm := TForm.Create(nil);
+  lNotifications := TList<string>.Create;
+  try
+    lAnchor := TEdit.Create(lForm);
+    lAnchor.Parent := lForm;
+    lAnchor.Text := 'Outside';
+    lGroup := TGroupBox.Create(lForm);
+    lGroup.Parent := lForm;
+    lGroup.Caption := 'Options';
+    lGroup.Hint := 'Choose settings';
+    if aNested then
+    begin
+      lInnerGroup := TRadioGroup.Create(lForm);
+      lInnerGroup.Parent := lGroup;
+      lInnerGroup.Caption := 'Density';
+      lInnerGroup.Hint := 'Choose a layout';
+      lInnerGroup.Items.Add('Compact');
+      lInnerGroup.ItemIndex := 0;
+      lRadio := lInnerGroup.Buttons[0];
+    end else begin
+      lPages := TPageControl.Create(lForm);
+      lPages.Parent := lForm;
+      lTab := TTabSheet.Create(lForm);
+      lTab.Caption := 'Settings page';
+      lTab.PageControl := lPages;
+      lPages.ActivePage := lTab;
+      lGroup.Parent := lTab;
+      lRadio := TRadioButton.Create(lForm);
+      lRadio.Parent := lGroup;
+      lRadio.Caption := 'Compact';
+    end;
+
+    lForm.ActiveControl := lAnchor;
+    lForm.Show;
+    Assert.AreEqual<HWND>(lAnchor.Handle, GetFocus, 'Initial focus is outside the groups');
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+    TAccessibilityManager.Install(lForm);
+    lApi.RecordNotificationTexts(lNotifications);
+
+    lRadio.SetFocus;
+    Assert.AreEqual<HWND>(lRadio.Handle, GetFocus);
+    AssertFocusEntry(lApi, lWinEvents, lRadio, 1, 1);
+    if aNested then
+    begin
+      Assert.AreEqual<NativeInt>(3, lNotifications.Count);
+      Assert.AreEqual('Density. Choose a layout', lNotifications[1]);
+    end else begin
+      Assert.AreEqual<NativeInt>(2, lNotifications.Count);
+    end;
+    Assert.AreEqual('Options. Choose settings', lNotifications[0]);
+    Assert.AreEqual('Compact', lNotifications.Last);
+  finally
+    lApi.RecordNotificationTexts(nil);
+    lNotifications.Free;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallRejectsRedirectedFocus(aOnExit: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lFirst: TEdit;
+  lFirstProvider: IRawElementProviderSimple;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TFocusTransitionProbe;
+  lRoot: IRawElementProviderSimple;
+  lSecond: TEdit;
+  lSecondProvider: IRawElementProviderSimple;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  lProbe := nil;
+  try
+    lFirst := TEdit.Create(lForm);
+    lFirst.Parent := lForm;
+    lFirst.Text := 'First value';
+    lSecond := TEdit.Create(lForm);
+    lSecond.Parent := lForm;
+    lSecond.Text := 'Second value';
+    lForm.ActiveControl := lFirst;
+    lForm.Show;
+    Assert.AreEqual<HWND>(lFirst.Handle, GetFocus);
+    lProbe := TFocusTransitionProbe.Create(lFirst);
+    if aOnExit then
+    begin
+      lFirst.OnExit := lProbe.RedirectFocus;
+    end else begin
+      lSecond.OnEnter := lProbe.RedirectFocus;
+    end;
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lWinEvents := TWinEventRecorder.Create;
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lFirst, lFirstProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lSecond, lSecondProvider));
+    lApi.WatchFocusProvider(lSecondProvider);
+    lWinEvents.WatchFocus(lSecond.Handle);
+
+    lForm.Perform(CM_DIALOGKEY, VK_TAB, 0);
+    Assert.AreEqual(1, lProbe.Redirects);
+    Assert.AreEqual<HWND>(lFirst.Handle, GetFocus, 'The VCL redirected focus to the first edit');
+    Assert.AreEqual(0, lWinEvents.WatchedFocusCount, 'The abandoned target must publish no MSAA focus');
+    Assert.AreEqual(0, lApi.WatchedFocusCalls, 'The abandoned target must publish no UIA focus');
+    AssertFocusEntry(lApi, lWinEvents, lFirst, 1, 1);
+    Assert.IsTrue(lApi.LastEventProvider = lFirstProvider, 'The redirected target publishes UIA focus');
+
+    lFirst.OnExit := nil;
+    lSecond.OnEnter := nil;
+    lForm.Perform(CM_DIALOGKEY, VK_TAB, 0);
+    Assert.AreEqual<HWND>(lSecond.Handle, GetFocus, 'The next Tab entry reaches the second edit');
+    Assert.AreEqual(1, lWinEvents.WatchedFocusCount, 'The successful Tab must publish MSAA focus');
+    Assert.AreEqual(1, lApi.WatchedFocusCalls, 'The successful Tab must publish UIA focus');
+    AssertFocusEntry(lApi, lWinEvents, lSecond, 2, 2);
+    Assert.IsTrue(lApi.LastEventProvider = lSecondProvider);
+  finally
+    lForm.Free;
+    lProbe.Free;
+    ResetManager;
+  end;
+end;
+
 procedure TAccessibilityManagerTests.FormInstallExposesPageControlTabHeadersThroughUiaFormProvider;
 var
   lForm: TForm;
@@ -10996,6 +11613,7 @@ begin
     lTabAccessible := ManagerMsaaPageControlTab(lAccessible, lPageControl, lTab);
     TAccessibilityManager.Uninstall;
     AssertMsaaAccessibleDisconnected(lTabAccessible);
+    AssertMsaaAccessibleDisconnected(lAccessible);
   finally
     lTabAccessible := nil;
     lAccessible := nil;
@@ -13291,7 +13909,8 @@ begin
 
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.IsTrue(lSecondRadio.Checked);
-    AssertInteractionFanout(lMetrics, 'grouped radio selection', Fanout(2, 1, 0, 1, 1, 2, 3));
+    // The framework emits one focus WinEvent and two state WinEvents in this click sequence.
+    AssertInteractionFanout(lMetrics, 'grouped radio selection', Fanout(1, 1, 0, 1, 1, 1, 2));
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lForm.Free;

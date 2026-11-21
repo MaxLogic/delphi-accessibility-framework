@@ -605,6 +605,7 @@ begin
     RequireProvider(lNestedFragment, UIA_TextControlTypeId, 'Nested value', '', 'flattened panel child label');
     RequireProvider(lGraphicFragment, UIA_TextControlTypeId, 'Custom graphic', 'Graphic help', 'graphic-control');
 
+    lForm.Show;
     lPattern := PatternProvider(lRunFragment, UIA_InvokePatternId);
     Require(Supports(lPattern, IInvokeProvider, lInvoke), 'Run speed-button does not expose Invoke.');
     Require(lInvoke.Invoke = S_OK, 'Run speed-button Invoke failed.');

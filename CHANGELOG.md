@@ -2,6 +2,7 @@
 
 ## 2026-11-21
 ### Fixed
+- MSAA and UI Automation clients can now activate non-windowed speed and tool buttons, including the demo's Balloon button, and windowed buttons reached through the framework's MSAA wrapper.
 - The demo's Queue combo box now uses a windowed label so NVDA can announce its name on keyboard focus.
 
 ## 2026-11-20

@@ -1040,6 +1040,7 @@ begin
     lToggleButton.Down := False;
     lToggleButton.Enabled := False;
     lToggleButton.Parent := lForm;
+    lForm.Show;
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lInvokeFragment := FirstChildFragment(lProvider);
@@ -1047,23 +1048,23 @@ begin
 
     lPattern := ProviderPattern(lInvokeFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
-    lInvoke.Invoke;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lInvoke.Invoke);
     Assert.AreEqual(0, lRunButton.ClickCalls);
 
     lPattern := ProviderPattern(lToggleFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
-    lInvoke.Invoke;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lInvoke.Invoke);
     Assert.AreEqual(0, lToggleButton.ClickCalls);
     Assert.IsFalse(lToggleButton.Down);
 
     lPattern := ProviderPattern(lToggleFragment, UIA_TogglePatternId);
     Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle));
-    lToggle.Toggle;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
     Assert.AreEqual(0, lToggleButton.ClickCalls);
     Assert.IsFalse(lToggleButton.Down);
 
     lToggleButton.Down := True;
-    lToggle.Toggle;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
     Assert.AreEqual(0, lToggleButton.ClickCalls);
     Assert.IsTrue(lToggleButton.Down);
   finally
@@ -3066,6 +3067,7 @@ begin
     Assert.AreEqual(UIA_ButtonControlTypeId, ProviderIntProperty(lButtonFragment, UIA_ControlTypePropertyId));
     Assert.AreEqual(Integer(lButton.Handle), Integer(ProviderNativeWindowHandle(lButtonFragment)));
 
+    lForm.Show;
     lPattern := ProviderPattern(lButtonFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     Assert.AreEqual(S_OK, lInvoke.Invoke);
@@ -3358,6 +3360,7 @@ begin
     AssertNamedControlType(lProvider.FragmentProvider, 'Command toolbar', UIA_ToolBarControlTypeId);
     AssertNamedControlType(lProvider.FragmentProvider, 'Open record', UIA_ButtonControlTypeId);
     lToolButtonFragment := FindDescendantByName(lProvider.FragmentProvider, 'Open record');
+    lForm.Show;
     lPattern := ProviderPattern(lToolButtonFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke), 'Open record should support InvokePattern.');
     Assert.AreEqual(S_OK, lInvoke.Invoke);
@@ -3640,6 +3643,7 @@ begin
     lInvokeFragment := FirstChildFragment(lProvider);
     lToggleFragment := NextSiblingFragment(lInvokeFragment);
 
+    lForm.Show;
     lPattern := ProviderPattern(lInvokeFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     Assert.AreEqual(S_OK, lInvoke.Invoke);

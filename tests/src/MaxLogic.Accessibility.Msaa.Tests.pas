@@ -9,11 +9,33 @@ type
   [TestFixture]
   [Category('Msaa')]
   TAccessibilityMsaaTests = class
+  private
+    fDefaultActionCalls: Integer;
+    procedure RecordDefaultAction(aSender: TObject);
   public
     [Test]
     procedure MsaaHitTestReturnsPageControlTabHeader;
     [Test]
     procedure MsaaPageControlTabHeaderExposesSelectionStateAndDefaultAction;
+    [Test]
+    [Category('Msaa,A11y180')]
+    [TestCase('Virtual speed button', 'True')]
+    [TestCase('Windowed button fragment', 'False')]
+    procedure MsaaButtonDefaultActionInvokesTheControl(aVirtual: Boolean);
+    [Test]
+    [Category('Msaa,A11y180')]
+    [TestCase('Virtual on disabled HWND', 'True,modal')]
+    [TestCase('Windowed on disabled HWND', 'False,modal')]
+    [TestCase('Virtual on disabled panel', 'True,panel')]
+    [TestCase('Windowed on disabled panel', 'False,panel')]
+    [TestCase('Hidden virtual', 'True,hidden')]
+    [TestCase('Hidden windowed', 'False,hidden')]
+    [TestCase('Virtual on inactive tab', 'True,tab')]
+    [TestCase('Windowed on inactive tab', 'False,tab')]
+    procedure RetainedButtonActionsRefuseUnreachableControls(aVirtual: Boolean; const aBlock: string);
+    [Test]
+    [Category('Msaa,A11y180')]
+    procedure GroupedSpeedButtonDefaultActionTogglesAndClicks;
     [Test]
     procedure MsaaGetChildReturnsFailureForProviderExceptions;
     [Test]
@@ -50,7 +72,8 @@ implementation
 
 uses
   System.SysUtils, System.Types, System.TypInfo, System.Variants, Winapi.ActiveX, Winapi.oleacc, Winapi.Windows,
-  Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics,
+  Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
@@ -558,6 +581,214 @@ begin
     Assert.AreEqual(S_OK, lTmsAccessible.accDoDefaultAction(CHILDID_SELF));
     Assert.AreSame(lTabTms, lPageControl.ActivePage);
     Assert.IsTrue((AccessibleState(lTmsAccessible) and STATE_SYSTEM_SELECTED) <> 0);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.RecordDefaultAction(aSender: TObject);
+begin
+  Assert.IsNotNull(aSender);
+  Inc(fDefaultActionCalls);
+end;
+
+procedure TAccessibilityMsaaTests.MsaaButtonDefaultActionInvokesTheControl(aVirtual: Boolean);
+var
+  lAccessible: IAccessible;
+  lButton: TButton;
+  lChildDispatch: IDispatch;
+  lControl: TControl;
+  lDefaultAction: WideString;
+  lForm: TForm;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IAccessible;
+  lSpeedButton: TSpeedButton;
+begin
+  fDefaultActionCalls := 0;
+  lForm := TForm.Create(nil);
+  try
+    if aVirtual then
+    begin
+      lSpeedButton := TSpeedButton.Create(lForm);
+      lSpeedButton.Caption := 'Apply';
+      lSpeedButton.OnClick := RecordDefaultAction;
+      lControl := lSpeedButton;
+    end else begin
+      lButton := TButton.Create(lForm);
+      lButton.Caption := 'Apply';
+      lButton.OnClick := RecordDefaultAction;
+      lControl := lButton;
+    end;
+    lControl.Parent := lForm;
+    lForm.Show;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lRoot := TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider);
+    Assert.AreEqual(S_OK, lRoot.Get_accChild(1, lChildDispatch));
+    lAccessible := AccessibleFromDispatch(lChildDispatch);
+    Assert.AreEqual('Apply', AccessibleName(lAccessible));
+
+    Assert.AreEqual(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF),
+      'UI Automation uses the MSAA default action for the proxied button.');
+    Assert.AreEqual(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    Assert.AreEqual(2, fDefaultActionCalls);
+    Assert.AreEqual(S_OK, lAccessible.Get_accDefaultAction(CHILDID_SELF, lDefaultAction));
+    Assert.AreEqual('Press', string(lDefaultAction));
+
+    lControl.Enabled := False;
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.Get_accDefaultAction(CHILDID_SELF, lDefaultAction));
+    Assert.AreEqual('', string(lDefaultAction));
+    Assert.AreEqual(2, fDefaultActionCalls);
+    Assert.AreEqual(E_INVALIDARG, lAccessible.accDoDefaultAction(1));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.RetainedButtonActionsRefuseUnreachableControls(aVirtual: Boolean;
+  const aBlock: string);
+var
+  lAccessible: IAccessible;
+  lButton: TButton;
+  lControl: TControl;
+  lDefaultAction: WideString;
+  lDoResult: HRESULT;
+  lForm: TForm;
+  lGetResult: HRESULT;
+  lInvoke: IInvokeProvider;
+  lInvokeResult: HRESULT;
+  lLookup: IAccessibilityVclProviderLookup;
+  lOtherPage: TTabSheet;
+  lPage: TTabSheet;
+  lPageControl: TPageControl;
+  lPanel: TPanel;
+  lPattern: IUnknown;
+  lRaw: IRawElementProviderSimple;
+  lSpeedButton: TSpeedButton;
+  lToggle: IToggleProvider;
+  lToggleResult: HRESULT;
+begin
+  fDefaultActionCalls := 0;
+  lForm := TForm.Create(nil);
+  try
+    lPageControl := TPageControl.Create(lForm);
+    lPageControl.Parent := lForm;
+    lPageControl.Align := alClient;
+    lPage := TTabSheet.Create(lForm);
+    lPage.Caption := 'Actions';
+    lPage.PageControl := lPageControl;
+    lOtherPage := TTabSheet.Create(lForm);
+    lOtherPage.Caption := 'Another page';
+    lOtherPage.PageControl := lPageControl;
+    lPageControl.ActivePage := lPage;
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lPage;
+    lPanel.Align := alClient;
+    if aVirtual then
+    begin
+      lSpeedButton := TSpeedButton.Create(lForm);
+      lSpeedButton.Caption := 'Apply';
+      lSpeedButton.GroupIndex := 1;
+      lSpeedButton.AllowAllUp := True;
+      lSpeedButton.OnClick := RecordDefaultAction;
+      lControl := lSpeedButton;
+    end else begin
+      lButton := TButton.Create(lForm);
+      lButton.Caption := 'Apply';
+      lButton.OnClick := RecordDefaultAction;
+      lControl := lButton;
+    end;
+    lControl.Parent := lPanel;
+    lForm.Show;
+
+    Assert.IsTrue(Supports(TAccessibilityVclProviderBuilder.BuildForm(lForm),
+      IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lRaw));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRaw);
+    Assert.AreEqual(S_OK, lRaw.GetPatternProvider(UIA_InvokePatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
+    if aVirtual then
+    begin
+      Assert.AreEqual(S_OK, lRaw.GetPatternProvider(UIA_TogglePatternId, lPattern));
+      Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle));
+    end;
+
+    lDefaultAction := '';
+    Assert.AreEqual(S_OK, lAccessible.Get_accDefaultAction(CHILDID_SELF, lDefaultAction));
+    if aBlock = 'modal' then
+    begin
+      // ShowModal disables the form's HWND without setting the VCL Enabled property.
+      EnableWindow(lForm.Handle, False);
+      Assert.IsTrue(lForm.Enabled);
+      Assert.IsFalse(IsWindowEnabled(lForm.Handle));
+    end else if aBlock = 'panel' then
+    begin
+      lPanel.Enabled := False;
+    end else if aBlock = 'hidden' then
+    begin
+      lControl.Visible := False;
+    end else if aBlock = 'tab' then
+    begin
+      lPageControl.ActivePage := lOtherPage;
+    end else begin
+      Assert.Fail('Unknown reachability case: ' + aBlock);
+    end;
+    Assert.IsTrue(lControl.Enabled);
+
+    lGetResult := lAccessible.Get_accDefaultAction(CHILDID_SELF, lDefaultAction);
+    lDoResult := lAccessible.accDoDefaultAction(CHILDID_SELF);
+    lInvokeResult := lInvoke.Invoke;
+    lToggleResult := UIA_E_ELEMENTNOTAVAILABLE;
+    if aVirtual then
+    begin
+      lToggleResult := lToggle.Toggle;
+    end;
+
+    Assert.AreEqual(0, fDefaultActionCalls, 'An unreachable control must receive no clicks.');
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lGetResult);
+    Assert.AreEqual('', string(lDefaultAction));
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lDoResult);
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lInvokeResult);
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lToggleResult);
+    if lControl is TSpeedButton then
+    begin
+      Assert.IsFalse(TSpeedButton(lControl).Down);
+    end;
+  finally
+    if aBlock = 'modal' then
+    begin
+      EnableWindow(lForm.Handle, True);
+    end;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.GroupedSpeedButtonDefaultActionTogglesAndClicks;
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lForm: TForm;
+  lProvider: IAccessibilityProviderNode;
+begin
+  fDefaultActionCalls := 0;
+  lForm := TForm.Create(nil);
+  try
+    lButton := TSpeedButton.Create(lForm);
+    lButton.Caption := 'Pinned';
+    lButton.GroupIndex := 1;
+    lButton.AllowAllUp := True;
+    lButton.OnClick := RecordDefaultAction;
+    lButton.Parent := lForm;
+    lForm.Show;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(
+      SimpleProvider(FirstChild(lProvider.FragmentProvider)));
+
+    Assert.IsFalse(lButton.Down);
+    Assert.AreEqual(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    Assert.AreEqual(1, fDefaultActionCalls);
+    Assert.IsTrue(lButton.Down, 'The default action must also change the pressed state.');
   finally
     lForm.Free;
   end;

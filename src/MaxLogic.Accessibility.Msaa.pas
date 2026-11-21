@@ -23,7 +23,7 @@ uses
   System.Classes, System.Math, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX,
   Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls, Vcl.Forms,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text;
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
 
 type
   TActionBarAccess = class(TCustomActionBar);
@@ -43,6 +43,7 @@ type
     function DirectAccess: IAccessibilityProviderDirectAccess;
     function Fragment: IRawElementProviderFragment;
     function GeometryAccess: IAccessibilityProviderGeometryAccess;
+    function InvokeProvider(out aProvider: IInvokeProvider): Boolean;
     function ProviderBoolProperty(aPropertyId: PROPERTYID; aDefault: Boolean): Boolean;
     function ProviderIntProperty(aPropertyId: PROPERTYID; aDefault: Integer): Integer;
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
@@ -147,6 +148,7 @@ const
 resourcestring
   rsExecuteMenuItem = 'Execute';
   rsOpenSubmenu = 'Open';
+  rsPressButton = 'Press';
 
 function TryGetChildId(const aChild: OleVariant; out aId: Integer): Boolean;
 var
@@ -418,6 +420,33 @@ begin
   begin
     Result := VarToStr(lValue);
   end;
+end;
+
+function TAccessibilityMsaaProvider.InvokeProvider(out aProvider: IInvokeProvider): Boolean;
+var
+  lControlInfo: IAccessibilityVclControlProviderInfo;
+  lPattern: IUnknown;
+begin
+  aProvider := nil;
+  Result := False;
+  if (fProvider = nil) or (fProvider.GetPatternProvider(UIA_InvokePatternId, lPattern) <> S_OK) or
+    (lPattern = nil) then
+  begin
+    Exit;
+  end;
+
+  if Supports(fProvider, IAccessibilityVclControlProviderInfo, lControlInfo) then
+  begin
+    if not TAccessibilityVclAdapters.ControlActionIsReachable(lControlInfo.Control) then
+    begin
+      Exit;
+    end;
+  end else if not ProviderBoolProperty(UIA_IsEnabledPropertyId, True) then
+  begin
+    Exit;
+  end;
+
+  Result := Supports(lPattern, IInvokeProvider, aProvider);
 end;
 
 function TAccessibilityMsaaProvider.SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
@@ -898,6 +927,7 @@ function TAccessibilityMsaaProvider.Get_accDefaultAction(varChild: OleVariant;
 var
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lInvokeProvider: IInvokeProvider;
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
 begin
@@ -920,6 +950,12 @@ begin
   lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
   if lControlType <> UIA_TabItemControlTypeId then
   begin
+    if InvokeProvider(lInvokeProvider) then
+    begin
+      pszDefaultAction := rsPressButton;
+      Exit(S_OK);
+    end;
+
     Exit(DISP_E_MEMBERNOTFOUND);
   end;
 
@@ -1077,8 +1113,10 @@ end;
 
 function TAccessibilityMsaaProvider.accDoDefaultAction(varChild: OleVariant): HResult;
 var
+  lInvokeProvider: IInvokeProvider;
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
+  lToggleProvider: IToggleProvider;
 begin
   lItem := ActionBarDefaultItem(varChild);
   if lItem <> nil then
@@ -1096,10 +1134,21 @@ begin
     Exit(E_INVALIDARG);
   end;
 
-  if (ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId) = UIA_TabItemControlTypeId) and
-    SelectionItemProvider(lSelectionItemProvider) then
+  if ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId) = UIA_TabItemControlTypeId then
   begin
-    Exit(lSelectionItemProvider.Select);
+    if SelectionItemProvider(lSelectionItemProvider) then
+    begin
+      Exit(lSelectionItemProvider.Select);
+    end;
+  end else if InvokeProvider(lInvokeProvider) then
+  begin
+    // UI Automation's MSAA proxy dispatches Invoke through this default action.
+    if ToggleProvider(lToggleProvider) then
+    begin
+      Exit(lToggleProvider.Toggle);
+    end;
+
+    Exit(lInvokeProvider.Invoke);
   end;
 
   Result := DISP_E_MEMBERNOTFOUND;

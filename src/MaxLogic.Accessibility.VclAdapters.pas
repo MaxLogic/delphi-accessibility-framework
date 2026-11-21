@@ -41,6 +41,7 @@ type
 
   TAccessibilityVclAdapters = record
   public
+    class function ControlActionIsReachable(aControl: TControl): Boolean; static;
     class function CreateDefaultRegistry: IAccessibilityAdapterRegistry; static;
     class procedure RegisterDefaultAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
     class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
@@ -1395,6 +1396,45 @@ begin
       begin
         Exit;
       end;
+    end;
+
+    lControl := lControl.Parent;
+  end;
+
+  Result := True;
+end;
+
+class function TAccessibilityVclAdapters.ControlActionIsReachable(aControl: TControl): Boolean;
+var
+  lControl: TControl;
+  lForm: TCustomForm;
+  lRoot: HWND;
+begin
+  Result := False;
+  if (aControl = nil) or not ControlIsInActiveVisibleTree(aControl) then
+  begin
+    Exit;
+  end;
+
+  lForm := GetParentForm(aControl);
+  if (lForm = nil) or not lForm.HandleAllocated then
+  begin
+    Exit;
+  end;
+
+  // ShowModal disables the root HWND without changing the VCL Enabled property.
+  lRoot := GetAncestor(lForm.Handle, GA_ROOT);
+  if (lRoot = 0) or not IsWindowVisible(lForm.Handle) or not IsWindowEnabled(lRoot) then
+  begin
+    Exit;
+  end;
+
+  lControl := aControl;
+  while lControl <> nil do
+  begin
+    if not lControl.Enabled or ((lControl is TWinControl) and not TWinControl(lControl).Showing) then
+    begin
+      Exit;
     end;
 
     lControl := lControl.Parent;
@@ -3086,9 +3126,9 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if not fControl.Enabled then
+  if not TAccessibilityVclAdapters.ControlActionIsReachable(fControl) then
   begin
-    Exit(S_OK);
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   if fControl is TSpeedButton then
@@ -3100,7 +3140,7 @@ begin
     lToolButton := TToolButton(fControl);
     lToolButton.Click;
   end else begin
-    lButton := TCustomButton(fControl); //PALOFF STWA6 provider contract fixes control type
+    lButton := fControl as TCustomButton;
     lButton.Click;
   end;
   Result := S_OK;
@@ -3118,10 +3158,10 @@ begin
 
   if ReadOrdinalProperty(aControl, 'State', lState) then
   begin
-    case TCheckBoxState(lState) of //PALOFF STWA6 validated UIA enum conversion
-      cbChecked:
+    case lState of
+      Ord(cbChecked):
         Result := ToggleState_On;
-      cbGrayed:
+      Ord(cbGrayed):
         Result := ToggleState_Indeterminate;
     else
       Result := ToggleState_Off;
@@ -3138,7 +3178,7 @@ end;
 class function TAccessibilityVclControlProvider.ControlSupportsToggle(aControl: TControl): Boolean;
 begin
   Result := (aControl is TCustomCheckBox) or ((aControl is TSpeedButton) and
-    SpeedButtonSupportsToggle(TSpeedButton(aControl))); //PALOFF STWA6 guarded by is TSpeedButton
+    SpeedButtonSupportsToggle(aControl as TSpeedButton));
 end;
 
 class function TAccessibilityVclControlProvider.SpeedButtonSupportsToggle(aButton: TSpeedButton): Boolean;
@@ -3233,15 +3273,15 @@ begin
   end;
 
   lAllowGrayed := ReadBooleanProperty(aControl, 'AllowGrayed');
-  case TCheckBoxState(lState) of //PALOFF STWA6 validated UIA enum conversion
-    cbUnchecked:
+  case lState of
+    Ord(cbUnchecked):
       if lAllowGrayed then
       begin
         lNewState := cbGrayed;
       end else begin
         lNewState := cbChecked;
       end;
-    cbChecked:
+    Ord(cbChecked):
       lNewState := cbUnchecked;
   else
     lNewState := cbChecked;
@@ -3259,9 +3299,9 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if not fControl.Enabled then
+  if not TAccessibilityVclAdapters.ControlActionIsReachable(fControl) then
   begin
-    Exit(S_OK);
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   if fControl is TCustomCheckBox then
@@ -3274,7 +3314,7 @@ begin
     Exit(E_NOTIMPL);
   end;
 
-  lButton := TSpeedButton(fControl); //PALOFF STWA6 provider contract fixes control type
+  lButton := fControl as TSpeedButton;
   if lButton.Down and not lButton.AllowAllUp then
   begin
     lButton.Down := True;

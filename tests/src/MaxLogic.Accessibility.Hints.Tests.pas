@@ -950,6 +950,7 @@ begin
     Assert.AreEqual('Show a balloon hint notification', VarToStr(lValue));
     Assert.AreEqual(S_OK, lProvider.GetPatternProvider(UIA_InvokePatternId, lPattern));
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
+    lForm.Show;
     Assert.AreEqual(S_OK, lInvoke.Invoke);
     Assert.IsTrue(lForm.StatusBar.SimpleText.StartsWith('Balloon hint raised at '));
     Assert.AreEqual(0, lApi.NotificationCalls, 'Invoke must wait for the balloon to show.');

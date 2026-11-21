@@ -36,6 +36,43 @@ type
     [Test]
     [Category('Msaa,A11y180')]
     procedure GroupedSpeedButtonDefaultActionTogglesAndClicks;
+    [Category('Msaa,QueuedInvoke')]
+    [TestCase('UIA', 'False')]
+    [TestCase('MSAA', 'True')]
+    procedure ButtonInvokeReturnsBeforeModalClick(aUseMsaa: Boolean);
+    [Category('Msaa,QueuedInvoke')]
+    [TestCase('UIA destroyed', 'False,destroy')]
+    [TestCase('MSAA destroyed', 'True,destroy')]
+    [TestCase('UIA disabled', 'False,disable')]
+    [TestCase('MSAA disabled', 'True,disable')]
+    [TestCase('UIA uninstall', 'False,uninstall')]
+    [TestCase('MSAA uninstall', 'True,uninstall')]
+    procedure QueuedButtonInvokeDropsUnavailableTarget(aUseMsaa: Boolean; const aChange: string);
+    [Category('Msaa,QueuedInvoke,PostedInvoke')]
+    [TestCase('CheckSynchronize', 'False')]
+    [TestCase('WaitFor', 'True')]
+    procedure QueuedInvokeWaitsForPostedMessages(aWaitFor: Boolean);
+    [Test]
+    [Category('Msaa,QueuedInvoke,PostedInvoke')]
+    procedure QueuedInvokesRunInOrderAndReleaseTheThrowingEntry;
+    [Test]
+    [Category('Msaa,QueuedInvoke,PostedInvoke')]
+    procedure UninstallReleasesPendingInvokeBeforeMessageDispatch;
+    [Test]
+    [Category('Msaa,QueuedInvoke,PostedInvoke,InvokePostFailure')]
+    procedure InvokeReportsPostMessageFailure;
+    [Test]
+    [Category('Msaa,QueuedInvoke,InvokeRepair')]
+    procedure LaterInvokeRecoversADiscardedMessageInOrder;
+    [Test]
+    [Category('Msaa,QueuedInvoke,InvokeRepair')]
+    procedure OffMainInvokeReturnsWrongThread;
+    [Test]
+    [Category('Msaa,QueuedInvoke,InvokeRepair')]
+    procedure UninstallFromClickDropsLaterInvokes;
+    [Test]
+    [Category('Msaa,QueuedInvoke,InvokeRepair')]
+    procedure ModalClickDispatchesNestedInvokeOnce;
     [Test]
     procedure MsaaGetChildReturnsFailureForProviderExceptions;
     [Test]
@@ -71,13 +108,57 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Types, System.TypInfo, System.Variants, Winapi.ActiveX, Winapi.oleacc, Winapi.Windows,
+  System.Classes, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
-  MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Msaa,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness,
+  MaxLogic.Accessibility.VclAdapters;
+
+const
+  cQueueModalInvoke = WM_APP + $42;
 
 type
+  TQueuedInvokeProbe = class(TComponent)
+  private
+    fClickCount: Integer;
+    fClickThread: TThreadID;
+    fDialog: TForm;
+    fExceptionText: string;
+    fOrder: string;
+    fModalClosePosted: Boolean;
+    fModalInvoke: IInvokeProvider;
+    fModalInvokeResult: HResult;
+    fModalWndProc: TWndMethod;
+    fClickCountAtModalReturn: Integer;
+    fUninstallOnFirstClick: Boolean;
+    fWatchedButton: TSpeedButton;
+    fRaiseOnFirstClick: Boolean;
+    fModalResult: Integer;
+    fReleased: Boolean;
+    procedure CloseDialogAfterShow(aSender: TObject);
+    procedure DialogWindowProc(var aMessage: TMessage);
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    procedure Click(aSender: TObject);
+    procedure RecordException(aSender: TObject; aException: Exception);
+    procedure WatchButton(aButton: TSpeedButton);
+    property ClickOrder: string read fOrder;
+    property ClickCountAtModalReturn: Integer read fClickCountAtModalReturn;
+    property ModalInvoke: IInvokeProvider write fModalInvoke;
+    property ModalInvokeResult: HResult read fModalInvokeResult;
+    property UninstallOnFirstClick: Boolean write fUninstallOnFirstClick;
+    property ModalClosePosted: Boolean read fModalClosePosted;
+    property RaiseOnFirstClick: Boolean read fRaiseOnFirstClick write fRaiseOnFirstClick;
+    property ClickCount: Integer read fClickCount;
+    property ClickThread: TThreadID read fClickThread;
+    property Dialog: TForm read fDialog write fDialog;
+    property ExceptionText: string read fExceptionText;
+    property ModalResult: Integer read fModalResult;
+    property Released: Boolean read fReleased;
+  end;
+
   TFailingMsaaChildProvider = class(TAccessibilityProviderRoot)
   protected
     procedure PrepareChildrenForNavigation; override;
@@ -631,6 +712,7 @@ begin
     Assert.AreEqual(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF),
       'UI Automation uses the MSAA default action for the proxied button.');
     Assert.AreEqual(S_OK, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    DispatchPostedInvokes;
     Assert.AreEqual(2, fDefaultActionCalls);
     Assert.AreEqual(S_OK, lAccessible.Get_accDefaultAction(CHILDID_SELF, lDefaultAction));
     Assert.AreEqual('Press', string(lDefaultAction));
@@ -791,6 +873,548 @@ begin
     Assert.IsTrue(lButton.Down, 'The default action must also change the pressed state.');
   finally
     lForm.Free;
+  end;
+end;
+
+procedure TQueuedInvokeProbe.Click(aSender: TObject);
+begin
+  Inc(fClickCount);
+  fClickThread := GetCurrentThreadId;
+  fOrder := fOrder + IntToStr((aSender as TSpeedButton).Tag);
+  if fRaiseOnFirstClick and (fClickCount = 1) then
+  begin
+    raise EInvalidOperation.Create('queued click test exception');
+  end;
+  if fUninstallOnFirstClick and (fClickCount = 1) then
+  begin
+    TAccessibilityManager.Uninstall;
+  end;
+  if (fDialog <> nil) and (fClickCount = 1) then
+  begin
+    fDialog.OnShow := CloseDialogAfterShow;
+    fModalWndProc := fDialog.WindowProc;
+    fDialog.WindowProc := DialogWindowProc;
+    try
+      fModalResult := fDialog.ShowModal;
+      fClickCountAtModalReturn := fClickCount;
+    finally
+      fDialog.WindowProc := fModalWndProc;
+    end;
+  end;
+end;
+
+procedure TQueuedInvokeProbe.DialogWindowProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = cQueueModalInvoke then
+  begin
+    fModalInvokeResult := fModalInvoke.Invoke;
+    fModalClosePosted := PostMessage(fDialog.Handle, WM_CLOSE, 0, 0);
+    if not fModalClosePosted then
+    begin
+      fDialog.ModalResult := mrAbort;
+    end;
+    aMessage.Result := 0;
+    Exit;
+  end;
+  fModalWndProc(aMessage);
+end;
+
+procedure TQueuedInvokeProbe.CloseDialogAfterShow(aSender: TObject);
+begin
+  if fModalInvoke <> nil then
+  begin
+    // The window must finish showing before its button can accept an Invoke.
+    fModalClosePosted := PostMessage(fDialog.Handle, cQueueModalInvoke, 0, 0);
+  end else begin
+    fModalClosePosted := PostMessage(fDialog.Handle, WM_CLOSE, 0, 0);
+  end;
+  if not fModalClosePosted then
+  begin
+    fDialog.ModalResult := mrAbort;
+  end;
+end;
+
+procedure TQueuedInvokeProbe.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent = fWatchedButton) then
+  begin
+    fWatchedButton := nil;
+    fReleased := True;
+  end;
+end;
+
+procedure TQueuedInvokeProbe.WatchButton(aButton: TSpeedButton);
+begin
+  fWatchedButton := aButton;
+  aButton.FreeNotification(Self);
+end;
+
+procedure TQueuedInvokeProbe.RecordException(aSender: TObject; aException: Exception);
+begin
+  fExceptionText := aException.ClassName + ': ' + aException.Message;
+end;
+
+procedure GetButtonActions(aForm: TForm; aButton: TSpeedButton; out aInvoke: IInvokeProvider;
+  out aAccessible: IAccessible);
+var
+  lButtonProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IRawElementProviderSimple;
+begin
+  Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(aForm, lRoot));
+  Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+  Assert.IsTrue(lLookup.TryFindProviderForControl(aButton, lButtonProvider));
+  Assert.AreEqual(S_OK, lButtonProvider.GetPatternProvider(UIA_InvokePatternId, lPattern));
+  Assert.IsTrue(Supports(lPattern, IInvokeProvider, aInvoke));
+  aAccessible := TAccessibilityMsaaBridge.CreateAccessible(lButtonProvider);
+end;
+
+function InvokeButton(aUseMsaa: Boolean; const aInvoke: IInvokeProvider; const aAccessible: IAccessible): HRESULT;
+begin
+  if aUseMsaa then
+  begin
+    Exit(aAccessible.accDoDefaultAction(CHILDID_SELF));
+  end;
+  Result := aInvoke.Invoke;
+end;
+
+procedure TAccessibilityMsaaTests.ButtonInvokeReturnsBeforeModalClick(aUseMsaa: Boolean);
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lCallsBeforeDrain: Integer;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lProbe: TQueuedInvokeProbe;
+  lResult: HRESULT;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    lForm := TForm.Create(lProbe);
+    lProbe.Dialog := TForm.Create(lProbe);
+    lButton := TSpeedButton.Create(lForm);
+    lButton.Caption := 'Open dialog';
+    lButton.Parent := lForm;
+    lButton.OnClick := lProbe.Click;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+
+    lResult := InvokeButton(aUseMsaa, lInvoke, lAccessible);
+    lCallsBeforeDrain := lProbe.ClickCount;
+    DispatchPostedInvokes;
+
+    Assert.AreEqual(S_OK, lResult);
+    Assert.AreEqual(0, lCallsBeforeDrain, 'Invoke must return before OnClick runs.');
+    Assert.AreEqual(1, lProbe.ClickCount, 'One Invoke must deliver exactly one click.');
+    Assert.AreEqual(MainThreadID, lProbe.ClickThread);
+    Assert.IsTrue(lProbe.ModalClosePosted, 'The modal close message must be posted successfully.');
+    Assert.AreEqual<Integer>(mrCancel, lProbe.ModalResult);
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.QueuedButtonInvokeDropsUnavailableTarget(aUseMsaa: Boolean; const aChange: string);
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lPreviousOnException: TExceptionEvent;
+  lProbe: TQueuedInvokeProbe;
+  lResult: HRESULT;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  lPreviousOnException := Application.OnException;
+  try
+    Application.OnException := lProbe.RecordException;
+    lForm := TForm.Create(lProbe);
+    lButton := TSpeedButton.Create(lForm);
+    lButton.Caption := 'Run';
+    lButton.Parent := lForm;
+    lButton.OnClick := lProbe.Click;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+
+    lResult := InvokeButton(aUseMsaa, lInvoke, lAccessible);
+    if aChange = 'destroy' then
+    begin
+      lProbe.WatchButton(lButton);
+      FreeAndNil(lButton);
+      Assert.IsTrue(lProbe.Released, 'The queued target must be destroyed before dispatch.');
+    end else if aChange = 'disable' then
+    begin
+      lButton.Enabled := False;
+    end else begin
+      TAccessibilityManager.Uninstall;
+    end;
+    DispatchPostedInvokes;
+
+    Assert.AreEqual(S_OK, lResult);
+    Assert.AreEqual(0, lProbe.ClickCount, 'A target that becomes unavailable must receive no queued click.');
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lInvoke.Invoke);
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    if (aChange = 'disable') and (lButton <> nil) then
+    begin
+      lButton.Enabled := True;
+    end;
+    DispatchPostedInvokes;
+    Assert.AreEqual(0, lProbe.ClickCount, 'A rejected request must not queue a click.');
+    Assert.AreEqual('', lProbe.ExceptionText, 'Queued dispatch must not raise an application exception.');
+  finally
+    Application.OnException := lPreviousOnException;
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+function InstallInvokeButton(aProbe: TQueuedInvokeProbe; out aForm: TForm): TSpeedButton;
+begin
+  aForm := TForm.Create(aProbe);
+  Result := TSpeedButton.Create(aForm);
+  Result.Parent := aForm;
+  Result.Caption := 'Run';
+  Result.OnClick := aProbe.Click;
+  aForm.Show;
+  TAccessibilityManager.Install(aForm);
+end;
+
+procedure TAccessibilityMsaaTests.QueuedInvokeWaitsForPostedMessages(aWaitFor: Boolean);
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lClicksBeforeDispatch: Integer;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lProbe: TQueuedInvokeProbe;
+  lWorker: TThread;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    lButton := InstallInvokeButton(lProbe, lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+    Assert.AreEqual(S_OK, lInvoke.Invoke);
+    if aWaitFor then
+    begin
+      lWorker := TThread.CreateAnonymousThread(
+        procedure
+        begin
+          TThread.Synchronize(nil,
+            procedure
+            begin
+              // Keep the worker waiting until WaitFor services the synchronization queue.
+            end);
+        end);
+      lWorker.FreeOnTerminate := False;
+      try
+        lWorker.Start;
+        lWorker.WaitFor;
+      finally
+        lWorker.Free;
+      end;
+    end else begin
+      CheckSynchronize;
+    end;
+    lClicksBeforeDispatch := lProbe.ClickCount;
+    DispatchPostedInvokes;
+    Assert.AreEqual(0, lClicksBeforeDispatch, 'Invoke must wait for posted window messages.');
+    Assert.AreEqual(1, lProbe.ClickCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.QueuedInvokesRunInOrderAndReleaseTheThrowingEntry;
+var
+  lAccessible: IAccessible;
+  lFirst: TSpeedButton;
+  lFirstInvoke: IInvokeProvider;
+  lFirstNode: TAccessibilityProviderNode;
+  lForm: TForm;
+  lPreviousOnException: TExceptionEvent;
+  lProbe: TQueuedInvokeProbe;
+  lReferences: Integer;
+  lSecond: TSpeedButton;
+  lSecondInvoke: IInvokeProvider;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  lPreviousOnException := Application.OnException;
+  try
+    Application.OnException := lProbe.RecordException;
+    lFirst := InstallInvokeButton(lProbe, lForm);
+    lFirst.Tag := 1;
+    lSecond := TSpeedButton.Create(lForm);
+    lSecond.Parent := lForm;
+    lSecond.Caption := 'Continue';
+    lSecond.Tag := 2;
+    lSecond.OnClick := lProbe.Click;
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManager.Install(lForm);
+    GetButtonActions(lForm, lFirst, lFirstInvoke, lAccessible);
+    lAccessible := nil;
+    lFirstNode := lFirstInvoke as TAccessibilityProviderNode;
+    lReferences := lFirstNode.RefCount;
+    GetButtonActions(lForm, lSecond, lSecondInvoke, lAccessible);
+    lProbe.RaiseOnFirstClick := True;
+
+    Assert.AreEqual(S_OK, lFirstInvoke.Invoke);
+    Assert.AreEqual(S_OK, lSecondInvoke.Invoke);
+    DispatchPostedInvokes;
+    Assert.AreEqual('12', lProbe.ClickOrder, 'Both posted clicks must run in order.');
+    Assert.AreEqual('EInvalidOperation: queued click test exception', lProbe.ExceptionText);
+    Assert.AreEqual(lReferences, lFirstNode.RefCount, 'The throwing entry must release its reference.');
+  finally
+    Application.OnException := lPreviousOnException;
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.UninstallReleasesPendingInvokeBeforeMessageDispatch;
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lNode: TAccessibilityProviderNode;
+  lProbe: TQueuedInvokeProbe;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    lButton := InstallInvokeButton(lProbe, lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+    lAccessible := nil;
+    lNode := lInvoke as TAccessibilityProviderNode;
+    Assert.AreEqual(S_OK, lInvoke.Invoke);
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual(1, lNode.RefCount, 'Only the caller reference may remain after uninstall.');
+    Assert.AreEqual<HWND>(0, InvokeDispatchWindow, 'Uninstall must destroy the dispatcher window.');
+    DispatchPostedInvokes;
+    Assert.AreEqual(0, lProbe.ClickCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.InvokeReportsPostMessageFailure;
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lMsg: TMsg;
+  lNode: TAccessibilityProviderNode;
+  lProbe: TQueuedInvokeProbe;
+  lReferences: Integer;
+  lQuotaError: Cardinal;
+  lResult: HResult;
+  lTestMessage: Cardinal;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    lButton := InstallInvokeButton(lProbe, lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+    // Create the dispatcher before exhausting this thread's own posted-message quota.
+    Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
+    lNode := lInvoke as TAccessibilityProviderNode;
+    lReferences := lNode.RefCount;
+    lTestMessage := RegisterWindowMessage('MaxLogic.Accessibility.Tests.QueuedInvokeQuota');
+    Assert.AreNotEqual<Cardinal>(0, lTestMessage);
+    lQuotaError := ERROR_SUCCESS;
+    try
+      for var i := 1 to 100000 do
+      begin
+        if not PostThreadMessage(MainThreadID, lTestMessage, 0, 0) then
+        begin
+          lQuotaError := GetLastError;
+          Break;
+        end;
+      end;
+      Assert.AreEqual<Cardinal>(ERROR_NOT_ENOUGH_QUOTA, lQuotaError);
+      lResult := lInvoke.Invoke;
+    finally
+      while PeekMessage(lMsg, HWND(-1), lTestMessage, lTestMessage, PM_REMOVE) do
+      begin
+        // Discard only this test's thread messages.
+      end;
+    end;
+    Assert.AreEqual(HResultFromWin32(ERROR_NOT_ENOUGH_QUOTA), lResult);
+    Assert.AreEqual(lReferences, lNode.RefCount, 'A failed post must release the queued provider reference.');
+    Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
+    Assert.AreEqual(2, lProbe.ClickCount, 'Only the successful requests may dispatch.');
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure GetPairedInvokes(aProbe: TQueuedInvokeProbe; out aFirst, aSecond: IInvokeProvider);
+var
+  lAccessible: IAccessible;
+  lFirst: TSpeedButton;
+  lForm: TForm;
+  lSecond: TSpeedButton;
+begin
+  lFirst := InstallInvokeButton(aProbe, lForm);
+  lFirst.Tag := 1;
+  lSecond := TSpeedButton.Create(lForm);
+  lSecond.Parent := lForm;
+  lSecond.Caption := 'Continue';
+  lSecond.Tag := 2;
+  lSecond.OnClick := aProbe.Click;
+  TAccessibilityManager.Uninstall;
+  TAccessibilityManager.Install(lForm);
+  GetButtonActions(lForm, lFirst, aFirst, lAccessible);
+  GetButtonActions(lForm, lSecond, aSecond, lAccessible);
+end;
+
+procedure TAccessibilityMsaaTests.LaterInvokeRecoversADiscardedMessageInOrder;
+var
+  lFirst: IInvokeProvider;
+  lMessage: TMsg;
+  lProbe: TQueuedInvokeProbe;
+  lSecond: IInvokeProvider;
+  lWindow: HWND;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    GetPairedInvokes(lProbe, lFirst, lSecond);
+    Assert.AreEqual(S_OK, lFirst.Invoke);
+    lWindow := InvokeDispatchWindow;
+    Assert.AreNotEqual<HWND>(0, lWindow);
+    Assert.IsTrue(PeekMessage(lMessage, lWindow, 0, 0, PM_REMOVE), 'Remove the first posted message without dispatch.');
+    Assert.AreEqual(S_OK, lSecond.Invoke);
+    DispatchPostedInvokes;
+    Assert.AreEqual('12', lProbe.ClickOrder);
+
+    TAccessibilityManager.Uninstall;
+    GetPairedInvokes(lProbe, lFirst, lSecond);
+    Assert.AreEqual(S_OK, lSecond.Invoke);
+    SendMessage(InvokeDispatchWindow, lMessage.message, lMessage.wParam, lMessage.lParam);
+    Assert.AreEqual('12', lProbe.ClickOrder, 'A stale message must not consume the new window''s pending click.');
+    DispatchPostedInvokes;
+    Assert.AreEqual('122', lProbe.ClickOrder);
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.OffMainInvokeReturnsWrongThread;
+var
+  lAccessible: IAccessible;
+  lButton: TSpeedButton;
+  lForm: TForm;
+  lInvoke: IInvokeProvider;
+  lProbe: TQueuedInvokeProbe;
+  lResult: HResult;
+  lWorker: TThread;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  try
+    lButton := InstallInvokeButton(lProbe, lForm);
+    GetButtonActions(lForm, lButton, lInvoke, lAccessible);
+    lResult := E_UNEXPECTED;
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        lResult := lInvoke.Invoke;
+      end);
+    lWorker.FreeOnTerminate := False;
+    try
+      lWorker.Start;
+      lWorker.WaitFor;
+      Assert.IsNull(lWorker.FatalException);
+    finally
+      lWorker.Free;
+    end;
+    Assert.AreEqual(RPC_E_WRONG_THREAD, lResult);
+    DispatchPostedInvokes;
+    Assert.AreEqual(0, lProbe.ClickCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.UninstallFromClickDropsLaterInvokes;
+var
+  lFirst: IInvokeProvider;
+  lPreviousOnException: TExceptionEvent;
+  lProbe: TQueuedInvokeProbe;
+  lSecond: IInvokeProvider;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  lPreviousOnException := Application.OnException;
+  try
+    Application.OnException := lProbe.RecordException;
+    GetPairedInvokes(lProbe, lFirst, lSecond);
+    lProbe.UninstallOnFirstClick := True;
+    Assert.AreEqual(S_OK, lFirst.Invoke);
+    Assert.AreEqual(S_OK, lSecond.Invoke);
+    DispatchPostedInvokes;
+    Assert.AreEqual('1', lProbe.ClickOrder);
+    Assert.AreEqual('', lProbe.ExceptionText);
+    Assert.AreEqual<HWND>(0, InvokeDispatchWindow);
+  finally
+    Application.OnException := lPreviousOnException;
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.ModalClickDispatchesNestedInvokeOnce;
+var
+  lAccessible: IAccessible;
+  lDialog: TForm;
+  lFirst: TSpeedButton;
+  lFirstInvoke: IInvokeProvider;
+  lForm: TForm;
+  lPreviousOnException: TExceptionEvent;
+  lProbe: TQueuedInvokeProbe;
+  lSecond: TSpeedButton;
+  lSecondInvoke: IInvokeProvider;
+begin
+  lProbe := TQueuedInvokeProbe.Create(nil);
+  lPreviousOnException := Application.OnException;
+  try
+    Application.OnException := lProbe.RecordException;
+    lFirst := InstallInvokeButton(lProbe, lForm);
+    lFirst.Tag := 1;
+    GetButtonActions(lForm, lFirst, lFirstInvoke, lAccessible);
+    lDialog := TForm.Create(lProbe);
+    lSecond := TSpeedButton.Create(lDialog);
+    lSecond.Parent := lDialog;
+    lSecond.Caption := 'Nested action';
+    lSecond.Tag := 2;
+    lSecond.OnClick := lProbe.Click;
+    lDialog.HandleNeeded;
+    TAccessibilityManager.Install(lDialog);
+    GetButtonActions(lDialog, lSecond, lSecondInvoke, lAccessible);
+    lProbe.Dialog := lDialog;
+    lProbe.ModalInvoke := lSecondInvoke;
+
+    Assert.AreEqual(S_OK, lFirstInvoke.Invoke);
+    DispatchPostedInvokes;
+    Assert.AreEqual('', lProbe.ExceptionText);
+    Assert.IsTrue(lProbe.ModalClosePosted);
+    Assert.AreEqual<Integer>(mrCancel, lProbe.ModalResult);
+    Assert.AreEqual(S_OK, lProbe.ModalInvokeResult);
+    Assert.AreEqual(2, lProbe.ClickCountAtModalReturn);
+    Assert.AreEqual('12', lProbe.ClickOrder);
+  finally
+    Application.OnException := lPreviousOnException;
+    TAccessibilityManager.Uninstall;
+    lProbe.Free;
   end;
 end;
 

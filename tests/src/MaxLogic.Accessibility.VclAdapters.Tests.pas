@@ -143,11 +143,12 @@ type
 implementation
 
 uses
-  System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants, Winapi.ActiveX,
-  Winapi.Messages, Winapi.Windows,
+  System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
   Vcl.Buttons, Vcl.Controls, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters, AccessibilityDemoMainForm;
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters,
+  AccessibilityDemoMainForm;
 
 type
   TDynamicTextControlAccess = class(TControl);
@@ -3074,6 +3075,7 @@ begin
     lPattern := ProviderPattern(lButtonFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
     Assert.AreEqual(1, lRecorder.Clicks);
 
     Assert.AreEqual('Include archived rows', ProviderStringProperty(lCheckBoxFragment, UIA_NamePropertyId));
@@ -3367,6 +3369,7 @@ begin
     lPattern := ProviderPattern(lToolButtonFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke), 'Open record should support InvokePattern.');
     Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
     Assert.AreEqual(1, lRecorder.Clicks);
     AssertNamedControlType(lProvider.FragmentProvider, 'Ready', UIA_StatusBarControlTypeId);
     AssertNamedControlType(lProvider.FragmentProvider, 'OrdersGrid', UIA_DataGridControlTypeId);
@@ -3650,12 +3653,14 @@ begin
     lPattern := ProviderPattern(lInvokeFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
     Assert.AreEqual(1, lRecorder.Clicks);
     Assert.IsNull(ProviderPattern(lInvokeFragment, UIA_TogglePatternId));
 
     lPattern := ProviderPattern(lToggleFragment, UIA_InvokePatternId);
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
     Assert.AreEqual(2, lRecorder.Clicks);
 
     lPattern := ProviderPattern(lToggleFragment, UIA_TogglePatternId);

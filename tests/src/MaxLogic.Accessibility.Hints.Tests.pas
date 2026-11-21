@@ -86,7 +86,8 @@ uses
   System.Types, System.Variants, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, DUnitX.Assert,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
   MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
   cT117SampleCount = 1000;
@@ -989,8 +990,9 @@ begin
     Assert.IsTrue(Supports(lPattern, IInvokeProvider, lInvoke));
     lForm.Show;
     Assert.AreEqual(S_OK, lInvoke.Invoke);
+    DispatchPostedInvokes;
     Assert.IsTrue(lForm.StatusBar.SimpleText.StartsWith('Balloon hint raised at '));
-    Assert.AreEqual(0, lApi.NotificationCalls, 'Invoke must wait for the balloon to show.');
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The balloon notification must wait for the balloon to show.');
 
     WaitForBalloonNotification(lApi, 1);
     Assert.AreEqual(1, lApi.NotificationCalls);

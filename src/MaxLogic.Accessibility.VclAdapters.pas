@@ -3,6 +3,7 @@ unit MaxLogic.Accessibility.VclAdapters;
 interface
 
 uses
+  System.Classes,
   Vcl.Controls, Vcl.Forms,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore;
 
@@ -47,6 +48,12 @@ type
     class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
   end;
 
+  // Internal lifecycle hooks for the accessibility manager.
+  TAccessibilityVclInvokeDispatch = record
+    class procedure RunUninstall(aUninstall: TThreadMethod); static;
+    class procedure FinalizeDispatch; static;
+  end;
+
   TAccessibilityVclProviderBuilder = record
   public
     class function BuildForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
@@ -59,7 +66,7 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
+  System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
   System.Types, System.TypInfo, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.Windows, Vcl.Buttons,
   Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Text;
@@ -3151,13 +3158,211 @@ begin
   end;
 end;
 
+const
+  cInvokeWindowClass = 'MaxLogic.Accessibility.InvokeDispatch';
+
+type
+  TPendingInvoke = record
+    Sequence: WPARAM;
+    Dispatch: TThreadProcedure;
+  end;
+
+var
+  gInvokeWindow: HWND;
+  gInvokeWindowClass: ATOM;
+  gInvokeMessage: UINT;
+  gInvokeSequence: WPARAM;
+  gPendingInvokes: TList<TPendingInvoke>;
+  gInvokeFinalized: Boolean;
+  gInvokeUninstalling: Boolean;
+
+function PendingInvokeSequence(aIndex: NativeInt): WPARAM;
+begin
+  // Release the managed item copy before a click can re-enter dispatch or uninstall.
+  Result := gPendingInvokes[aIndex].Sequence;
+end;
+
+function InvokeWindowProc(aWindow: HWND; aMessage: UINT; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
+var
+  i: NativeInt;
+  lPending: TPendingInvoke;
+begin
+  if (gInvokeMessage = 0) or (aMessage <> gInvokeMessage) then
+  begin
+    Exit(DefWindowProc(aWindow, aMessage, aWParam, aLParam));
+  end;
+
+  Result := 0;
+  if (aWindow <> gInvokeWindow) or (gPendingInvokes = nil) then
+  begin
+    Exit;
+  end;
+
+  // A message acknowledges its exact entry. A discarded message is covered by the next live one.
+  i := 0;
+  while (i < gPendingInvokes.Count) and (PendingInvokeSequence(i) < aWParam) do
+  begin
+    Inc(i);
+  end;
+  if (i = gPendingInvokes.Count) or (PendingInvokeSequence(i) <> aWParam) then
+  begin
+    Exit;
+  end;
+
+  // A nested loop can dispatch more entries, and uninstall can destroy the window during a click.
+  while (aWindow = gInvokeWindow) and (gPendingInvokes <> nil) and (gPendingInvokes.Count <> 0) and
+    (PendingInvokeSequence(0) <= aWParam) do
+  begin
+    lPending := gPendingInvokes.ExtractAt(0);
+    try
+      try
+        lPending.Dispatch();
+      except
+        Application.HandleException(nil);
+      end;
+    finally
+      lPending.Dispatch := nil;
+    end;
+  end;
+end;
+
+function InvokeWindowError: HResult;
+begin
+  Result := HResultFromWin32(Integer(GetLastError));
+  if Result = S_OK then
+  begin
+    Result := E_FAIL;
+  end;
+end;
+
+function EnsureInvokeWindow: HResult;
+var
+  lWindowClass: TWndClass;
+begin
+  if gInvokeWindow = 0 then
+  begin
+    if gInvokeMessage = 0 then
+    begin
+      gInvokeMessage := RegisterWindowMessage(cInvokeWindowClass);
+      if gInvokeMessage = 0 then
+      begin
+        Exit(InvokeWindowError);
+      end;
+    end;
+    if gInvokeWindowClass = 0 then
+    begin
+      lWindowClass := Default(TWndClass);
+      lWindowClass.hInstance := HInstance;
+      lWindowClass.lpfnWndProc := @InvokeWindowProc;
+      lWindowClass.lpszClassName := cInvokeWindowClass;
+      gInvokeWindowClass := Winapi.Windows.RegisterClass(lWindowClass);
+      if gInvokeWindowClass = 0 then
+      begin
+        Exit(InvokeWindowError);
+      end;
+    end;
+
+    gInvokeWindow := CreateWindowEx(0, cInvokeWindowClass, nil, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, HInstance, nil);
+    if gInvokeWindow = 0 then
+    begin
+      Exit(InvokeWindowError);
+    end;
+  end;
+  Result := S_OK;
+end;
+
+function QueueInvoke(const aDispatch: TThreadProcedure): HResult;
+var
+  lPending: TPendingInvoke;
+begin
+  // Never reuse a sequence, even when the dispatcher window is recreated.
+  if gInvokeSequence = High(WPARAM) then
+  begin
+    Exit(HResultFromWin32(ERROR_ARITHMETIC_OVERFLOW));
+  end;
+  Result := EnsureInvokeWindow;
+  if Result <> S_OK then
+  begin
+    Exit;
+  end;
+
+  if gPendingInvokes = nil then
+  begin
+    gPendingInvokes := TList<TPendingInvoke>.Create;
+  end;
+  Inc(gInvokeSequence);
+  lPending.Sequence := gInvokeSequence;
+  lPending.Dispatch := aDispatch;
+  gPendingInvokes.Add(lPending);
+  if not PostMessage(gInvokeWindow, gInvokeMessage, lPending.Sequence, 0) then
+  begin
+    Result := InvokeWindowError;
+    gPendingInvokes.Delete(gPendingInvokes.Count - 1);
+  end;
+end;
+
+procedure CloseInvokeWindow;
+var
+  lPending: TList<TPendingInvoke>;
+  lWindow: HWND;
+begin
+  lWindow := gInvokeWindow;
+  gInvokeWindow := 0;
+  lPending := gPendingInvokes;
+  gPendingInvokes := nil;
+  try
+    if lWindow <> 0 then
+    begin
+      DestroyWindow(lWindow);
+    end;
+  finally
+    lPending.Free;
+  end;
+end;
+
+class procedure TAccessibilityVclInvokeDispatch.RunUninstall(aUninstall: TThreadMethod);
+begin
+  gInvokeUninstalling := True;
+  try
+    try
+      CloseInvokeWindow;
+    finally
+      // Withdraw the window before teardown callouts, even when releasing a queued provider raises.
+      aUninstall();
+    end;
+  finally
+    gInvokeUninstalling := False;
+  end;
+end;
+
+class procedure TAccessibilityVclInvokeDispatch.FinalizeDispatch;
+begin
+  gInvokeFinalized := True;
+  try
+    CloseInvokeWindow;
+  finally
+    if gInvokeWindowClass <> 0 then
+    begin
+      Winapi.Windows.UnregisterClass(cInvokeWindowClass, HInstance);
+      gInvokeWindowClass := 0;
+    end;
+  end;
+end;
+
 function TAccessibilityVclControlProvider.Invoke: HResult;
 var
-  lButton: TCustomButton;
-  lSpeedButton: TSpeedButton;
-  lToolButton: TToolButton;
+  lProvider: IAccessibilityProviderNode;
 begin
+  if gInvokeFinalized or gInvokeUninstalling then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+
   TAccessibilityDiagnostics.CheckProviderThread('Invoke');
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    Exit(RPC_E_WRONG_THREAD);
+  end;
   if IsDisconnected or not ((fControl is TSpeedButton) or (fControl is TCustomButton) or
     (fControl is TToolButton)) then
   begin
@@ -3169,19 +3374,24 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if fControl is TSpeedButton then
-  begin
-    lSpeedButton := TSpeedButton(fControl);
-    lSpeedButton.Click;
-  end else if fControl is TToolButton then
-  begin
-    lToolButton := TToolButton(fControl);
-    lToolButton.Click;
-  end else begin
-    lButton := fControl as TCustomButton;
-    lButton.Click;
-  end;
-  Result := S_OK;
+  // Keep the provider alive until the queued action runs.
+  lProvider := Self;
+  Result := QueueInvoke(
+    procedure
+    begin
+      if not lProvider.IsDisconnected and TAccessibilityVclAdapters.ControlActionIsReachable(fControl) then
+      begin
+        if fControl is TSpeedButton then
+        begin
+          TSpeedButton(fControl).Click;
+        end else if fControl is TToolButton then
+        begin
+          TToolButton(fControl).Click;
+        end else begin
+          (fControl as TCustomButton).Click;
+        end;
+      end;
+    end);
 end;
 
 class function TAccessibilityVclControlProvider.CheckBoxToggleState(aControl: TControl): ToggleState;
@@ -6232,6 +6442,7 @@ gVclAdapterRttiPropertyCache := TVclAdapterRttiPropertyCache.Create;
 
 finalization
 
+TAccessibilityVclInvokeDispatch.FinalizeDispatch;
 FreeAndNil(gVclAdapterRttiPropertyCache);
 
 end.

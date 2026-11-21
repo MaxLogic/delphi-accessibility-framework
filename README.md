@@ -115,6 +115,8 @@ The default VCL adapter registry covers:
 - `TStatusBar`: UIA status-bar provider using the visible simple-panel or panel text.
 - `TStringGrid`: UIA DataGrid/DataItem providers for visible cells, per-cell hit testing, current-cell focus, hidden-cell omission, and runtime cell-value and row/column reconciliation.
 
+Framework button Invoke posts a click to the VCL main thread's window message queue. Success means the message was posted. The click handler runs later, when the main thread dispatches posted messages. Pending clicks are discarded on uninstall or framework finalization, or if their target disconnects or becomes unreachable. Exceptions in the click handler go to VCL's `Application.HandleException`, outside the automation call. MSAA button default actions routed through Invoke follow the same timing. Toggle and selection actions are synchronous.
+
 TMS `TAdvStringGrid` support is available in the opt-in unit `MaxLogic.Accessibility.TmsAdvStringGridAdapters`. It keeps ordinary applications from compiling TMS units unless they explicitly include the adapter.
 
 For app-wide TMS support, pass the additional adapter registrars to the manager. The default VCL adapters are registered first, followed by the listed registrars from left to right. Add further adapter packages as additional entries in the same array.

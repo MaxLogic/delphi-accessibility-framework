@@ -10,6 +10,8 @@ uses
 type
   TUiaClientAction = reference to procedure(const aClient: IUnknown);
 
+function InvokeDispatchWindow: HWND;
+procedure DispatchPostedInvokes;
 function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
 procedure JoinUiaClient(aThread: TThread);
 function StartUiaClient(const aAction: TUiaClientAction): TThread;
@@ -63,6 +65,26 @@ type
     BeforeGetCurrentRowCount: array[0..3] of Pointer;
     GetCurrentRowCount: function(aSelf: Pointer; out aCount: Integer): HRESULT; stdcall;
   end;
+
+function InvokeDispatchWindow: HWND;
+begin
+  Result := 0;
+  repeat
+    Result := FindWindowEx(HWND_MESSAGE, Result, 'MaxLogic.Accessibility.InvokeDispatch', nil);
+  until (Result = 0) or (GetWindowThreadProcessId(Result, nil) = GetCurrentThreadId);
+end;
+
+procedure DispatchPostedInvokes;
+var
+  lMessage: TMsg;
+  lWindow: HWND;
+begin
+  lWindow := InvokeDispatchWindow;
+  while (lWindow <> 0) and IsWindow(lWindow) and PeekMessage(lMessage, lWindow, 0, 0, PM_REMOVE) do
+  begin
+    DispatchMessage(lMessage);
+  end;
+end;
 
 function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
 var

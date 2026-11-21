@@ -609,17 +609,20 @@ begin
     lPattern := PatternProvider(lRunFragment, UIA_InvokePatternId);
     Require(Supports(lPattern, IInvokeProvider, lInvoke), 'Run speed-button does not expose Invoke.');
     Require(lInvoke.Invoke = S_OK, 'Run speed-button Invoke failed.');
+    Application.ProcessMessages;
     Require(lRecorder.Clicks = 1, 'Run speed-button Invoke did not click.');
     Require(PatternProvider(lRunFragment, UIA_TogglePatternId) = nil, 'Plain speed-button exposed Toggle.');
 
     lPattern := PatternProvider(lToggleFragment, UIA_InvokePatternId);
     Require(Supports(lPattern, IInvokeProvider, lInvoke), 'Toggle speed-button does not expose Invoke.');
     Require(lInvoke.Invoke = S_OK, 'Toggle speed-button Invoke failed.');
+    Application.ProcessMessages;
     Require(lRecorder.Clicks = 2, 'Toggle speed-button Invoke did not click.');
 
     lPattern := PatternProvider(lApplyFragment, UIA_InvokePatternId);
     Require(Supports(lPattern, IInvokeProvider, lInvoke), 'Apply button does not expose Invoke.');
     Require(lInvoke.Invoke = S_OK, 'Apply button Invoke failed.');
+    Application.ProcessMessages;
     Require(lRecorder.Clicks = 3, 'Apply button Invoke did not click.');
 
     lPattern := PatternProvider(lToggleFragment, UIA_TogglePatternId);

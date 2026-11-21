@@ -5391,7 +5391,7 @@ begin
 
   fOperation := TManagerOperation.moUninstall;
   try
-    DoUninstall;
+    TAccessibilityVclInvokeDispatch.RunUninstall(DoUninstall);
   finally
     fOperation := TManagerOperation.moNone;
     if fReleaseWhenOperationEnds then
@@ -5658,9 +5658,13 @@ initialization
 
 finalization
   gManagerFinalized := True;
-  ReleaseManagerStateAtFinalization;
-  ReleaseRetainedManagerWindowHooks;
-  FreeAndNil(gRetainedControlHooks);
-  FreeAndNil(gRetainedFormHooks);
+  try
+    TAccessibilityVclInvokeDispatch.FinalizeDispatch;
+  finally
+    ReleaseManagerStateAtFinalization;
+    ReleaseRetainedManagerWindowHooks;
+    FreeAndNil(gRetainedControlHooks);
+    FreeAndNil(gRetainedFormHooks);
+  end;
 
 end.

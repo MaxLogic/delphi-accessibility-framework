@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-11-21
+### Changed
+- Framework UI Automation Invoke and MSAA default actions that use it now return after posting the click, before the button's handler runs. This lets automation clients continue while the handler opens a modal dialog. Click-handler exceptions go to VCL's `Application.HandleException`.
+
 ### Fixed
 - UI Automation calls framework providers on the VCL main thread, keeping control access on the thread that owns the controls. On Win64, UI Automation can also resolve the framework Grid pattern for string grids.
 - MSAA refuses default actions on hidden or modal-blocked VCL action menus, including menus on MDI children and forms hosted through a parent window handle.

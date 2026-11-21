@@ -23,7 +23,7 @@ type
     [Test]
     procedure ManagerApplicationInstallInstallsHintNotifications;
     [Test]
-    [Category('HintNotificationDelivery')]
+    [Category('HintNotificationDelivery,ProviderThreading')]
     procedure ManagerVisibleHintUsesWindowBackedSender;
     [Test]
     [Category('HintNotificationDelivery')]
@@ -98,7 +98,9 @@ type
     ['{1F838FC9-92DE-42A2-8929-CFE9F4F3EBDA}']
     function LastDisplayString: string;
     function LastNotificationProcessing: NotificationProcessing;
+    function LastProviderOptions: ProviderOptions;
     function LastNotificationWindow: HWND;
+    function LastNotificationWindowType: TVarType;
     function LastHostWindow: HWND;
     function NotificationCalls: Integer;
     procedure SetClientsAreListening(aValue: Boolean);
@@ -109,7 +111,9 @@ type
     fClientsAreListening: Boolean;
     fLastDisplayString: string;
     fLastNotificationProcessing: NotificationProcessing;
+    fLastProviderOptions: ProviderOptions;
     fLastNotificationWindow: HWND;
+    fLastNotificationWindowType: TVarType;
     fLastHostWindow: HWND;
     fNotificationCalls: Integer;
     fObservedActivityId: WideString;
@@ -120,7 +124,9 @@ type
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function LastDisplayString: string;
     function LastNotificationProcessing: NotificationProcessing;
+    function LastProviderOptions: ProviderOptions;
     function LastNotificationWindow: HWND;
+    function LastNotificationWindowType: TVarType;
     function LastHostWindow: HWND;
     function NotificationCalls: Integer;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
@@ -358,9 +364,19 @@ begin
   Result := fLastNotificationProcessing;
 end;
 
+function THintTestUiaApi.LastProviderOptions: ProviderOptions;
+begin
+  Result := fLastProviderOptions;
+end;
+
 function THintTestUiaApi.LastNotificationWindow: HWND;
 begin
   Result := fLastNotificationWindow;
+end;
+
+function THintTestUiaApi.LastNotificationWindowType: TVarType;
+begin
+  Result := fLastNotificationWindowType;
 end;
 
 function THintTestUiaApi.LastHostWindow: HWND;
@@ -400,12 +416,15 @@ begin
   Inc(fNotificationCalls);
   fLastDisplayString := aDisplayString;
   fLastNotificationProcessing := aNotificationProcessing;
+  aProvider.Get_ProviderOptions(fLastProviderOptions);
   fLastHostWindow := 0;
   fLastNotificationWindow := 0;
+  fLastNotificationWindowType := varEmpty;
   if (aProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lNativeHandle) = S_OK) and
     not VarIsEmpty(lNativeHandle) then
   begin
     fLastNotificationWindow := HWND(NativeInt(lNativeHandle));
+    fLastNotificationWindowType := VarType(lNativeHandle);
   end;
   aProvider.Get_HostRawElementProvider(lHostProvider);
   Result := S_OK;
@@ -716,6 +735,7 @@ end;
 
 procedure AssertHintUsesOwningWindow(aForm: TForm; const aApi: IHintTestUiaApi);
 begin
+  Assert.AreEqual<Integer>(varInteger, aApi.LastNotificationWindowType, 'UIA NativeWindowHandle must be VT_I4.');
   Assert.AreEqual<HWND>(aForm.Handle, aApi.LastNotificationWindow,
     'The hint sender must expose the owning form HWND.');
   Assert.AreEqual<HWND>(aForm.Handle, aApi.LastHostWindow,
@@ -745,6 +765,8 @@ begin
     Assert.AreEqual(1, lApi.NotificationCalls);
     AssertHintUsesOwningWindow(lForm, lApi);
     Assert.AreEqual('Long review', lApi.LastDisplayString);
+    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading),
+      Integer(lApi.LastProviderOptions));
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);

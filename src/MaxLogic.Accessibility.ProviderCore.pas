@@ -9,6 +9,8 @@ uses
 const
   UIA_E_ELEMENTNOTAVAILABLE = HResult($80040201);
 
+function CurrentThreadIsSta: Boolean;
+
 type
   IAccessibilityUiaApi = interface
     ['{0D97D749-B366-42C6-BF8B-6418D3931A0A}']
@@ -316,8 +318,19 @@ threadvar
   gEventBatchHasClientsAreListening: Boolean;
   gHostProviderBypassHwnd: HWND;
 
-procedure StartProviderBoundaryTiming(out aStopwatch: TStopwatch; out aMetricsEnabled: Boolean);
+function CurrentThreadIsSta: Boolean;
+var
+  lApartmentType: Integer;
+  lApartmentQualifier: Integer;
 begin
+  Result := Succeeded(CoGetApartmentType(lApartmentType, lApartmentQualifier)) and
+    ((lApartmentType = APTTYPE_STA) or (lApartmentType = APTTYPE_MAINSTA));
+end;
+
+procedure StartProviderBoundaryTiming(const aMethodName: string; out aStopwatch: TStopwatch;
+  out aMetricsEnabled: Boolean);
+begin
+  TAccessibilityDiagnostics.CheckProviderThread(aMethodName);
   aMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
   if aMetricsEnabled then
   begin
@@ -917,7 +930,8 @@ begin
     UIA_NativeWindowHandlePropertyId:
       if fPublishNativeWindowHandle and (fHwnd <> 0) then
       begin
-        aValue := NativeInt(fHwnd);
+        // UIA_NativeWindowHandlePropertyId expects VT_I4 on both platforms.
+        aValue := LongInt(fHwnd);
       end else begin
         Result := False;
       end;
@@ -1045,7 +1059,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('Get_BoundingRectangle', lStopwatch, lMetricsEnabled);
   try
     aRetVal := Default(UiaRect);
     if fDisconnected then
@@ -1066,7 +1080,7 @@ var
   lRootNode: TAccessibilityProviderNode;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('Get_FragmentRoot', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if fDisconnected then
@@ -1092,7 +1106,7 @@ var
   lPreviousBypassHwnd: HWND;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('Get_HostRawElementProvider', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if fDisconnected then
@@ -1131,9 +1145,9 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('Get_ProviderOptions', lStopwatch, lMetricsEnabled);
   try
-    aRetVal := ProviderOptions_ServerSideProvider;
+    aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
     if fDisconnected then
     begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -1152,6 +1166,7 @@ end;
 
 function TAccessibilityProviderNode.GetEmbeddedFragmentRoots(out aRetVal: PSafeArray): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetEmbeddedFragmentRoots');
   aRetVal := nil;
   if fDisconnected then
   begin
@@ -1166,7 +1181,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('GetPatternProvider', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if fDisconnected then
@@ -1187,7 +1202,7 @@ var
   lStopwatch: TStopwatch;
   lValue: OleVariant;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('GetPropertyValue', lStopwatch, lMetricsEnabled);
   try
     aRetVal := Unassigned;
     if fDisconnected then
@@ -1211,7 +1226,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('GetRuntimeId', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if fDisconnected then
@@ -1245,7 +1260,7 @@ var
   lParent: TAccessibilityProviderNode;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('Navigate', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if fDisconnected then
@@ -1646,7 +1661,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('SetFocus', lStopwatch, lMetricsEnabled);
   try
     if fDisconnected then
     begin
@@ -2119,7 +2134,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('ElementProviderFromPoint', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if IsDisconnected then
@@ -2149,7 +2164,7 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  StartProviderBoundaryTiming(lStopwatch, lMetricsEnabled);
+  StartProviderBoundaryTiming('GetFocus', lStopwatch, lMetricsEnabled);
   try
     aRetVal := nil;
     if IsDisconnected then

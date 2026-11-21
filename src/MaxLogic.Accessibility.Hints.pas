@@ -292,13 +292,15 @@ end;
 
 function TAccessibilityHintNotificationProvider.Get_ProviderOptions(out aRetVal: ProviderOptions): HResult;
 begin
-  aRetVal := ProviderOptions_ServerSideProvider;
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ProviderOptions');
+  aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
   Result := S_OK;
 end;
 
 function TAccessibilityHintNotificationProvider.GetPatternProvider(aPatternId: PATTERNID;
   out aRetVal: IUnknown): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetPatternProvider');
   aRetVal := nil;
   Result := S_OK;
 end;
@@ -306,10 +308,11 @@ end;
 function TAccessibilityHintNotificationProvider.GetPropertyValue(aPropertyId: PROPERTYID;
   out aRetVal: OleVariant): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
   aRetVal := Unassigned;
   if aPropertyId = UIA_NativeWindowHandlePropertyId then
   begin
-    aRetVal := NativeInt(fHwnd);
+    aRetVal := LongInt(fHwnd);
   end;
   Result := S_OK;
 end;
@@ -317,6 +320,7 @@ end;
 function TAccessibilityHintNotificationProvider.Get_HostRawElementProvider(
   out aRetVal: IRawElementProviderSimple): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_HostRawElementProvider');
   if fApi <> nil then
   begin
     Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));

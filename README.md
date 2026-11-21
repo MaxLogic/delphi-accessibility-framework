@@ -20,6 +20,8 @@ The two capabilities complement each other but prove different things: bridge re
 
 ## Screen-reader installation
 
+VCL initializes the main thread as a COM single-threaded apartment (STA) by default unless the application requests a multithreaded apartment (MTA). The framework's UI Automation providers require an STA so COM can deliver callbacks on the VCL thread.
+
 For normal application-wide adoption, create the initial forms as usual and replace the VCL `Application.Run` line:
 
 ```delphi
@@ -179,6 +181,8 @@ For controls such as `TVirtualStringTree` that already provide their own accessi
 Negative hover caching is conservative for custom providers. Built-in form, panel, and group-box providers implement `IAccessibilityVclHoverGeometryPartition` only when their direct VCL child rectangles fully describe every possible hover target. A custom provider with virtual or non-VCL children should not implement this optional interface. A custom provider may opt in by implementing it and returning `True` only when the same direct-child geometry guarantee holds; otherwise the manager resolves every hover point so virtual targets cannot be hidden by a stale miss.
 
 ## Diagnostics
+
+The `providerCallsOffMainThread` field in the provider metrics JSON is the cumulative number of off-main UI Automation provider calls for the lifetime of the process. It stays active with timing metrics disabled and survives timing metric resets, so a new measurement preserves earlier violations. Diagnostics logs the first violation observed while logging is enabled.
 
 ### Agent Bridge
 

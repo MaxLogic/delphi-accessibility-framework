@@ -99,6 +99,7 @@
     <DCCReference Include="src\MaxLogic.Accessibility.StringGrid.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.Text.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.UIAutomationCore.Tests.pas"/>
+    <DCCReference Include="src\MaxLogic.Accessibility.UiaClientHarness.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.VclAdapters.Tests.pas"/>
     <DCCReference Include="..\demos\AccessibilityDemoMainForm.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.PipeServer.pas"/>

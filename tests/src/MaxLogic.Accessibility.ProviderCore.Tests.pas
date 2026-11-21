@@ -29,6 +29,7 @@ type
     [Test]
     procedure OwnerDestroyDisconnectsProviderOnce;
     [Test]
+    [Category('ProviderThreading')]
     procedure ProviderPropertiesAndRuntimeIdsAreExposed;
     [Test]
     procedure RuntimeIdCreationAvoidsPerElementSafeArrayCalls;
@@ -43,6 +44,7 @@ type
     [Test]
     procedure DirectPatternSupportUsesStatePropertiesBeforePatternProvider;
     [Test]
+    [Category('ProviderThreading')]
     procedure WindowedProvidersOverrideNativeProxyWithoutPublishingHwnd;
     [Test]
     procedure ProviderBaseClassesCanBeExtended;
@@ -51,6 +53,7 @@ type
     [Test]
     procedure DisconnectedProvidersReturnElementUnavailable;
     [Test]
+    [Category('ProviderThreading')]
     procedure PublishedHostProviderLookupDoesNotReenterWmGetObject;
     [Test]
     procedure UnpublishedNativeWindowProvidersDoNotLookupHostProvider;
@@ -825,6 +828,7 @@ var
   lNativeWindow: IAccessibilityProviderNativeWindow;
   lRootHost: IRawElementProviderSimple;
   lRootProvider: IAccessibilityProviderNode;
+  lValue: OleVariant;
 begin
   lApi := TTestUiaApi.Create;
   lRootProvider := TPublishedWindowProviderNode.Create(lApi) as IAccessibilityProviderNode;
@@ -832,6 +836,9 @@ begin
 
   Assert.IsTrue(Supports(lRootProvider.RawElementProvider, IAccessibilityProviderNativeWindow, lNativeWindow));
   Assert.AreEqual(HWND(100), lNativeWindow.NativeWindowHandle);
+  Assert.AreEqual(S_OK, lRootProvider.RawElementProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue));
+  Assert.AreEqual<Integer>(varInteger, VarType(lValue), 'UIA NativeWindowHandle must be VT_I4.');
+  Assert.AreEqual(100, Integer(lValue));
   Assert.AreEqual(S_FALSE, lRootProvider.RawElementProvider.Get_HostRawElementProvider(lRootHost));
   Assert.AreEqual(1, lApi.HostCalls);
   Assert.AreEqual(S_FALSE, lRootProvider.RawElementProvider.Get_HostRawElementProvider(lCachedHost));
@@ -1128,7 +1135,8 @@ begin
   lProvider.SetProperty(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId);
 
   Assert.AreEqual(S_OK, lProvider.RawElementProvider.Get_ProviderOptions(lProviderOptions));
-  Assert.AreEqual(ProviderOptions_ServerSideProvider, lProviderOptions);
+  Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading),
+    Integer(lProviderOptions));
   Assert.AreEqual(UiaAppendRuntimeId, RuntimeIdValue(lProvider.FragmentProvider, 0));
   Assert.AreEqual(77, RuntimeIdValue(lProvider.FragmentProvider, 1));
 
@@ -1335,8 +1343,8 @@ begin
   lProvider := TAccessibilityProviderFactory.CreateRoot([77], HWND(123));
 
   Assert.AreEqual(S_OK, lProvider.RawElementProvider.Get_ProviderOptions(lProviderOptions));
-  Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_OverrideProvider),
-    Integer(lProviderOptions));
+  Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_OverrideProvider or
+    ProviderOptions_UseComThreading), Integer(lProviderOptions));
   Assert.IsTrue(Supports(lProvider.RawElementProvider, IAccessibilityProviderNativeWindow, lNativeWindow));
   Assert.AreEqual(HWND(123), lNativeWindow.NativeWindowHandle);
   Assert.AreEqual(S_OK, lProvider.RawElementProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue));

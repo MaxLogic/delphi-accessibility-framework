@@ -198,6 +198,7 @@ type
     class function SpeedButtonSupportsToggle(aButton: TSpeedButton): Boolean; static;
     class function SupportsValue(aControl: TControl): Boolean; static;
     class function ToggleCheckBox(aControl: TControl): Boolean; static;
+    function SelectCore: HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
@@ -291,6 +292,7 @@ type
     fTextCacheValid: Boolean;
     function CurrentText: string;
     function IsVisibleItem: Boolean;
+    function SelectCore: HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
@@ -396,6 +398,8 @@ type
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
     function IsVisibleCell: Boolean;
+    function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
+    function SelectCore: HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
@@ -421,6 +425,8 @@ type
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
     function IsVisibleRow: Boolean;
+    function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
+    function SelectCore: HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
@@ -3038,11 +3044,13 @@ end;
 
 function TAccessibilityVclControlProvider.AddToSelection: HResult;
 begin
-  Result := Select;
+  TAccessibilityDiagnostics.CheckProviderThread('AddToSelection');
+  Result := SelectCore;
 end;
 
 function TAccessibilityVclControlProvider.Get_IsReadOnly(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsReadOnly');
   aRetVal := False;
   if IsDisconnected or not SupportsValue(fControl) then
   begin
@@ -3057,6 +3065,7 @@ function TAccessibilityVclControlProvider.Get_IsSelected(out aRetVal: BOOL): HRe
 var
   lTabSheet: TTabSheet;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelected');
   aRetVal := False;
   if IsDisconnected or not ((fControl is TTabSheet) or (fControl is TRadioButton)) then
   begin
@@ -3069,7 +3078,7 @@ begin
     Exit(S_OK);
   end;
 
-  lTabSheet := TTabSheet(fControl); //PALOFF STWA6 provider contract fixes control type
+  lTabSheet := fControl as TTabSheet;
   if (lTabSheet.PageControl <> nil) and (lTabSheet.PageControl.ActivePage = lTabSheet) then
   begin
     aRetVal := True;
@@ -3080,6 +3089,7 @@ end;
 
 function TAccessibilityVclControlProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_SelectionContainer');
   aRetVal := nil;
   if IsDisconnected or not ((fControl is TTabSheet) or (fControl is TRadioButton)) then
   begin
@@ -3092,6 +3102,7 @@ end;
 
 function TAccessibilityVclControlProvider.Get_ToggleState(out aRetVal: ToggleState): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ToggleState');
   aRetVal := ToggleState_Off;
   if IsDisconnected or not ControlSupportsToggle(fControl) then
   begin
@@ -3113,6 +3124,7 @@ function TAccessibilityVclControlProvider.Get_Value(out aRetVal: WideString): HR
 var
   lValue: string;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_Value');
   aRetVal := '';
   if not TryGetValueText(lValue) then
   begin
@@ -3145,6 +3157,7 @@ var
   lSpeedButton: TSpeedButton;
   lToolButton: TToolButton;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Invoke');
   if IsDisconnected or not ((fControl is TSpeedButton) or (fControl is TCustomButton) or
     (fControl is TToolButton)) then
   begin
@@ -3213,6 +3226,7 @@ end;
 
 function TAccessibilityVclControlProvider.RemoveFromSelection: HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
   if IsDisconnected or not ((fControl is TTabSheet) or (fControl is TRadioButton)) then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -3222,6 +3236,12 @@ begin
 end;
 
 function TAccessibilityVclControlProvider.Select: HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Select');
+  Result := SelectCore;
+end;
+
+function TAccessibilityVclControlProvider.SelectCore: HResult;
 var
   lTabSheet: TTabSheet;
 begin
@@ -3245,7 +3265,7 @@ begin
     Exit(E_NOTIMPL);
   end;
 
-  lTabSheet := TTabSheet(fControl); //PALOFF STWA6 provider contract fixes control type
+  lTabSheet := fControl as TTabSheet;
   if (lTabSheet.PageControl = nil) or not TabSheetHeaderIsVisible(lTabSheet) then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -3257,6 +3277,7 @@ end;
 
 function TAccessibilityVclControlProvider.SetValue(aValue: PWideChar): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('SetValue');
   if IsDisconnected or not SupportsValue(fControl) then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -3319,6 +3340,7 @@ function TAccessibilityVclControlProvider.Toggle: HResult;
 var
   lButton: TSpeedButton;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Toggle');
   if IsDisconnected or not ControlSupportsToggle(fControl) then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -3472,6 +3494,7 @@ var
   lLine: Integer;
   lLineProvider: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('ElementProviderFromPoint');
   aRetVal := nil;
   if IsDisconnected or (fMemo = nil) then
   begin
@@ -3532,6 +3555,7 @@ end;
 
 function TAccessibilityMemoProvider.GetFocus(out aRetVal: IRawElementProviderFragment): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetFocus');
   aRetVal := nil;
   if IsDisconnected or (fMemo = nil) then
   begin
@@ -3727,7 +3751,8 @@ end;
 
 function TAccessibilityListBoxItemProvider.AddToSelection: HResult;
 begin
-  Result := Select;
+  TAccessibilityDiagnostics.CheckProviderThread('AddToSelection');
+  Result := SelectCore;
 end;
 
 function TAccessibilityListBoxItemProvider.CurrentText: string;
@@ -3808,6 +3833,7 @@ end;
 
 function TAccessibilityListBoxItemProvider.Get_IsSelected(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelected');
   aRetVal := False;
   if IsDisconnected or not ListBoxItemIndexExists(fListBox, fIndex) then
   begin
@@ -3829,6 +3855,7 @@ end;
 
 function TAccessibilityListBoxItemProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_SelectionContainer');
   aRetVal := nil;
   if IsDisconnected or (fOwner = nil) then
   begin
@@ -3853,6 +3880,7 @@ end;
 
 function TAccessibilityListBoxItemProvider.RemoveFromSelection: HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
   if IsDisconnected or not ListBoxItemIndexExists(fListBox, fIndex) then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -3870,6 +3898,12 @@ begin
 end;
 
 function TAccessibilityListBoxItemProvider.Select: HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Select');
+  Result := SelectCore;
+end;
+
+function TAccessibilityListBoxItemProvider.SelectCore: HResult;
 begin
   if IsDisconnected or not ListBoxItemIndexExists(fListBox, fIndex) then
   begin
@@ -4132,6 +4166,7 @@ var
   lIndex: Integer;
   lItem: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('ElementProviderFromPoint');
   aRetVal := nil;
   if IsDisconnected or (fListBox = nil) then
   begin
@@ -4218,6 +4253,7 @@ function TAccessibilityListBoxProvider.GetFocus(out aRetVal: IRawElementProvider
 var
   lItem: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetFocus');
   aRetVal := nil;
   if IsDisconnected or (fListBox = nil) then
   begin
@@ -4245,6 +4281,7 @@ end;
 
 function TAccessibilityListBoxProvider.Get_CanSelectMultiple(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
   aRetVal := False;
   if IsDisconnected or (fListBox = nil) then
   begin
@@ -4257,6 +4294,7 @@ end;
 
 function TAccessibilityListBoxProvider.Get_IsSelectionRequired(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
   aRetVal := False;
   if IsDisconnected then
   begin
@@ -4273,6 +4311,7 @@ var
   lProviderCount: Integer;
   lStopwatch: TStopwatch;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetSelection');
   aRetVal := nil;
   if IsDisconnected or (fListBox = nil) then
   begin
@@ -4784,7 +4823,8 @@ end;
 
 function TAccessibilityStringGridCellProvider.AddToSelection: HResult;
 begin
-  Result := Select;
+  TAccessibilityDiagnostics.CheckProviderThread('AddToSelection');
+  Result := SelectCore;
 end;
 
 constructor TAccessibilityStringGridCellProvider.Create(aGridProvider: TAccessibilityStringGridProvider;
@@ -4886,6 +4926,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_Column(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
   aRetVal := fCol;
   if IsDisconnected then
   begin
@@ -4897,6 +4938,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_ColumnSpan(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
   aRetVal := 1;
   if IsDisconnected then
   begin
@@ -4907,6 +4949,12 @@ begin
 end;
 
 function TAccessibilityStringGridCellProvider.Get_ContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ContainingGrid');
+  Result := GetContainingGrid(aRetVal);
+end;
+
+function TAccessibilityStringGridCellProvider.GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
 begin
   aRetVal := nil;
   if IsDisconnected or (fGridProvider = nil) then
@@ -4920,6 +4968,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_IsSelected(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelected');
   aRetVal := False;
   if IsDisconnected then
   begin
@@ -4936,6 +4985,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_Row(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
   aRetVal := fRow;
   if IsDisconnected then
   begin
@@ -4947,6 +4997,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_RowSpan(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
   aRetVal := 1;
   if IsDisconnected then
   begin
@@ -4959,7 +5010,8 @@ end;
 function TAccessibilityStringGridCellProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple):
   HResult;
 begin
-  Result := Get_ContainingGrid(aRetVal);
+  TAccessibilityDiagnostics.CheckProviderThread('Get_SelectionContainer');
+  Result := GetContainingGrid(aRetVal);
 end;
 
 function TAccessibilityStringGridCellProvider.IsVisibleCell: Boolean;
@@ -4979,6 +5031,7 @@ end;
 
 function TAccessibilityStringGridCellProvider.RemoveFromSelection: HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
   if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -4988,6 +5041,12 @@ begin
 end;
 
 function TAccessibilityStringGridCellProvider.Select: HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Select');
+  Result := SelectCore;
+end;
+
+function TAccessibilityStringGridCellProvider.SelectCore: HResult;
 begin
   if IsDisconnected or (fGrid = nil) or not IsVisibleCell then
   begin
@@ -5001,7 +5060,8 @@ end;
 
 function TAccessibilityStringGridRowProvider.AddToSelection: HResult;
 begin
-  Result := Select;
+  TAccessibilityDiagnostics.CheckProviderThread('AddToSelection');
+  Result := SelectCore;
 end;
 
 constructor TAccessibilityStringGridRowProvider.Create(aGridProvider: TAccessibilityStringGridProvider;
@@ -5130,6 +5190,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_Column(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
   aRetVal := 0;
   if IsDisconnected then
   begin
@@ -5141,6 +5202,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_ColumnSpan(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
   aRetVal := 0;
   if IsDisconnected or (fGrid = nil) then
   begin
@@ -5152,6 +5214,12 @@ begin
 end;
 
 function TAccessibilityStringGridRowProvider.Get_ContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ContainingGrid');
+  Result := GetContainingGrid(aRetVal);
+end;
+
+function TAccessibilityStringGridRowProvider.GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
 begin
   aRetVal := nil;
   if IsDisconnected or (fGridProvider = nil) then
@@ -5165,6 +5233,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_IsSelected(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelected');
   aRetVal := False;
   if IsDisconnected then
   begin
@@ -5177,6 +5246,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_Row(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
   aRetVal := fRow;
   if IsDisconnected then
   begin
@@ -5188,6 +5258,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_RowSpan(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
   aRetVal := 1;
   if IsDisconnected then
   begin
@@ -5200,7 +5271,8 @@ end;
 function TAccessibilityStringGridRowProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple):
   HResult;
 begin
-  Result := Get_ContainingGrid(aRetVal);
+  TAccessibilityDiagnostics.CheckProviderThread('Get_SelectionContainer');
+  Result := GetContainingGrid(aRetVal);
 end;
 
 function TAccessibilityStringGridRowProvider.IsVisibleRow: Boolean;
@@ -5210,6 +5282,7 @@ end;
 
 function TAccessibilityStringGridRowProvider.RemoveFromSelection: HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
   if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -5219,6 +5292,12 @@ begin
 end;
 
 function TAccessibilityStringGridRowProvider.Select: HResult;
+begin
+  TAccessibilityDiagnostics.CheckProviderThread('Select');
+  Result := SelectCore;
+end;
+
+function TAccessibilityStringGridRowProvider.SelectCore: HResult;
 begin
   if IsDisconnected or (fGrid = nil) or not IsVisibleRow then
   begin
@@ -5799,6 +5878,7 @@ var
   lCol: Longint;
   lRow: Longint;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('ElementProviderFromPoint');
   aRetVal := nil;
   if IsDisconnected or (fGrid = nil) then
   begin
@@ -5832,6 +5912,7 @@ var
   lCell: IAccessibilityProviderNode;
   lRow: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetFocus');
   aRetVal := nil;
   if IsDisconnected or (fGrid = nil) or not ControlIsInActiveVisibleTree(fGrid) then
   begin
@@ -5867,6 +5948,7 @@ function TAccessibilityStringGridProvider.GetItem(aRow: Integer; aColumn: Intege
 var
   lCell: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetItem');
   aRetVal := nil;
   if IsDisconnected then
   begin
@@ -5884,6 +5966,7 @@ end;
 
 function TAccessibilityStringGridProvider.Get_ColumnCount(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnCount');
   aRetVal := 0;
   if IsDisconnected or (fGrid = nil) then
   begin
@@ -5896,6 +5979,7 @@ end;
 
 function TAccessibilityStringGridProvider.Get_CanSelectMultiple(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
   aRetVal := False;
   if IsDisconnected then
   begin
@@ -5907,6 +5991,7 @@ end;
 
 function TAccessibilityStringGridProvider.Get_IsSelectionRequired(out aRetVal: BOOL): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
   aRetVal := False;
   if IsDisconnected then
   begin
@@ -5918,6 +6003,7 @@ end;
 
 function TAccessibilityStringGridProvider.Get_RowCount(out aRetVal: Integer): HResult;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('Get_RowCount');
   aRetVal := 0;
   if IsDisconnected or (fGrid = nil) then
   begin
@@ -5933,6 +6019,7 @@ var
   lCell: IAccessibilityProviderNode;
   lRow: IAccessibilityProviderNode;
 begin
+  TAccessibilityDiagnostics.CheckProviderThread('GetSelection');
   aRetVal := nil;
   if IsDisconnected or (fGrid = nil) then
   begin

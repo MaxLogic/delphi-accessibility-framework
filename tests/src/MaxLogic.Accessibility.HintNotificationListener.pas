@@ -11,16 +11,11 @@ procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; co
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.SyncObjs,
-  Winapi.ActiveX,
-  Vcl.Forms,
+  System.Classes, System.SyncObjs,
   DUnitX.TestFramework,
-  MaxLogic.Accessibility.UIAutomationCore;
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
 
 const
-  cUiAutomation8: TGUID = '{E22AD333-B25F-460C-83D0-0581107395C9}';
-  cUiAutomation5: TGUID = '{25F700C8-D816-4057-A9DC-3CBDEE77E256}';
-  cTreeScopeSubtree = 7;
   cTimeoutMs = 5000;
 
 type
@@ -28,20 +23,6 @@ type
     ['{C7CB2637-E6C2-4D0C-85DE-4948C02175C7}']
     function HandleNotificationEvent(aSender: Pointer; aKind: NotificationKind; aProcessing: NotificationProcessing;
       aText: PWideChar; aActivityId: PWideChar): HRESULT; stdcall;
-  end;
-
-  // The Windows SDK UIAutomationClient.h defines these IUIAutomation5 slots.
-  // The test only calls these three methods and uses IUnknown for lifetime.
-  PAutomationClient = ^PAutomation5Vtable;
-  PAutomation5Vtable = ^TAutomation5Vtable;
-  TAutomation5Vtable = record
-    BeforeElementFromHandle: array[0..5] of Pointer;
-    ElementFromHandle: function(aClient: Pointer; aWindow: HWND; out aElement: IUnknown): HRESULT; stdcall;
-    BeforeAddNotificationEventHandler: array[7..67] of Pointer;
-    AddNotificationEventHandler: function(aClient: Pointer; aElement: Pointer; aScope: Integer;
-      aCacheRequest: Pointer; aHandler: Pointer): HRESULT; stdcall;
-    RemoveNotificationEventHandler: function(aClient: Pointer; aElement: Pointer;
-      aHandler: Pointer): HRESULT; stdcall;
   end;
 
   TNotificationSink = class(TInterfacedObject, INotificationSink)
@@ -86,70 +67,33 @@ begin
   Result := S_OK;
 end;
 
-procedure ListenForHint(aWindow: HWND; const aExpectedText: string; aReady, aReceived, aStop: TEvent;
-  out aSubscribe, aUnsubscribe: HRESULT; out aStage: string);
+procedure ListenForHint(const aClient: IUnknown; aWindow: HWND; const aExpectedText: string;
+  aReady, aReceived, aStop: TEvent; out aSubscribe, aUnsubscribe: HRESULT; out aStage: string);
 var
-  lAutomation: IUnknown;
-  lClient: PAutomationClient;
   lRoot: IUnknown;
   lSink: INotificationSink;
 begin
-  aStage := 'CoInitializeEx';
-  aSubscribe := CoInitializeEx(nil, COINIT_MULTITHREADED);
   aUnsubscribe := E_UNEXPECTED;
   try
+    aStage := 'ElementFromHandle';
+    aSubscribe := UiaElementFromHandle(aClient, aWindow, lRoot);
     if Failed(aSubscribe) then
     begin
       Exit;
     end;
-    try
-      aStage := 'CoCreateInstance';
-      aSubscribe := CoCreateInstance(cUiAutomation8, nil, CLSCTX_INPROC_SERVER, cUiAutomation5, lAutomation);
-      if Failed(aSubscribe) then
-      begin
-        Exit;
-      end;
-      lClient := PAutomationClient(Pointer(lAutomation));
-      aStage := 'ElementFromHandle';
-      aSubscribe := lClient^^.ElementFromHandle(lClient, aWindow, lRoot);
-      if Failed(aSubscribe) then
-      begin
-        Exit;
-      end;
-      lSink := TNotificationSink.Create(aExpectedText, aReceived);
-      aStage := 'AddNotificationEventHandler';
-      aSubscribe := lClient^^.AddNotificationEventHandler(lClient, Pointer(lRoot), cTreeScopeSubtree, nil, Pointer(lSink));
-      if Failed(aSubscribe) then
-      begin
-        Exit;
-      end;
-      aReady.SetEvent;
-      aStop.WaitFor(INFINITE);
-      aUnsubscribe := lClient^^.RemoveNotificationEventHandler(lClient, Pointer(lRoot), Pointer(lSink));
-    finally
-      lSink := nil;
-      lRoot := nil;
-      lAutomation := nil;
-      CoUninitialize;
+    lSink := TNotificationSink.Create(aExpectedText, aReceived);
+    aStage := 'AddNotificationEventHandler';
+    aSubscribe := UiaAddNotificationHandler(aClient, lRoot, lSink);
+    if Failed(aSubscribe) then
+    begin
+      Exit;
     end;
+    aReady.SetEvent;
+    aStop.WaitFor(INFINITE);
+    aUnsubscribe := UiaRemoveNotificationHandler(aClient, lRoot, lSink);
   finally
     aReady.SetEvent;
   end;
-end;
-
-function WaitForUiaEvent(aEvent: TEvent): Boolean;
-var
-  lTimer: TStopwatch;
-begin
-  lTimer := TStopwatch.StartNew;
-  repeat
-    Application.ProcessMessages;
-    if aEvent.WaitFor(1) = wrSignaled then
-    begin
-      Exit(True);
-    end;
-  until lTimer.ElapsedMilliseconds >= cTimeoutMs;
-  Result := False;
 end;
 
 procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; const aShowHint: TProc);
@@ -168,22 +112,19 @@ begin
     try
       lStop := TEvent.Create(nil, True, False, '');
       try
-        lThread := TThread.CreateAnonymousThread(
-          procedure
+        lThread := StartUiaClient(
+          procedure(const aClient: IUnknown)
           begin
-            ListenForHint(aWindow, aExpectedText, lReady, lReceived, lStop, lSubscribe, lUnsubscribe, lStage);
+            ListenForHint(aClient, aWindow, aExpectedText, lReady, lReceived, lStop, lSubscribe, lUnsubscribe, lStage);
           end);
-        lThread.FreeOnTerminate := False;
-        lThread.Start;
         try
-          Assert.IsTrue(WaitForUiaEvent(lReady), 'UI Automation registration timed out.');
+          Assert.IsTrue(WaitForUiaSignal(lReady.Handle, cTimeoutMs), 'UI Automation registration timed out.');
           Assert.AreEqual<HRESULT>(S_OK, lSubscribe, 'UI Automation subscription failed at ' + lStage + '.');
           aShowHint();
-          Assert.IsTrue(WaitForUiaEvent(lReceived), 'UI Automation did not deliver the hint notification.');
+          Assert.IsTrue(WaitForUiaSignal(lReceived.Handle, cTimeoutMs), 'UI Automation did not deliver the hint notification.');
         finally
           lStop.SetEvent;
-          lThread.WaitFor;
-          lThread.Free;
+          JoinUiaClient(lThread);
         end;
         Assert.AreEqual<HRESULT>(S_OK, lUnsubscribe, 'UI Automation subscription removal failed.');
       finally

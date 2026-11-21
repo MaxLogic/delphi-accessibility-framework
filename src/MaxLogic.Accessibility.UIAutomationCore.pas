@@ -21,6 +21,9 @@ type
 const
   UiaAppendRuntimeId = 3;
 
+  APTTYPE_STA = 0;
+  APTTYPE_MAINSTA = 3;
+
   ProviderOptions_ClientSideProvider = $00000001;
   ProviderOptions_ServerSideProvider = $00000002;
   ProviderOptions_NonClientAreaProvider = $00000004;
@@ -402,6 +405,8 @@ type
   end;
 
 function UiaClientsAreListening: BOOL; stdcall;
+function CoGetApartmentType(out aApartmentType, aApartmentQualifier: Integer): HRESULT; stdcall;
+
 function UiaGetReservedNotSupportedValue(out aNotSupportedValue: IUnknown): HRESULT; stdcall; //PALOFF WARN51 external API writes out value
 function UiaHostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT; stdcall; //PALOFF WARN51 external API writes out value
 function UiaReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
@@ -427,6 +432,8 @@ const
 
 function GetModuleHandleExW(aFlags: DWORD; aModuleName: PWideChar; var aModule: HMODULE): BOOL; stdcall;
   external kernel32 name 'GetModuleHandleExW';
+
+function CoGetApartmentType; external 'ole32.dll' name 'CoGetApartmentType';
 
 type
   TUiaClientsAreListeningProc = function: BOOL; stdcall;

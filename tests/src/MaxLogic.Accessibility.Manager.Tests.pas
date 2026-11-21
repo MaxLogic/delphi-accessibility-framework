@@ -24,6 +24,9 @@ type
   TAccessibilityManagerTests = class
   public
     [Test]
+    [Category('ProviderThreading')]
+    procedure RealUiaGridCallsRunOnVclMainThread;
+    [Test]
     procedure ApplicationInstallDiscoversFutureFormsAndChainsActiveFormChange;
     [Test]
     [Category('T112Performance')]
@@ -611,6 +614,7 @@ implementation
 uses
   System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Math,
   System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  System.Win.ComObj,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
@@ -618,7 +622,7 @@ uses
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
   cActionMenuProbeMessage = WM_APP + 115;
@@ -12136,6 +12140,74 @@ begin
   finally
     lForm.Free;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RealUiaGridCallsRunOnVclMainThread;
+const
+  cGridName = 'ThreadingGrid';
+  cRows = 5;
+var
+  lBefore: Int64;
+  lClient: TThread;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridWindow: HWND;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
+  lName: OleVariant;
+  lOffMainCalls: Int64;
+  lRows: Integer;
+begin
+  Assert.IsTrue(CurrentThreadIsSta, 'The test runner must expose its VCL providers from a main STA.');
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.Create(nil);
+  try
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Name := cGridName;
+    lGrid.RowCount := cRows;
+    lForm.Show;
+    lGridWindow := lGrid.Handle;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle), 'The fixture form must be visible to UI Automation.');
+    Assert.IsTrue(IsWindowVisible(lGridWindow), 'The fixture grid must be visible to UI Automation.');
+    TAccessibilityManager.Install(lForm);
+
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    try
+      TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+      lBefore := TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread;
+      lClient := StartUiaClient(
+        procedure(const aClient: IUnknown)
+        var
+          lElement: IUnknown;
+          lPattern: IUnknown;
+        begin
+          OleCheck(UiaElementFromHandle(aClient, lGridWindow, lElement));
+          Assert.IsNotNull(lElement, 'UI Automation could not resolve the grid HWND.');
+          OleCheck(UiaCurrentProperty(lElement, UIA_NamePropertyId, lName));
+          OleCheck(UiaCurrentPattern(lElement, UIA_GridPatternId, lPattern));
+          Assert.IsNotNull(lPattern, 'The grid must expose the UI Automation Grid pattern.');
+          OleCheck(UiaCurrentGridRowCount(lPattern, lRows));
+        end);
+      JoinUiaClient(lClient);
+      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+      lOffMainCalls := lMetrics.ProviderCallsOffMainThread - lBefore;
+      Writeln(Format('UIA_GRID_CALLS options=%d property=%d pattern=%d off_main=%d',
+        [lMetrics.ProviderGetProviderOptionsCount, lMetrics.ProviderGetPropertyValueCount,
+        lMetrics.ProviderGetPatternProviderCount, lOffMainCalls]));
+      Assert.AreEqual(cGridName, string(lName));
+      Assert.AreEqual(cRows, lRows);
+      Assert.IsTrue(lMetrics.ProviderGetProviderOptionsCount > 0, 'No framework provider options calls were observed.');
+      Assert.IsTrue(lMetrics.ProviderGetPropertyValueCount > 0, 'No framework property calls were observed.');
+      Assert.IsTrue(lMetrics.ProviderGetPatternProviderCount > 0, 'No framework pattern calls were observed.');
+      Assert.AreEqual<Int64>(0, lOffMainCalls,
+        Format('UI Automation made %d framework provider calls off the main thread.', [lOffMainCalls]));
+    finally
+      TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
   end;
 end;
 

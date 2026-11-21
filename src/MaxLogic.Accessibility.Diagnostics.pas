@@ -135,6 +135,7 @@ type
     ManagerRetainedHookPassivateCount: Integer;
     ManagerRetainedHookLinearScanCount: Integer;
     ProviderBoundaryTotalElapsedTicks: Int64;
+    ProviderCallsOffMainThread: Int64; // Process lifetime total, independent of timing metric resets.
     ProviderChildListAllocationCount: Integer;
     ProviderRuntimeIdBlockCopyCount: Integer;
     ProviderRuntimeIdBlockCopyElementCount: Integer;
@@ -166,6 +167,7 @@ type
 
   TAccessibilityDiagnostics = record
   public
+    class procedure CheckProviderThread(const aMethodName: string); static;
     class procedure Configure(const aLogFile: string); static;
     class procedure Disable; static;
     class procedure DisableAgentBridgePipeMetrics; static;
@@ -344,6 +346,8 @@ type
   end;
 
 var
+  gProviderCallsOffMainThread: Int64;
+  gProviderThreadViolationLogged: Integer;
   gAgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
   gAgentBridgePipeMetricsEnabled: Boolean;
   gDiagnosticsLock: TObject;
@@ -943,7 +947,8 @@ begin
     ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +
     ',"managerRetainedHookLinearScanCount":' + IntToStr(ManagerRetainedHookLinearScanCount) +
     ',"providerBoundaryTotalElapsedTicks":' +
-    IntToStr(ProviderBoundaryTotalElapsedTicks) + ',"providerChildListAllocationCount":' +
+    IntToStr(ProviderBoundaryTotalElapsedTicks) + ',"providerCallsOffMainThread":' +
+    IntToStr(ProviderCallsOffMainThread) + ',"providerChildListAllocationCount":' +
     IntToStr(ProviderChildListAllocationCount) + ',"providerRuntimeIdBlockCopyCount":' +
     IntToStr(ProviderRuntimeIdBlockCopyCount) + ',"providerRuntimeIdBlockCopyElementCount":' +
     IntToStr(ProviderRuntimeIdBlockCopyElementCount) + ',"providerRuntimeIdElementCopyCount":' +
@@ -970,6 +975,28 @@ begin
     IntToStr(ProviderRootElementProviderFromPointTotalElapsedTicks) + ',"providerRootGetFocusCount":' +
     IntToStr(ProviderRootGetFocusCount) + ',"providerRootGetFocusTotalElapsedTicks":' +
     IntToStr(ProviderRootGetFocusTotalElapsedTicks) + '}';
+end;
+
+class procedure TAccessibilityDiagnostics.CheckProviderThread(const aMethodName: string);
+var
+  lThreadId: DWORD;
+begin
+  lThreadId := GetCurrentThreadId;
+  if lThreadId = MainThreadID then
+  begin
+    Exit;
+  end;
+
+  TInterlocked.Increment(gProviderCallsOffMainThread);
+  if TInterlocked.CompareExchange(gProviderThreadViolationLogged, 0, 0) <> 0 then
+  begin
+    Exit;
+  end;
+  if Enabled and (TInterlocked.CompareExchange(gProviderThreadViolationLogged, 1, 0) = 0) then
+  begin
+    Log(Format('UI Automation provider %s called off the VCL main thread (thread %d, main thread %d).',
+      [aMethodName, lThreadId, MainThreadID]));
+  end;
 end;
 
 class procedure TAccessibilityDiagnostics.Configure(const aLogFile: string);
@@ -1132,6 +1159,7 @@ begin
   try
     Result := gProviderHotspotMetrics;
     Result.Enabled := gProviderHotspotMetricsEnabled;
+    Result.ProviderCallsOffMainThread := TInterlocked.Read(gProviderCallsOffMainThread);
   finally
     TMonitor.Exit(gDiagnosticsLock);
   end;

@@ -25,6 +25,7 @@ uses
   MaxLogic.Accessibility.StringGrid.Tests in 'src\MaxLogic.Accessibility.StringGrid.Tests.pas',
   MaxLogic.Accessibility.Text.Tests in 'src\MaxLogic.Accessibility.Text.Tests.pas',
   MaxLogic.Accessibility.UIAutomationCore.Tests in 'src\MaxLogic.Accessibility.UIAutomationCore.Tests.pas',
+  MaxLogic.Accessibility.UiaClientHarness in 'src\MaxLogic.Accessibility.UiaClientHarness.pas',
   MaxLogic.Accessibility.VclAdapters.Tests in 'src\MaxLogic.Accessibility.VclAdapters.Tests.pas',
   AccessibilityDemoMainForm in '..\demos\AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm};
 

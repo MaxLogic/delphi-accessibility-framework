@@ -13,6 +13,9 @@ type
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
     [Test]
+    [Category('ProviderThreading')]
+    procedure OffMainSelectionItemCallsCountOnceAndLogOnce;
+    [Test]
     procedure GridPatternGetItemReturnsValidOffscreenCells;
     [Test]
     [Category('StringGridAccessibility,RuntimeGridMutation,RetainedStringGridCellIsUnavailableAfterShapeRefresh')]
@@ -42,9 +45,12 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Types, System.Variants, Winapi.ActiveX, Winapi.Windows, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, DUnitX.Assert, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
+  System.Classes, System.IOUtils, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX, Winapi.Windows,
+  Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  DUnitX.Assert,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 function ScaleValue(aValue: Integer): Integer;
 begin
@@ -294,6 +300,92 @@ begin
     Assert.IsFalse(ChildNameExists(lGridFragment, 'Hidden far cell'));
   finally
     lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.OffMainSelectionItemCallsCountOnceAndLogOnce;
+var
+  lBefore, lAfterContainer, lAfterSelection: Int64;
+  lCell: IRawElementProviderSimple;
+  lContainerResult, lSelectionResult: HRESULT;
+  lExpectedMessage: string;
+  lForm: TForm;
+  lGrid: TStringGrid; //PALOFF WARN46 form-owned fixture setup is intentional
+  lGridPattern: IGridProvider;
+  lLine: string;
+  lLogCount: Integer;
+  lLogPath: string;
+  lMessageMatched: Boolean;
+  lProvider: IAccessibilityProviderNode;
+  lSelectionItem: ISelectionItemProvider;
+  lThread: TThread;
+  lWorkerId: Cardinal;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+  finally
+    lForm.Free;
+  end;
+
+  // The retained cell is disconnected, so direct calls test the boundary without touching VCL from the worker.
+  lLogPath := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lLogPath);
+    try
+      lThread := TThread.CreateAnonymousThread(
+        procedure
+        var
+          lContainer: IRawElementProviderSimple;
+        begin
+          lWorkerId := GetCurrentThreadId;
+          lBefore := TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread;
+          lContainerResult := lSelectionItem.Get_SelectionContainer(lContainer);
+          lAfterContainer := TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread;
+          lSelectionResult := lSelectionItem.AddToSelection;
+          lAfterSelection := TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread;
+        end);
+      lThread.FreeOnTerminate := False;
+      lThread.Start;
+      JoinUiaClient(lThread);
+
+      Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lContainerResult);
+      Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lSelectionResult);
+      Assert.AreEqual<Int64>(1, lAfterContainer - lBefore,
+        Format('Get_SelectionContainer counted %d calls and AddToSelection counted %d.',
+          [lAfterContainer - lBefore, lAfterSelection - lAfterContainer]));
+      Assert.AreEqual<Int64>(1, lAfterSelection - lAfterContainer, 'AddToSelection must count once.');
+
+      TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+      Assert.AreEqual<Int64>(lAfterSelection, TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread,
+        'Resetting timing metrics must preserve the process-wide count.');
+
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    finally
+      TAccessibilityDiagnostics.Disable;
+    end;
+
+    lLogCount := 0;
+    lMessageMatched := False;
+    lExpectedMessage := Format(
+      'UI Automation provider Get_SelectionContainer called off the VCL main thread (thread %d, main thread %d).',
+      [lWorkerId, MainThreadID]);
+    for lLine in TFile.ReadAllLines(lLogPath) do
+    begin
+      if Pos('called off the VCL main thread', lLine) > 0 then
+      begin
+        Inc(lLogCount);
+        lMessageMatched := Pos(lExpectedMessage, lLine) > 0;
+      end;
+    end;
+    Assert.AreEqual(1, lLogCount, 'Only the first off-main call should be logged.');
+    Assert.IsTrue(lMessageMatched, 'The log must identify the first method and both thread IDs.');
+  finally
+    TFile.Delete(lLogPath);
   end;
 end;
 

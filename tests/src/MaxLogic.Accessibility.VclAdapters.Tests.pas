@@ -3009,19 +3009,22 @@ begin
     Assert.IsNotNull(lEditFragment);
     Assert.AreEqual(Integer(lEdit.Handle), Integer(ProviderNativeWindowHandle(lEditFragment)));
     Assert.AreEqual(0, Integer(ProviderPublishedNativeWindowHandle(lEditFragment)));
-    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider), Integer(ProviderOptionsFor(lEditFragment)));
+    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading),
+      Integer(ProviderOptionsFor(lEditFragment)));
 
     lListBoxFragment := FindDescendantByName(lProvider.FragmentProvider, 'Events');
     Assert.IsNotNull(lListBoxFragment);
     Assert.AreEqual(Integer(lListBox.Handle), Integer(ProviderNativeWindowHandle(lListBoxFragment)));
     Assert.AreEqual(0, Integer(ProviderPublishedNativeWindowHandle(lListBoxFragment)));
-    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider), Integer(ProviderOptionsFor(lListBoxFragment)));
+    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading),
+      Integer(ProviderOptionsFor(lListBoxFragment)));
 
     lPanelFragment := FindDescendantByName(lProvider.FragmentProvider, 'Layout panel');
     Assert.IsNotNull(lPanelFragment);
     Assert.AreEqual(Integer(lPanel.Handle), Integer(ProviderNativeWindowHandle(lPanelFragment)));
     Assert.AreEqual(0, Integer(ProviderPublishedNativeWindowHandle(lPanelFragment)));
-    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider), Integer(ProviderOptionsFor(lPanelFragment)));
+    Assert.AreEqual(Integer(ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading),
+      Integer(ProviderOptionsFor(lPanelFragment)));
   finally
     lForm.Free;
   end;

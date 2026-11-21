@@ -2010,6 +2010,52 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertEqual([], wait_results)
         self.assertEqual([b'{"cmd":"hello"}\n'], writes)
 
+    def test_bridge_clients_retry_busy_open_after_successful_wait(self) -> None:
+        helper = load_helper_module()
+        for batch in (False, True):
+            with self.subTest(batch=batch):
+                pipe = mock.MagicMock()
+                pipe.__enter__.return_value = pipe
+                pipe.readline.return_value = b'{"ok":true}\n'
+                with (
+                    mock.patch.object(helper, "wait_named_pipe", return_value=True) as wait,
+                    mock.patch("builtins.open", side_effect=[ctypes.WinError(231), pipe]) as open_pipe,
+                ):
+                    if batch:
+                        result = helper.bridge_request_many("Bridge", ['{"cmd":"hello"}'], 1000)
+                        self.assertEqual([{"ok": True}], result)
+                    else:
+                        result = helper.bridge_request("Bridge", '{"cmd":"hello"}', 1000)
+                        self.assertEqual({"ok": True}, result)
+                self.assertEqual(2, wait.call_count)
+                self.assertEqual(2, open_pipe.call_count)
+                pipe.write.assert_called_once_with(b'{"cmd":"hello"}\n')
+
+    def test_bridge_client_busy_retry_uses_original_deadline(self) -> None:
+        helper = load_helper_module()
+        clock = [100.0]
+        timeouts = []
+
+        def wait_named_pipe(_path, timeout_ms):
+            timeouts.append(timeout_ms)
+            return True
+
+        def busy_open(*_args, **_kwargs):
+            clock[0] += 0.005
+            raise ctypes.WinError(231)
+
+        with (
+            mock.patch.object(helper, "wait_named_pipe", side_effect=wait_named_pipe),
+            mock.patch.object(helper.time, "monotonic", side_effect=lambda: clock[0]),
+            mock.patch("builtins.open", side_effect=busy_open),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Named pipe is not available"):
+                helper.bridge_request("Bridge", '{"cmd":"hello"}', 8)
+
+        self.assertEqual(2, len(timeouts))
+        self.assertGreater(timeouts[0], timeouts[1])
+        self.assertGreaterEqual(timeouts[1], 1)
+
     def test_bridge_request_reads_large_response_with_single_line_read(self) -> None:
         helper = load_helper_module()
         writes = []
@@ -2074,7 +2120,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         helper.time.monotonic = lambda: clock[0]
         helper.time.sleep = fake_sleep
         try:
-            result = helper.wait_named_pipe_until_available(r"\\.\pipe\Missing", 5)
+            result = helper.wait_named_pipe_before_deadline(r"\\.\pipe\Missing", clock[0] + 0.005)
         finally:
             helper.wait_named_pipe = original_wait_named_pipe
             helper.time.monotonic = original_monotonic

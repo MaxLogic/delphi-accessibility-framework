@@ -32,7 +32,11 @@ type
     [Category('AgentBridge,AgentBridgeFailedCaptureWait')]
     procedure PipeCaptureWaitFailureKeepsRunningCaptureAlive;
     [Test]
-    procedure StopBetweenConnectionsBeforePublishingPipe;
+    procedure PipeRemainsReachableBetweenClients;
+    [Test]
+    procedure StopAfterDisconnect;
+    [Test]
+    procedure StopBeforeFirstConnectAllowsSameNameRestart;
     [Test]
     procedure StopBeforeSubmittingRead;
     [Test]
@@ -50,6 +54,11 @@ type
     procedure PipeFormMapCapturesOnMainThreadAndSerializesOnWorker;
     [Test]
     procedure PipeRoundTripExecutesBridgeOnMainThread;
+    [Test]
+    procedure PipeRestartsWithSameNameAfterStop;
+    [TestCase('SingleInstance', '1')]
+    [TestCase('MultipleInstances', '2')]
+    procedure PipeStartReportsNameAlreadyInUse(aInstanceLimit: Integer);
     [Test]
     [Category('AgentBridge,AgentBridgeModalWorkflow')]
     procedure SynchronousPipeClickWaitsForModalDismissal;
@@ -544,7 +553,6 @@ end;
 
 procedure CheckStopAtPipePoint(aPoint: TAgentBridgePipeTestPoint);
 var
-  lFirstPipe: Boolean;
   lPipe: THandle;
   lPipeName: string;
   lReleasePoint: TEvent;
@@ -554,7 +562,6 @@ var
   lStopWorker: TThread;
   lWakePipe: THandle;
 begin
-  lFirstPipe := True;
   lPipe := INVALID_HANDLE_VALUE;
   lPipeName := Format('MaxLogicA11yBridgeStopPoint.%d.%d', [GetCurrentProcessId, Ord(aPoint)]);
   lReleasePoint := TEvent.Create(nil, True, False, '');
@@ -570,11 +577,6 @@ begin
           lStopRequested.SetEvent;
         end else if aReached = aPoint then
         begin
-          if (aReached = ptBeforePublish) and lFirstPipe then
-          begin
-            lFirstPipe := False;
-            Exit;
-          end;
           lStepReached.SetEvent;
           lReleasePoint.WaitFor(2 * cStopTestSetupMs);
         end;
@@ -583,7 +585,7 @@ begin
     TAccessibilityAgentBridgePipeServer.Start(lPipeName);
     lPipe := OpenPipe(lPipeName);
     case aPoint of
-      ptBeforePublish:
+      ptAfterDisconnect:
         begin
           CloseHandle(lPipe);
           lPipe := INVALID_HANDLE_VALUE;
@@ -609,7 +611,7 @@ begin
     if lStopWait = WAIT_TIMEOUT then
     begin
       // Release the old synchronous I/O so RED exits with an assertion and no stranded server.
-      if aPoint = ptBeforePublish then
+      if aPoint = ptAfterDisconnect then
       begin
         lWakePipe := OpenPipe(lPipeName);
         CloseHandle(lWakePipe);
@@ -641,9 +643,137 @@ begin
   end;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerTests.StopBetweenConnectionsBeforePublishingPipe;
+procedure TAccessibilityAgentBridgePipeServerTests.PipeRemainsReachableBetweenClients;
+var
+  lAtBoundary: TEvent;
+  lOpenError: DWORD;
+  lPipe: THandle;
+  lPipeName: string;
+  lPipePath: string;
+  lRelease: TEvent;
+  lResponse: string;
+  lWaitError: DWORD;
 begin
-  CheckStopAtPipePoint(ptBeforePublish);
+  lPipeName := Format('MaxLogicA11yBridgeReconnect.%d', [GetCurrentProcessId]);
+  lPipePath := TAccessibilityAgentBridgePipeServer.PipePath(lPipeName);
+  lAtBoundary := TEvent.Create(nil, True, False, '');
+  lRelease := TEvent.Create(nil, True, False, '');
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(
+      procedure(aPoint: TAgentBridgePipeTestPoint)
+      begin
+        if aPoint <> ptAfterDisconnect then
+        begin
+          Exit;
+        end;
+        lAtBoundary.SetEvent;
+        lRelease.WaitFor(2 * cStopTestSetupMs);
+      end);
+
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lPipe := OpenPipe(lPipeName);
+    CloseHandle(lPipe);
+    Assert.IsTrue(lAtBoundary.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+      'Pipe worker did not reach the reconnect boundary.');
+
+    lOpenError := ERROR_SUCCESS;
+    lPipe := CreateFile(PChar(lPipePath), GENERIC_READ or GENERIC_WRITE, 0, nil, OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL, 0);
+    if lPipe = INVALID_HANDLE_VALUE then
+    begin
+      lOpenError := GetLastError;
+    end else begin
+      CloseHandle(lPipe);
+    end;
+    lWaitError := ERROR_SUCCESS;
+    if not WaitNamedPipe(PChar(lPipePath), 1) then
+    begin
+      lWaitError := GetLastError;
+    end;
+    Assert.AreEqual(DWORD(ERROR_PIPE_BUSY), lOpenError,
+      Format('CreateFile returned %d and WaitNamedPipe returned %d at the disconnect boundary.',
+        [lOpenError, lWaitError]));
+    Assert.AreEqual(DWORD(ERROR_SEM_TIMEOUT), lWaitError, 'Waiting on the disconnected instance must time out.');
+    lRelease.SetEvent;
+    lResponse := RequestPipeLineFromWorker(lPipeName, '{"cmd":"hello"}');
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'), lResponse);
+    Assert.AreEqual('hello', ResponseText(lResponse, 'cmd'));
+  finally
+    lRelease.SetEvent;
+    StopPipeServerBounded;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+    lRelease.Free;
+    lAtBoundary.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopAfterDisconnect;
+begin
+  CheckStopAtPipePoint(ptAfterDisconnect);
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopBeforeFirstConnectAllowsSameNameRestart;
+var
+  lAtFirstConnect: TEvent;
+  lOldClient: THandle;
+  lPipeName: string;
+  lRelease: TEvent;
+  lResponse: string;
+  lStopRequested: TEvent;
+  lStopWorker: TThread;
+begin
+  lOldClient := INVALID_HANDLE_VALUE;
+  lStopWorker := nil;
+  lPipeName := Format('MaxLogicA11yBridgeEarlyStop.%d', [GetCurrentProcessId]);
+  lAtFirstConnect := TEvent.Create(nil, True, False, '');
+  lRelease := TEvent.Create(nil, True, False, '');
+  lStopRequested := TEvent.Create(nil, True, False, '');
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(
+      procedure(aPoint: TAgentBridgePipeTestPoint)
+      begin
+        case aPoint of
+          ptBeforeFirstConnect:
+            begin
+              lAtFirstConnect.SetEvent;
+              lRelease.WaitFor(2 * cStopTestSetupMs);
+            end;
+          ptStopRequested:
+            lStopRequested.SetEvent;
+        end;
+      end);
+
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    Assert.IsTrue(lAtFirstConnect.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+      'Pipe worker did not pause before the first connect.');
+    lOldClient := OpenPipe(lPipeName);
+    lStopWorker := CreateStopWorker;
+    lStopWorker.Start;
+    Assert.IsTrue(lStopRequested.WaitFor(cStopTestSetupMs) = TWaitResult.wrSignaled,
+      'Stop did not request cancellation.');
+    lRelease.SetEvent;
+    Assert.AreEqual(DWORD(WAIT_OBJECT_0), WaitForSingleObject(lStopWorker.Handle, cStopTestBoundMs),
+      'Stop must finish while the first client still holds its handle.');
+    Assert.IsNull(lStopWorker.FatalException);
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lResponse := RequestPipeLineFromWorker(lPipeName, '{"cmd":"hello"}');
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'), lResponse);
+    Assert.AreEqual('hello', ResponseText(lResponse, 'cmd'));
+  finally
+    lRelease.SetEvent;
+    if lOldClient <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lOldClient);
+    end;
+    CancelAndJoinWorker(lStopWorker, False);
+    StopPipeServerBounded;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+    lStopRequested.Free;
+    lRelease.Free;
+    lAtFirstConnect.Free;
+  end;
 end;
 
 procedure TAccessibilityAgentBridgePipeServerTests.StopBeforeSubmittingRead;
@@ -815,6 +945,65 @@ begin
     end;
   finally
     TAccessibilityAgentBridgePipeServer.Stop;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PipeRestartsWithSameNameAfterStop;
+var
+  lOldClient: THandle;
+  lPipeName: string;
+  lResponse: string;
+begin
+  lOldClient := INVALID_HANDLE_VALUE;
+  lPipeName := Format('MaxLogicA11yBridgeRestart.%d', [GetCurrentProcessId]);
+  try
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lOldClient := OpenPipe(lPipeName);
+    StopPipeServerBounded;
+    Assert.IsFalse(TAccessibilityAgentBridgePipeServer.Running, 'Bridge is still running after Stop.');
+
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lResponse := RequestPipeLineFromWorker(lPipeName, '{"cmd":"hello"}');
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'), lResponse);
+    Assert.AreEqual('hello', ResponseText(lResponse, 'cmd'));
+  finally
+    if lOldClient <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lOldClient);
+    end;
+    StopPipeServerBounded;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PipeStartReportsNameAlreadyInUse(aInstanceLimit: Integer);
+var
+  lIncumbent: THandle;
+  lPipeName: string;
+  lPipePath: string;
+begin
+  lPipeName := Format('MaxLogicA11yBridgeOccupied.%d', [GetCurrentProcessId]);
+  lPipePath := TAccessibilityAgentBridgePipeServer.PipePath(lPipeName);
+  lIncumbent := CreateNamedPipe(PChar(lPipePath), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE or PIPE_WAIT,
+    DWORD(aInstanceLimit), 4096, 4096, 0, nil);
+  if lIncumbent = INVALID_HANDLE_VALUE then
+  begin
+    RaiseLastOSError;
+  end;
+  try
+    try
+      TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+      Assert.Fail('Start must reject a name held by another server.');
+    except
+      on lException: Exception do
+      begin
+        Assert.AreEqual(Format('Could not start agent bridge pipe server: Pipe name already in use: "%s".',
+          [lPipeName]), lException.Message);
+      end;
+    end;
+    Assert.IsFalse(TAccessibilityAgentBridgePipeServer.Running);
+  finally
+    TAccessibilityAgentBridgePipeServer.Stop;
+    CloseHandle(lIncumbent);
   end;
 end;
 

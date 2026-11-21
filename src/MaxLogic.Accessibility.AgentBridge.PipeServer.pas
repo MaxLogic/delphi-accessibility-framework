@@ -14,7 +14,7 @@ type
   end;
 
 {$IFDEF DEBUG}
-  TAgentBridgePipeTestPoint = (ptBeforePublish, ptBeforeRead, ptBeforeWrite, ptStopRequested);
+  TAgentBridgePipeTestPoint = (ptAfterDisconnect, ptBeforeFirstConnect, ptBeforeRead, ptBeforeWrite, ptStopRequested);
   TAgentBridgePipeTestHook = reference to procedure(aPoint: TAgentBridgePipeTestPoint);
 
   TAccessibilityAgentBridgePipeServerInternals = record
@@ -46,7 +46,9 @@ type
     fReadyEvent: TEvent;
     fStopEvent: TEvent;
     function CompletePendingIo(aPipe: THandle; var aOverlapped: TOverlapped; out aTransferred: DWORD): Boolean;
+    function ConnectClient(aPipe: THandle): Boolean;
     function ReadRequest(aPipe: THandle; out aRequest: string): Boolean;
+    procedure DisconnectClient(aPipe: THandle);
     procedure HandleClient(aPipe: THandle);
     procedure MarkReady(const aError: string);
     procedure ReportClientException(aException: Exception);
@@ -144,54 +146,109 @@ begin
   Result := False;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerThread.Execute;
+function TAccessibilityAgentBridgePipeServerThread.ConnectClient(aPipe: THandle): Boolean;
 var
-  lConnected: Boolean;
+  lError: DWORD;
   lOverlapped: TOverlapped;
-  lPipe: THandle;
-  lReadyMarked: Boolean;
   lTransferred: DWORD;
 begin
-  lReadyMarked := False;
-  while not Terminated do
+  Result := False;
+  PrepareOverlapped(lOverlapped);
+  if ConnectNamedPipe(aPipe, @lOverlapped) or CompletePendingIo(aPipe, lOverlapped, lTransferred) then
   begin
-    lPipe := CreateNamedPipe(PChar(fPipePath), PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED,
-      PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or cPipeRejectRemoteClients, 1, cPipeBufferSize,
-      cPipeBufferSize, 0, nil);
-    if lPipe = INVALID_HANDLE_VALUE then
+    Exit(True);
+  end;
+
+  lError := GetLastError;
+  if lError = ERROR_PIPE_CONNECTED then
+  begin
+    Exit(True);
+  end;
+
+  // A client can open and close the first instance before we call ConnectNamedPipe.
+  if (lError = ERROR_NO_DATA) or ((lError = ERROR_OPERATION_ABORTED) and Terminated) then
+  begin
+    Exit;
+  end;
+  RaiseLastOSError(lError, 'ConnectNamedPipe');
+end;
+
+procedure TAccessibilityAgentBridgePipeServerThread.DisconnectClient(aPipe: THandle);
+var
+  lError: DWORD;
+begin
+  if not DisconnectNamedPipe(aPipe) then
+  begin
+    lError := GetLastError;
+    if lError <> ERROR_PIPE_NOT_CONNECTED then
     begin
-      MarkReady(SysErrorMessage(GetLastError));
-      Exit;
+      RaiseLastOSError(lError, 'DisconnectNamedPipe');
     end;
+  end;
+end;
 
+procedure TAccessibilityAgentBridgePipeServerThread.Execute;
+var
+  lError: DWORD;
+  lMessage: string;
+  lPipe: THandle;
+begin
+  lPipe := CreateNamedPipe(PChar(fPipePath), PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED or
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or cPipeRejectRemoteClients,
+    1, cPipeBufferSize, cPipeBufferSize, 0, nil);
+  if lPipe = INVALID_HANDLE_VALUE then
+  begin
+    lError := GetLastError;
+    if (lError = ERROR_ACCESS_DENIED) or (lError = ERROR_PIPE_BUSY) then
+    begin
+      MarkReady(Format('Pipe name already in use: "%s".', [fPipeName]));
+    end else begin
+      MarkReady(SysErrorMessage(lError));
+    end;
+    Exit;
+  end;
+
+  try
     try
+      MarkReady('');
 {$IFDEF DEBUG}
-      NotifyTestHook(ptBeforePublish);
+      NotifyTestHook(ptBeforeFirstConnect);
 {$ENDIF}
-      if not lReadyMarked then
+      while not Terminated do
       begin
-        MarkReady('');
-        lReadyMarked := True;
-      end;
-
-      PrepareOverlapped(lOverlapped);
-      lConnected := ConnectNamedPipe(lPipe, @lOverlapped) or (GetLastError = ERROR_PIPE_CONNECTED) or
-        CompletePendingIo(lPipe, lOverlapped, lTransferred);
-
-      try
-        if lConnected and not Terminated then
+        if ConnectClient(lPipe) and not Terminated then
         begin
-          HandleClient(lPipe);
+          try
+            HandleClient(lPipe);
+          except
+            on lException: Exception do
+            begin
+              ReportClientException(lException);
+            end;
+          end;
         end;
-      except
-        on lException: Exception do
-        begin
-          ReportClientException(lException);
-        end;
+
+        // Re-arm this instance so its name stays registered between clients.
+        DisconnectClient(lPipe);
+{$IFDEF DEBUG}
+        NotifyTestHook(ptAfterDisconnect);
+{$ENDIF}
       end;
-      DisconnectNamedPipe(lPipe);
     finally
-      CloseHandle(lPipe);
+      // The first instance can already have a client even if Stop skipped the accept loop.
+      try
+        DisconnectClient(lPipe);
+      finally
+        CloseHandle(lPipe);
+      end;
+    end;
+  except
+    on lException: Exception do
+    begin
+      lMessage := Format('MaxLogic accessibility agent bridge pipe server "%s" stopped: %s',
+        [fPipeName, lException.Message]);
+      OutputDebugString(PChar(lMessage));
+      TAccessibilityDiagnostics.Log(lMessage);
     end;
   end;
 end;

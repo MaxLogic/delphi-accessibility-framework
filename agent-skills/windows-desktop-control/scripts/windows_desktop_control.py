@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import _winapi
 import argparse
 from collections.abc import Callable
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import json
+import msvcrt
 import os
 from pathlib import Path
 import queue
@@ -23,6 +25,8 @@ import winsound
 
 
 PIPE_PREFIX = "\\\\.\\pipe\\"
+ERROR_PIPE_BUSY = 231
+PIPE_SHARE_READ_WRITE = 3
 AUTO_BRIDGE_PROBE_TIMEOUT_MS = 5
 AUTO_SEMANTIC_BRIDGE_PROBE_TIMEOUT_MS = 75
 BRIDGE_PROTOCOL_VERSION = 2
@@ -610,17 +614,39 @@ def wait_named_pipe(path: str, timeout_ms: int) -> bool:
     return bool(kernel32.WaitNamedPipeW(path, timeout_ms))
 
 
-def wait_named_pipe_until_available(path: str, timeout_ms: int) -> bool:
-    deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
-    while True:
-        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
-        if wait_named_pipe(path, remaining_ms):
+def wait_named_pipe_before_deadline(path: str, deadline: float) -> bool:
+    while (remaining := deadline - time.monotonic()) > 0:
+        # Zero tells WaitNamedPipe to use the server default, which can exceed our deadline.
+        if wait_named_pipe(path, max(1, int(remaining * 1000))):
             return True
-        if time.monotonic() >= deadline:
-            return False
-        sleep_seconds = max(0.0, min(0.025, deadline - time.monotonic()))
+        sleep_seconds = min(0.025, deadline - time.monotonic())
         if sleep_seconds > 0:
             time.sleep(sleep_seconds)
+    return False
+
+
+def open_named_pipe_descriptor(path: str, flags: int) -> int:
+    # The native open preserves winerror. The CRT file open loses ERROR_PIPE_BUSY.
+    handle = _winapi.CreateFile(
+        path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, PIPE_SHARE_READ_WRITE,
+        0, _winapi.OPEN_EXISTING, 0, 0,
+    )
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+def open_bridge_pipe(path: str, timeout_ms: int):
+    deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
+    while wait_named_pipe_before_deadline(path, deadline):
+        try:
+            return open(path, "r+b", buffering=0, opener=open_named_pipe_descriptor)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != ERROR_PIPE_BUSY:
+                raise
+    raise RuntimeError(f"Named pipe is not available: {path}")
 
 
 def read_line(handle) -> str:
@@ -634,9 +660,7 @@ def read_line(handle) -> str:
 
 def bridge_request(pipe_name: str, request_text: str, timeout_ms: int) -> dict[str, object]:
     path = normalize_pipe_path(pipe_name)
-    if not wait_named_pipe_until_available(path, timeout_ms):
-        raise RuntimeError(f"Named pipe is not available: {path}")
-    with open(path, "r+b", buffering=0) as pipe:
+    with open_bridge_pipe(path, timeout_ms) as pipe:
         pipe.write(request_text.encode("utf-8") + b"\n")
         response = read_line(pipe)
     try:
@@ -647,10 +671,8 @@ def bridge_request(pipe_name: str, request_text: str, timeout_ms: int) -> dict[s
 
 def bridge_request_many(pipe_name: str, request_texts: list[str], timeout_ms: int) -> list[dict[str, object]]:
     path = normalize_pipe_path(pipe_name)
-    if not wait_named_pipe_until_available(path, timeout_ms):
-        raise RuntimeError(f"Named pipe is not available: {path}")
     results: list[dict[str, object]] = []
-    with open(path, "r+b", buffering=0) as pipe:
+    with open_bridge_pipe(path, timeout_ms) as pipe:
         for request_text in request_texts:
             pipe.write(request_text.encode("utf-8") + b"\n")
             response = read_line(pipe)

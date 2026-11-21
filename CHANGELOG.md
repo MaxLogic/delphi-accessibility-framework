@@ -7,6 +7,7 @@
 ### Fixed
 - UI Automation calls framework providers on the VCL main thread, keeping control access on the thread that owns the controls. On Win64, UI Automation can also resolve the framework Grid pattern for string grids.
 - MSAA refuses default actions on hidden or modal-blocked VCL action menus, including menus on MDI children and forms hosted through a parent window handle.
+- The agent bridge keeps its named pipe registered between clients, preventing intermittent file-not-found errors during reconnects.
 - The agent bridge pipe server can stop while switching connections, waiting on a client, or waiting for a VCL command. `Stop` cancels a command still queued for the VCL thread and no longer waits for one that is already running; the client then sees a closed pipe instead of a response.
 - MSAA and UI Automation clients can now activate non-windowed speed and tool buttons, including the demo's Balloon button, and windowed buttons reached through the framework's MSAA wrapper.
 - The demo's Queue combo box now uses a windowed label so NVDA can announce its name on keyboard focus.

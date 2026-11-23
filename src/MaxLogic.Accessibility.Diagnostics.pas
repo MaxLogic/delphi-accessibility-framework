@@ -261,7 +261,9 @@ type
     class function DroppedLogRecordCount: Int64; static;
     class function FlushLog(aTimeoutMs: Cardinal): Boolean; static;
     class function LogFileWriteThreadId: Cardinal; static;
+    class function NativeLabelNameSynchronizationCount: Integer; static;
     class function PendingLogRecordCount: Integer; static;
+    class procedure RecordNativeLabelNameSynchronization; static;
     class procedure PauseLogWriter(aPaused: Boolean); static;
     class function QueueCapacity: Integer; static;
     class procedure SetMaximumLogBytes(aMaxBytes: Int64); static;
@@ -355,6 +357,7 @@ var
   gDiagnosticsWriterLock: TLightweightMREW;
   gListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
   gListBoxFocusMetricsEnabled: Boolean;
+  gNativeLabelNameSynchronizationCount: Integer;
   gProviderHotspotMetrics: TAccessibilityProviderHotspotMetrics;
   gProviderHotspotMetricsEnabled: Boolean;
   gScannerMetrics: TAccessibilityScannerMetrics;
@@ -1053,6 +1056,7 @@ begin
   try
     gProviderHotspotMetricsEnabled := False;
     gProviderHotspotMetrics := Default(TAccessibilityProviderHotspotMetrics);
+    gNativeLabelNameSynchronizationCount := 0;
   finally
     TMonitor.Exit(gDiagnosticsLock);
   end;
@@ -2328,6 +2332,7 @@ begin
     lEnabled := gProviderHotspotMetricsEnabled;
     gProviderHotspotMetrics := Default(TAccessibilityProviderHotspotMetrics);
     gProviderHotspotMetrics.Enabled := lEnabled;
+    gNativeLabelNameSynchronizationCount := 0;
   finally
     TMonitor.Exit(gDiagnosticsLock);
   end;
@@ -2382,6 +2387,34 @@ begin
     Result := 0;
   finally
     gDiagnosticsWriterLock.EndRead;
+  end;
+end;
+
+class function TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount: Integer;
+begin
+  TMonitor.Enter(gDiagnosticsLock);
+  try
+    Result := gNativeLabelNameSynchronizationCount;
+  finally
+    TMonitor.Exit(gDiagnosticsLock);
+  end;
+end;
+
+class procedure TAccessibilityDiagnosticsInternals.RecordNativeLabelNameSynchronization;
+begin
+  if not gProviderHotspotMetricsEnabled then
+  begin
+    Exit;
+  end;
+
+  TMonitor.Enter(gDiagnosticsLock);
+  try
+    if gProviderHotspotMetricsEnabled then
+    begin
+      Inc(gNativeLabelNameSynchronizationCount);
+    end;
+  finally
+    TMonitor.Exit(gDiagnosticsLock);
   end;
 end;
 

@@ -240,6 +240,8 @@ type
     procedure ApplyNativeLabelName(const aEntry: TNativeLabelNameEntry;
       const aAnnotator: IAccessibilityNativeNameAnnotator);
     procedure ApplyNativeLabelNameChanges(const aChanges: array of TNativeLabelNameChange);
+    procedure ApplyNativeLabelNameClear(const aEntry: TNativeLabelNameEntry;
+      const aAnnotator: IAccessibilityNativeNameAnnotator);
     procedure ClearNativeLabelNames;
     function ControlIsHooked(aControl: TWinControl): Boolean;
     procedure Detach;
@@ -2465,6 +2467,7 @@ end;
 
 destructor TAccessibilityFormWindowHook.Destroy;
 begin
+  Destroying;
   if fRetained then
   begin
     gRetainedFormHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
@@ -2556,6 +2559,19 @@ begin
   end;
 end;
 
+procedure TAccessibilityFormWindowHook.ApplyNativeLabelNameClear(const aEntry: TNativeLabelNameEntry;
+  const aAnnotator: IAccessibilityNativeNameAnnotator);
+var
+  lEntry: TNativeLabelNameEntry;
+begin
+  if Succeeded(aAnnotator.ClearName(aEntry.Hwnd)) and
+    fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) and
+    (lEntry.Text = '') then
+  begin
+    fNativeLabelNames.Remove(aEntry.Control);
+  end;
+end;
+
 procedure TAccessibilityFormWindowHook.ApplyNativeLabelNameChanges(const aChanges: array of TNativeLabelNameChange);
 var
   i: Integer;
@@ -2614,7 +2630,7 @@ begin
         end;
         if lChange.Clear then
         begin
-          lAnnotator.ClearName(lChange.Entry.Hwnd);
+          ApplyNativeLabelNameClear(lChange.Entry, lAnnotator);
         end else begin
           ApplyNativeLabelName(lChange.Entry, lAnnotator);
         end;
@@ -2644,6 +2660,7 @@ var
   lEntry: TNativeLabelNameEntry;
   lOld: TNativeLabelNameEntry;
 begin
+  TAccessibilityDiagnosticsInternals.RecordNativeLabelNameSynchronization;
   if not fNativeLabelNamesEnabled then
   begin
     Exit;
@@ -2666,15 +2683,29 @@ begin
       end;
       for lOld in fNativeLabelNames.Values do
       begin
-        if (lOld.AppliedText <> '') and
-          (not lDesired.TryGetValue(lOld.Control, lEntry) or (lEntry.Hwnd <> lOld.Hwnd)) then
+        if lOld.AppliedText = '' then
+        begin
+          Continue;
+        end;
+        if not lDesired.TryGetValue(lOld.Control, lEntry) then
+        begin
+          if FindControl(lOld.Hwnd) <> lOld.Control then
+          begin
+            Continue;
+          end;
+          // An empty desired name keeps ownership of this annotation until a clear succeeds or the HWND dies.
+          lEntry := lOld;
+          lEntry.Text := '';
+          lDesired.Add(lEntry.Control, lEntry);
+          lChanges.Add(TNativeLabelNameChange.Create(lEntry, True));
+        end else if lEntry.Hwnd <> lOld.Hwnd then
         begin
           lChanges.Add(TNativeLabelNameChange.Create(lOld, True));
         end;
       end;
       for lEntry in lDesired.Values do
       begin
-        if (lEntry.Hwnd <> 0) and (lEntry.AppliedText <> lEntry.Text) then
+        if (lEntry.Hwnd <> 0) and (lEntry.Text <> '') and (lEntry.AppliedText <> lEntry.Text) then
         begin
           lChanges.Add(TNativeLabelNameChange.Create(lEntry, False));
         end;
@@ -2716,9 +2747,14 @@ begin
     fNativeLabelNames.TryGetValue(aControl, lEntry) and (lEntry.Hwnd = aControl.Handle) then
   begin
     lOld := lEntry;
-    lEntry.Hwnd := 0;
-    lEntry.AppliedText := '';
-    fNativeLabelNames.AddOrSetValue(aControl, lEntry);
+    if lEntry.Text = '' then
+    begin
+      fNativeLabelNames.Remove(aControl);
+    end else begin
+      lEntry.Hwnd := 0;
+      lEntry.AppliedText := '';
+      fNativeLabelNames.AddOrSetValue(aControl, lEntry);
+    end;
     if lOld.AppliedText <> '' then
     begin
       ApplyNativeLabelNameChanges([TNativeLabelNameChange.Create(lOld, True)]);
@@ -2740,7 +2776,7 @@ begin
   try
     for var lEntry in fNativeLabelNames.Values do
     begin
-      if lEntry.AppliedText <> '' then
+      if (lEntry.AppliedText <> '') and (FindControl(lEntry.Hwnd) = lEntry.Control) then
       begin
         lChanges.Add(TNativeLabelNameChange.Create(lEntry, True));
       end;
@@ -3651,7 +3687,7 @@ end;
 
 procedure TAccessibilityFormWindowHook.ReleaseIfUnchained;
 begin
-  if (fDispatchDepth = 0) and fPassive and
+  if (fDispatchDepth = 0) and fPassive and not (csDestroying in ComponentState) and
     ((fForm = nil) or SameWndMethod(fForm.WindowProc, WindowProc)) then
   begin
     Free; //FI:W515 - Safe when the retired form hook is idle and detached or ready to restore its predecessor.

@@ -28,9 +28,10 @@ Use this checklist on a real VCL application or on a manual sample built from th
 ## Label relationships
 
 - In the complex demo's filter area, tab to `Search text`, `Queue`, and `TLabeledEdit reference`. In the framework provider tree or an external `AutomationFocusChanged` event sender, UIA `LabeledBy` should resolve respectively to the geometrically inferred `TStaticText`, explicit `TStaticText.FocusControl`, and bound `TLabeledEdit.EditLabel` provider. A separate `AutomationElement.FocusedElement` query can resolve the native HWND proxy for controls whose native accessibility is preserved; do not treat that proxy's independent label heuristic as the framework fragment.
-- NVDA should announce `Search text` and `Queue` once on keyboard focus. For the stock `TLabeledEdit` comparison, verify Name and `LabeledBy` on the framework fragment. On the native HWND path, NVDA can announce the edit value alone. See [Known limits](../README.md#known-limits).
+- With accessibility enabled, tab and Shift+Tab through the filter area. Expect `TLabeledEdit reference` once, followed by the edit role and its value. `Search text` and `Queue` should also be announced once. Toggle `Accessibility enabled` off and revisit the reference edit. Expect the edit role and value with no reference label. Toggle accessibility back on and confirm the label returns.
+- In a form with a `TLabel.FocusControl` targeting a `TEdit` or `TComboBox`, expect the label once, followed by the role and current value. Check both `csDropDown` and `csDropDownList`. For the editable combo, NVDA may announce the combo role first and then the inner edit role and value. Count the label across both announcements.
 - `Ambiguous label sample` has two equally plausible same-parent labels and `Unlabeled sample` has none. Neither framework fragment should expose `LabeledBy`. Native HWND naming can pick `Candidate A` for the ambiguous edit.
-- Change an associated label caption at runtime and query the input again. The same `LabeledBy` provider should expose the new caption without rebuilding the relationship.
+- Change an explicitly associated non-windowed label caption at runtime and let the form reach idle. Revisit the input and verify that NVDA announces the new label once. The same `LabeledBy` provider should expose the new caption.
 
 ## Dynamic content
 

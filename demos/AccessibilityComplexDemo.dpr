@@ -16,7 +16,8 @@ uses
   AccessibilityDemoMainForm in 'AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm},
   MaxLogic.Accessibility.AgentBridge in '..\src\MaxLogic.Accessibility.AgentBridge.pas',
   MaxLogic.Accessibility.AgentBridge.PipeServer in '..\src\MaxLogic.Accessibility.AgentBridge.PipeServer.pas',
-  MaxLogic.Accessibility.Diagnostics in '..\src\MaxLogic.Accessibility.Diagnostics.pas';
+  MaxLogic.Accessibility.Diagnostics in '..\src\MaxLogic.Accessibility.Diagnostics.pas',
+  MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';
 
 const
   cDemoAgentBridgeMutationsSwitch = '--a11y-agent-bridge-mutations';

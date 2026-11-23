@@ -278,7 +278,7 @@ implementation
 
 uses
   System.Diagnostics, System.SysUtils,
-  MaxLogic.Accessibility.Diagnostics;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.WindowMessages;
 
 type
   TAccessibilityUiaApi = class(TInterfacedObject, IAccessibilityUiaApi)
@@ -2355,7 +2355,7 @@ var
 begin
   aResult := 0;
   Result := False;
-  if (aLParam = LPARAM(UiaRootObjectId)) and (gHostProviderBypassHwnd <> 0) and
+  if GetObjectIdMatches(aLParam, DWORD(UiaRootObjectId)) and (gHostProviderBypassHwnd <> 0) and
     (aHwnd = gHostProviderBypassHwnd) then
   begin
     if TAccessibilityDiagnostics.Enabled then
@@ -2365,7 +2365,7 @@ begin
     Exit;
   end;
 
-  if (aLParam <> LPARAM(UiaRootObjectId)) or (aProvider = nil) then
+  if not GetObjectIdMatches(aLParam, DWORD(UiaRootObjectId)) or (aProvider = nil) then
   begin
     if TAccessibilityDiagnostics.Enabled then
     begin

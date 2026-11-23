@@ -11,7 +11,8 @@ uses
   MaxLogic.Accessibility.ProviderCore in '..\src\MaxLogic.Accessibility.ProviderCore.pas',
   MaxLogic.Accessibility.TmsAdvStringGridAdapters in '..\src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas',
   MaxLogic.Accessibility.UIAutomationCore in '..\src\MaxLogic.Accessibility.UIAutomationCore.pas',
-  MaxLogic.Accessibility.VclAdapters in '..\src\MaxLogic.Accessibility.VclAdapters.pas';
+  MaxLogic.Accessibility.VclAdapters in '..\src\MaxLogic.Accessibility.VclAdapters.pas',
+  MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';
 
 type
   TProbeGraphicControl = class(TGraphicControl)

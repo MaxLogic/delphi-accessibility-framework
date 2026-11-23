@@ -15,6 +15,7 @@ type
 
   TNativeLabelClearRecovery = (nlcrUninstall, nlcrRevision, nlcrRecreate);
   TNativeLabelRecreation = (nlrwInput, nlrwParent, nlrwForm);
+  TGetObjectWindow = (gowForm, gowMemo, gowGrid, gowGroupBox);
   TFocusEntryCase = (
     feTabControl, feGroupBox, feGroupBoxChild, feRadioGroup, feNestedRadioGroup,
     feEdit, feLabeledEdit, feComboBox, feButton, feBitBtn,
@@ -506,6 +507,25 @@ type
     [Test]
     [Category('Msaa')]
     procedure FormInstallRoutesMsaaGetObjectWithoutEnteringUiaHandler;
+    [Test]
+    [Category('Msaa')]
+    [TestCase('Form MSAA', 'gowForm,False')]
+    [TestCase('Memo MSAA', 'gowMemo,False')]
+    [TestCase('String grid MSAA', 'gowGrid,False')]
+    [TestCase('Group box MSAA', 'gowGroupBox,False')]
+    [TestCase('Form UIA', 'gowForm,True')]
+    [TestCase('Memo UIA', 'gowMemo,True')]
+    [TestCase('String grid UIA', 'gowGrid,True')]
+    [TestCase('Group box UIA', 'gowGroupBox,True')]
+    procedure FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow; aUia: Boolean);
+    [Test]
+    [Category('Msaa')]
+    [TestCase('MSAA', 'False')]
+    [TestCase('UIA', 'True')]
+    procedure ActionMenuRoutesBothGetObjectIdRepresentations(aUia: Boolean);
+    [Test]
+    [Category('Msaa')]
+    procedure FormInstallForwardsBothGetObjectIdRepresentationsToNativeEditAndListBox;
     [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     procedure FormInstallObjectFromPointReturnsPageControlTabHeader;
@@ -3816,6 +3836,48 @@ begin
   lFirstIdentity := aFirst as IUnknown;
   lSecondIdentity := aSecond as IUnknown;
   Result := Pointer(lFirstIdentity) = Pointer(lSecondIdentity);
+end;
+
+procedure AssertMsaaGetObjectRepresentations(aHwnd: HWND);
+const
+  cZeroExtended = LPARAM(OBJID_CLIENT);
+  cSignExtended = LPARAM(Longint(OBJID_CLIENT));
+var
+  lResult: Winapi.Windows.LRESULT;
+  lSignExtended: IAccessible;
+  lZeroExtended: IAccessible;
+begin
+  lResult := SendMessage(aHwnd, WM_GETOBJECT, 0, cZeroExtended);
+  Assert.IsTrue(lResult <> 0, 'Zero-extended OBJID_CLIENT must return an MSAA result.');
+  lZeroExtended := AccessibleFromLResult(lResult, 0);
+
+  lResult := SendMessage(aHwnd, WM_GETOBJECT, 0, cSignExtended);
+  Assert.IsTrue(lResult <> 0, 'Sign-extended OBJID_CLIENT must return an MSAA result.');
+  lSignExtended := AccessibleFromLResult(lResult, 0);
+  // The results are separate marshal tokens for the same COM object.
+  Assert.IsTrue(SameAccessibleIdentity(lZeroExtended, lSignExtended),
+    'Both OBJID_CLIENT representations must return the same provider.');
+end;
+
+procedure AssertUiaGetObjectRepresentations(aHwnd: HWND; const aApi: IManagerTestUiaApi);
+const
+  cSignExtended = LPARAM(UiaRootObjectId);
+  cZeroExtended = LPARAM(DWORD(UiaRootObjectId));
+var
+  lFirst: IRawElementProviderSimple;
+begin
+  Assert.AreEqual<LRESULT>(2468, SendMessage(aHwnd, WM_GETOBJECT, 0, cSignExtended),
+    'Sign-extended UiaRootObjectId must return the framework UIA result.');
+  Assert.AreEqual<HWND>(aHwnd, aApi.LastHwnd);
+  Assert.AreEqual<LPARAM>(cSignExtended, aApi.LastLParam);
+  lFirst := aApi.ReturnedProvider;
+  Assert.IsTrue(lFirst <> nil);
+
+  Assert.AreEqual<LRESULT>(2468, SendMessage(aHwnd, WM_GETOBJECT, 0, cZeroExtended),
+    'Zero-extended UiaRootObjectId must return the framework UIA result.');
+  Assert.AreEqual<HWND>(aHwnd, aApi.LastHwnd);
+  Assert.AreEqual<LPARAM>(cZeroExtended, aApi.LastLParam);
+  Assert.IsTrue(lFirst = aApi.ReturnedProvider, 'Both UiaRootObjectId representations must return the same provider.');
 end;
 
 function RepeatedMsaaAccessibleFromControl(aControl: TWinControl): IAccessible;
@@ -12340,6 +12402,123 @@ begin
     begin
       CoUninitialize;
     end;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow;
+  aUia: Boolean);
+const
+  cChildClasses: array[gowMemo..gowGroupBox] of TWinControlClass = (TMemo, TStringGrid, TGroupBox);
+var
+  lApi: IManagerTestUiaApi;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lLabel: TLabel;
+  lTarget: TWinControl;
+begin
+  ResetManager;
+  lCoInit := CoInitialize(nil);
+  lForm := TForm.Create(nil);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lApi := TManagerTestUiaApi.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lTarget := lForm;
+    if aTarget <> gowForm then
+    begin
+      lTarget := cChildClasses[aTarget].Create(lForm);
+      lTarget.Parent := lForm;
+      lTarget.Hint := 'GetObject test control';
+      if aTarget = gowGroupBox then
+      begin
+        lLabel := TLabel.Create(lForm);
+        lLabel.Parent := lTarget;
+        lLabel.Caption := 'Group child';
+      end;
+    end;
+
+    lTarget.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    if aUia then
+    begin
+      AssertUiaGetObjectRepresentations(lTarget.Handle, lApi);
+    end else begin
+      AssertMsaaGetObjectRepresentations(lTarget.Handle);
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuRoutesBothGetObjectIdRepresentations(aUia: Boolean);
+var
+  lCoInit: HRESULT;
+  lFixture: TActionMenuHookFixture;
+begin
+  lCoInit := CoInitialize(nil);
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    if aUia then
+    begin
+      AssertUiaGetObjectRepresentations(lFixture.fMenuBar.Handle, lFixture.fApi);
+    end else begin
+      AssertMsaaGetObjectRepresentations(lFixture.fMenuBar.Handle);
+    end;
+  finally
+    lFixture.Free;
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallForwardsBothGetObjectIdRepresentationsToNativeEditAndListBox;
+const
+  cObjectIds: array[0..3] of LPARAM = (LPARAM(OBJID_CLIENT), LPARAM(Longint(OBJID_CLIENT)),
+    LPARAM(UiaRootObjectId), LPARAM(DWORD(UiaRootObjectId)));
+var
+  lApi: IManagerTestUiaApi;
+  lEdit: TNativeAccessibleProbeEdit;
+  lEditCalls: Integer;
+  lForm: TForm;
+  lListBox: TNativeAccessibleProbeListBox;
+  lListBoxCalls: Integer;
+  lObjectId: LPARAM;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TNativeAccessibleProbeEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.HandleNeeded;
+    lListBox := TNativeAccessibleProbeListBox.Create(lForm);
+    lListBox.Parent := lForm;
+    lListBox.Items.Add('Order');
+    lListBox.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+
+    lEditCalls := lEdit.GetObjectCalls;
+    lListBoxCalls := lListBox.GetObjectCalls;
+    for lObjectId in cObjectIds do
+    begin
+      Assert.AreEqual<LRESULT>(64200, SendMessage(lEdit.Handle, WM_GETOBJECT, 0, lObjectId));
+      Assert.AreEqual<LRESULT>(86420, SendMessage(lListBox.Handle, WM_GETOBJECT, 0, lObjectId));
+    end;
+    Assert.AreEqual(lEditCalls + Length(cObjectIds), lEdit.GetObjectCalls);
+    Assert.AreEqual(lListBoxCalls + Length(cObjectIds), lListBox.GetObjectCalls);
+    Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
     ResetManager;
   end;
 end;

@@ -27,7 +27,8 @@ uses
   MaxLogic.Accessibility.UIAutomationCore.Tests in 'src\MaxLogic.Accessibility.UIAutomationCore.Tests.pas',
   MaxLogic.Accessibility.UiaClientHarness in 'src\MaxLogic.Accessibility.UiaClientHarness.pas',
   MaxLogic.Accessibility.VclAdapters.Tests in 'src\MaxLogic.Accessibility.VclAdapters.Tests.pas',
-  AccessibilityDemoMainForm in '..\demos\AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm};
+  AccessibilityDemoMainForm in '..\demos\AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm},
+  MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';
 
 var
   lLogger: ITestLogger;

@@ -69,7 +69,7 @@ uses
   Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids,
   Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
 
 const
   cInstallDuringOperationMessage = 'TAccessibilityManager.Install cannot run while an accessibility install or ' +
@@ -2305,10 +2305,10 @@ begin
   Result := False;
   if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
   begin
-    if aMessage.LParam = LPARAM(UiaRootObjectId) then
+    if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) then
     begin
       Result := TryHandleUiaRequest(aMessage);
-    end else if aMessage.LParam = LPARAM(OBJID_CLIENT) then
+    end else if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) then
     begin
       Result := TryHandleMsaaRequest(aMessage);
     end;
@@ -3741,7 +3741,7 @@ begin
 
   if (not fPassive) and (fForm <> nil) and (fProvider <> nil) and (aMessage.Msg = WM_GETOBJECT) then
   begin
-    if (aMessage.LParam = LPARAM(UiaRootObjectId)) and
+    if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) and
       TAccessibilityProviderWindowMessages.TryHandleGetObject(fForm.Handle, aMessage.WParam, aMessage.LParam,
       fProvider.RawElementProvider, fApi, lResult) then
     begin
@@ -3755,7 +3755,7 @@ begin
       Exit;
     end;
 
-    if (aMessage.LParam = LPARAM(OBJID_CLIENT)) and
+    if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) and
       TAccessibilityMsaaBridge.TryHandleGetObject(aMessage.WParam, aMessage.LParam, fProvider.RawElementProvider,
       fMsaaAccessible, lResult) then
     begin
@@ -4593,7 +4593,7 @@ begin
   if (not fPreserveNativeWindowAccessibility) and (not fPassive) and (fControl <> nil) and (fProvider <> nil) and
     (aMessage.Msg = WM_GETOBJECT) then
   begin
-    if aMessage.LParam = LPARAM(UiaRootObjectId) then
+    if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) then
     begin
       if not FrameworkOwnsControlWindow then
       begin
@@ -4617,7 +4617,7 @@ begin
       end;
     end;
 
-    if (aMessage.LParam = LPARAM(OBJID_CLIENT)) and FrameworkOwnsControlWindow and
+    if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) and FrameworkOwnsControlWindow and
       TAccessibilityMsaaBridge.TryHandleGetObject(aMessage.WParam, aMessage.LParam, fProvider, fMsaaAccessible,
       lResult) then
     begin

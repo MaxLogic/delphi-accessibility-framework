@@ -35,7 +35,8 @@ uses
   System.Classes, System.Math, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX,
   Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters,
+  MaxLogic.Accessibility.WindowMessages;
 
 type
   TActionBarAccess = class(TCustomActionBar);
@@ -1266,7 +1267,7 @@ class function TAccessibilityMsaaBridge.TryHandleGetObject(aWParam: WPARAM; aLPa
 begin
   aResult := 0;
   Result := False;
-  if (aLParam <> LPARAM(OBJID_CLIENT)) or (aProvider = nil) then
+  if not GetObjectIdMatches(aLParam, OBJID_CLIENT) or (aProvider = nil) then
   begin
     Exit;
   end;

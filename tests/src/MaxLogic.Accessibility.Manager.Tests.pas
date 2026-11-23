@@ -48,6 +48,31 @@ type
     procedure NativeLabelNamesAllowInstalledFormDestruction;
     [Test]
     [Category('NativeLabelNames')]
+    procedure NativeLabelNamesUpdateBeforeNameWinEvent;
+    [Test]
+    [TestCase('Move or hide', 'False')]
+    [TestCase('Free label', 'True')]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesFollowLabelRelation(aFreeLabel: Boolean);
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesFollowBoundCaption;
+    [Test]
+    [TestCase('Input HWND', 'False')]
+    [TestCase('Parent HWND', 'True')]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesFollowRecreatedWindow(aRecreateParent: Boolean);
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesFollowFirstTabActivation;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesStayIdleDuringNativeInput;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesAllowReentrantIdle;
+    [Test]
+    [Category('NativeLabelNames')]
     procedure NativeLabelNamesAreVisibleAcrossProcesses;
     [Test]
     [Category('NativeLabelNames,NativeLabelNamesCrossProcessChild')]
@@ -16132,9 +16157,12 @@ type
   public
     fBeginCalls: Integer;
     fClearWindows: TArray<HWND>;
+    fDeadClearCalls: Integer;
     fDelegate: IAccessibilityNativeNameAnnotator;
     fEndCalls: Integer;
+    fOnSet: TProc;
     fSetWindows: TArray<HWND>;
+    procedure Reset;
     function BeginBatch: HRESULT;
     function SetName(aHwnd: HWND; const aName: string): HRESULT;
     function ClearName(aHwnd: HWND): HRESULT;
@@ -16151,6 +16179,15 @@ const
   cNativeLabelChildRequest = 'MAXLOGIC_NATIVE_LABEL_NAMES_TEST';
 
 function UiaHasServerSideProvider(aWindow: HWND): BOOL; stdcall; external 'UIAutomationCore.dll';
+
+procedure TNativeNameRecorder.Reset;
+begin
+  fBeginCalls := 0;
+  fDeadClearCalls := 0;
+  fEndCalls := 0;
+  fSetWindows := nil;
+  fClearWindows := nil;
+end;
 
 function TNativeNameRecorder.BeginBatch: HRESULT;
 begin
@@ -16170,11 +16207,19 @@ begin
     Exit(E_UNEXPECTED);
   end;
   Result := fDelegate.SetName(aHwnd, aName);
+  if Assigned(fOnSet) then
+  begin
+    fOnSet;
+  end;
 end;
 
 function TNativeNameRecorder.ClearName(aHwnd: HWND): HRESULT;
 begin
   fClearWindows := fClearWindows + [aHwnd];
+  if not IsWindow(aHwnd) then
+  begin
+    Inc(fDeadClearCalls);
+  end;
   if fDelegate = nil then
   begin
     Exit(E_UNEXPECTED);
@@ -16534,31 +16579,460 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.NativeLabelNamesAllowInstalledFormDestruction;
-var
-  lEdit: TEdit;
-  lForm: TForm;
-  lWindow: HWND;
+type
+  TNativeLabelRuntimeFixture = class
+  private
+    fAnnotator: IAccessibilityNativeNameAnnotator;
+    fComInitialized: Boolean;
+  public
+    Form: TForm;
+    Recorder: TNativeNameRecorder;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Install(aResetCalls: Boolean = True);
+    procedure CheckCalls(const aSetWindows, aClearWindows: array of HWND);
+  end;
+
+constructor TNativeLabelRuntimeFixture.Create;
 begin
+  inherited Create;
   ResetManager;
   OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
-  try
-    lForm := TForm.CreateNew(nil);
+  fComInitialized := True;
+  Form := TForm.CreateNew(nil);
+  Recorder := TNativeNameRecorder.Create;
+  fAnnotator := Recorder;
+  Recorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
+  TAccessibilityManagerInternals.SetNativeNameAnnotator(fAnnotator);
+end;
+
+destructor TNativeLabelRuntimeFixture.Destroy;
+begin
+  TAccessibilityManager.Uninstall;
+  TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
+  fAnnotator := nil;
+  Form.Free;
+  if fComInitialized then
+  begin
+    CoUninitialize;
+  end;
+  inherited Destroy;
+end;
+
+procedure TNativeLabelRuntimeFixture.Install(aResetCalls: Boolean);
+begin
+  TAccessibilityManager.Install(Form);
+  Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount);
+  if aResetCalls then
+  begin
+    Recorder.Reset;
+  end;
+end;
+
+procedure TNativeLabelRuntimeFixture.CheckCalls(const aSetWindows, aClearWindows: array of HWND);
+begin
+  Assert.AreEqual(Length(aSetWindows), Length(Recorder.fSetWindows), 'SetName calls');
+  Assert.AreEqual(Length(aClearWindows), Length(Recorder.fClearWindows), 'ClearName calls');
+  Assert.AreEqual(0, Recorder.fDeadClearCalls, 'ClearName calls on dead HWNDs');
+  Assert.AreEqual(Recorder.fBeginCalls, Recorder.fEndCalls, 'Every batch must end');
+  if (Length(aSetWindows) = 0) and (Length(aClearWindows) = 0) then
+  begin
+    Assert.AreEqual(0, Recorder.fBeginCalls, 'No annotation batch should start');
+  end;
+  for var i := 0 to High(aSetWindows) do
+  begin
+    Assert.AreEqual(aSetWindows[i], Recorder.fSetWindows[i], 'SetName HWND');
+  end;
+  for var i := 0 to High(aClearWindows) do
+  begin
+    Assert.AreEqual(aClearWindows[i], Recorder.fClearWindows[i], 'ClearName HWND');
+  end;
+  Recorder.Reset;
+end;
+
+procedure RunNativeLabelIdle;
+var
+  lDone: Boolean; //PALOFF WARN5 var argument exercises the installed idle handler
+begin
+  Assert.IsTrue(Assigned(Application.OnIdle));
+  lDone := True;
+  Application.OnIdle(Application, lDone);
+end;
+
+function AddBoundNativeEdit(aParent: TWinControl; const aCaption: string): TLabeledEdit;
+begin
+  Result := TLabeledEdit.Create(aParent);
+  Result.Parent := aParent;
+  Result.EditLabel.Caption := aCaption;
+end;
+
+var
+  gNativeLabelEventWindow: HWND;
+  gNativeLabelEventCount: Integer;
+  gNativeLabelEventName: string;
+
+procedure ReadNameFromNativeWinEvent(aHook: THandle; aEvent: DWORD; aHwnd: HWND;
+  aObjectId, aChildId: Longint; aEventThread, aEventTime: DWORD); stdcall;
+begin
+  if (aHwnd = gNativeLabelEventWindow) and (aEvent = EVENT_OBJECT_NAMECHANGE) and
+    (DWORD(aObjectId) = DWORD(OBJID_CLIENT)) and (aChildId = CHILDID_SELF) then
+  begin
+    Inc(gNativeLabelEventCount);
     try
-      lEdit := TEdit.Create(lForm);
-      lEdit.Parent := lForm;
-      AddNativeTestLabel(lForm, lEdit, 'Form-owned edit', False);
-      lWindow := lEdit.Handle;
-      TAccessibilityManager.Install(lForm);
-      Assert.AreEqual('Form-owned edit', ReadNativeAccName(lWindow));
+      gNativeLabelEventName := ReadNativeAccName(aHwnd);
+    except
+      on E: Exception do
+      begin
+        gNativeLabelEventName := E.ClassName + ': ' + E.Message;
+      end;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesUpdateBeforeNameWinEvent;
+var
+  lEdit: TLabeledEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lHook: THandle;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lEdit := AddBoundNativeEdit(lFixture.Form, 'Before');
+    gNativeLabelEventWindow := lEdit.Handle;
+    lFixture.Install;
+    gNativeLabelEventCount := 0;
+    gNativeLabelEventName := '';
+    lHook := SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+      FindHInstance(@ReadNameFromNativeWinEvent), ReadNameFromNativeWinEvent, GetCurrentProcessId,
+      GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0, 'The name WinEvent recorder must be installed');
+    try
+      lEdit.EditLabel.Caption := '&After';
+      RunNativeLabelIdle;
+      Assert.AreEqual(1, gNativeLabelEventCount, 'Exactly one native name WinEvent');
+      Assert.AreEqual('After', gNativeLabelEventName, 'MSAA name at WinEvent dispatch');
+      Assert.AreEqual('After', ReadNativeAccName(lEdit.Handle));
+      Assert.AreEqual('After', ReadNativeUiaName(lEdit.Handle));
+      lFixture.CheckCalls([lEdit.Handle], []);
     finally
-      lForm.Free;
+      UnhookWinEvent(lHook);
+      gNativeLabelEventWindow := 0;
+      gNativeLabelEventName := '';
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesFollowLabelRelation(aFreeLabel: Boolean);
+var
+  lFirst: TEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lLabel: TLabel;
+  lNativeFirst: string;
+  lNativeSecond: string;
+  lSecond: TEdit;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lFirst := TEdit.Create(lFixture.Form);
+    lFirst.Parent := lFixture.Form;
+    lSecond := TEdit.Create(lFixture.Form);
+    lSecond.Parent := lFixture.Form;
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.Caption := 'Account';
+    lLabel.FocusControl := lFirst;
+    lNativeFirst := ReadNativeAccName(lFirst.Handle);
+    lNativeSecond := ReadNativeAccName(lSecond.Handle);
+    lFixture.Install;
+    Assert.AreEqual('Account', ReadNativeAccName(lFirst.Handle));
+
+    if aFreeLabel then
+    begin
+      lLabel.Free;
+      RunNativeLabelIdle;
+      Assert.AreEqual(lNativeFirst, ReadNativeAccName(lFirst.Handle), 'After label destruction');
+      lFixture.CheckCalls([], [lFirst.Handle]);
+      Exit;
+    end;
+
+    lLabel.FocusControl := lSecond;
+    RunNativeLabelIdle;
+    Assert.AreEqual(lNativeFirst, ReadNativeAccName(lFirst.Handle), 'Previous focus target');
+    Assert.AreEqual('Account', ReadNativeAccName(lSecond.Handle), 'New focus target');
+    lFixture.CheckCalls([lSecond.Handle], [lFirst.Handle]);
+
+    lLabel.Hide;
+    RunNativeLabelIdle;
+    Assert.AreEqual(lNativeSecond, ReadNativeAccName(lSecond.Handle), 'Hidden label');
+    lFixture.CheckCalls([], [lSecond.Handle]);
+
+    lLabel.Show;
+    RunNativeLabelIdle;
+    Assert.AreEqual('Account', ReadNativeAccName(lSecond.Handle), 'Shown label');
+    lFixture.CheckCalls([lSecond.Handle], []);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesFollowBoundCaption;
+var
+  lEdit: TLabeledEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lNativeName: string;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lEdit := AddBoundNativeEdit(lFixture.Form, 'Reference');
+    lNativeName := ReadNativeAccName(lEdit.Handle);
+    lFixture.Install;
+    Assert.AreEqual('Reference', ReadNativeAccName(lEdit.Handle));
+
+    lEdit.EditLabel.Caption := '';
+    RunNativeLabelIdle;
+    Assert.AreEqual(lNativeName, ReadNativeAccName(lEdit.Handle), 'Empty EditLabel caption');
+    lFixture.CheckCalls([], [lEdit.Handle]);
+
+    lEdit.EditLabel.Caption := 'Reference';
+    RunNativeLabelIdle;
+    Assert.AreEqual('Reference', ReadNativeAccName(lEdit.Handle), 'Restored EditLabel caption');
+    lFixture.CheckCalls([lEdit.Handle], []);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesFollowRecreatedWindow(aRecreateParent: Boolean);
+var
+  lEdit: TLabeledEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lOldWindow: HWND;
+  lPanel: TPanel;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lPanel := TPanel.Create(lFixture.Form);
+    lPanel.Parent := lFixture.Form;
+    lEdit := AddBoundNativeEdit(lPanel, 'Reference');
+    lOldWindow := lEdit.Handle;
+    lFixture.Install;
+    Assert.AreEqual('Reference', ReadNativeAccName(lOldWindow));
+
+    if aRecreateParent then
+    begin
+      TWinControlAccess(lPanel).RecreateWnd;
+    end else begin
+      TWinControlAccess(lEdit).RecreateWnd;
+    end;
+    lEdit.HandleNeeded;
+    Assert.AreNotEqual(lOldWindow, lEdit.Handle, 'The edit must have a replacement HWND');
+    Assert.IsFalse(IsWindow(lOldWindow));
+    Assert.AreEqual('Reference', ReadNativeAccName(lEdit.Handle), 'Replacement HWND before idle');
+    lFixture.CheckCalls([lEdit.Handle], [lOldWindow]);
+    Assert.AreEqual('Reference', ReadNativeUiaName(lEdit.Handle));
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([], []);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesFollowFirstTabActivation;
+var
+  lEdit: TLabeledEdit;
+  lFirst: TTabSheet;
+  lFixture: TNativeLabelRuntimeFixture;
+  lPages: TPageControl;
+  lSecond: TTabSheet;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lPages := TPageControl.Create(lFixture.Form);
+    lPages.Parent := lFixture.Form;
+    lFirst := TTabSheet.Create(lFixture.Form);
+    lFirst.PageControl := lPages;
+    lSecond := TTabSheet.Create(lFixture.Form);
+    lSecond.PageControl := lPages;
+    lPages.ActivePage := lFirst;
+    lEdit := AddBoundNativeEdit(lSecond, 'Deferred reference');
+    lPages.HandleNeeded;
+    Assert.IsFalse(lEdit.HandleAllocated);
+    lFixture.Install(False);
+    lFixture.CheckCalls([], []);
+    Assert.IsTrue(SetWindowPos(lFixture.Form.Handle, 0, 0, 0, 0, 0,
+      SWP_SHOWWINDOW or SWP_NOSIZE or SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE));
+    lPages.ActivePage := lSecond;
+    RunNativeLabelIdle;
+
+    Assert.IsTrue(lEdit.HandleAllocated, 'VCL must create the input HWND when visiting the tab');
+    Assert.AreEqual('Deferred reference', ReadNativeAccName(lEdit.Handle));
+    lFixture.CheckCalls([lEdit.Handle], []);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesStayIdleDuringNativeInput;
+var
+  lEdit: TLabeledEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lList: TListBox;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lEdit := AddBoundNativeEdit(lFixture.Form, 'Reference');
+    lEdit.HandleNeeded;
+    lList := TListBox.Create(lFixture.Form);
+    lList.Parent := lFixture.Form;
+    lList.Items.AddStrings(['One', 'Two', 'Three']);
+    lList.ItemIndex := 0;
+    lList.HandleNeeded;
+    lFixture.Install;
+    Assert.AreEqual('Reference', ReadNativeAccName(lEdit.Handle));
+
+    for var i := 1 to 50 do
+    begin
+      RunNativeLabelIdle;
+    end;
+    lFixture.CheckCalls([], []);
+
+    for var i := 1 to 20 do
+    begin
+      SendMessage(lEdit.Handle, WM_CHAR, Ord('a'), 0);
+    end;
+    RunNativeLabelIdle;
+    Assert.AreEqual(StringOfChar('a', 20), lEdit.Text);
+    lFixture.CheckCalls([], []);
+
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    try
+      TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+      for var i := 1 to 2 do
+      begin
+        SendMessage(lList.Handle, WM_KEYDOWN, VK_DOWN, 0);
+        Assert.AreEqual<Integer>(i, lList.ItemIndex);
+        Assert.AreEqual<LRESULT>(0, SendMessage(lList.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+        Assert.AreEqual<LRESULT>(0, SendMessage(lList.Handle, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+      end;
+      Assert.AreEqual(Pred(lList.Items.Count), lList.ItemIndex, 'Navigation reached the last item');
+      RunNativeLabelIdle;
+      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+      Assert.AreEqual(0, lMetrics.ProviderGetPatternProviderCount);
+      Assert.AreEqual(0, lMetrics.ProviderGetPropertyValueCount);
+      Assert.AreEqual(0, lMetrics.ProviderEventBatchCount);
+      lFixture.CheckCalls([], []);
+    finally
+      TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesAllowReentrantIdle;
+var
+  lEdit: TLabeledEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lOldWindow: HWND;
+  lReentries: Integer;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lEdit := AddBoundNativeEdit(lFixture.Form, 'Reference');
+    lOldWindow := lEdit.Handle;
+    lFixture.Install;
+    lReentries := 0;
+    lFixture.Recorder.fOnSet :=
+      procedure
+      begin
+        Inc(lReentries);
+        if lReentries = 1 then
+        begin
+          lEdit.EditLabel.Caption := 'Current reference';
+          RunNativeLabelIdle;
+        end;
+      end;
+    try
+      // Creation calls out before any idle dispatch has started.
+      TWinControlAccess(lEdit).RecreateWnd;
+      lEdit.HandleNeeded;
+      Assert.AreEqual(1, lReentries, 'Only the replacement HWND should call SetName');
+    finally
+      lFixture.Recorder.fOnSet := nil;
+    end;
+    Assert.AreEqual(2, lFixture.Recorder.fBeginCalls, 'Only the destroy and create batches should start');
+    lFixture.CheckCalls([lEdit.Handle], [lOldWindow]);
+    Assert.AreEqual('Reference', ReadNativeAccName(lEdit.Handle), 'Nested idle leaves the revision pending');
+    RunNativeLabelIdle;
+    Assert.AreEqual('Current reference', ReadNativeAccName(lEdit.Handle), 'Next idle applies the pending revision');
+    lFixture.CheckCalls([lEdit.Handle], []);
+    TAccessibilityManager.Uninstall;
+    lFixture.CheckCalls([], [lEdit.Handle]);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesAllowInstalledFormDestruction;
+var
+  lEdit: TLabeledEdit;
+  lEditHook: TActionMenuHookLifetimeProbe;
+  lFixture: TNativeLabelRuntimeFixture;
+  lFormHook: TActionMenuHookLifetimeProbe;
+  lFreedEdit: TLabeledEdit;
+  lFreedWindow: HWND;
+  lOldWindow: HWND;
+  lWindow: HWND;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lFreedEdit := AddBoundNativeEdit(lFixture.Form, 'Free first');
+    lEdit := AddBoundNativeEdit(lFixture.Form, 'Form-owned edit');
+    lFreedWindow := lFreedEdit.Handle;
+    lOldWindow := lEdit.Handle;
+    lFixture.Install;
+    Assert.AreEqual('Free first', ReadNativeAccName(lFreedWindow));
+    Assert.AreEqual('Form-owned edit', ReadNativeAccName(lOldWindow));
+
+    lFreedEdit.Free;
+    Assert.IsFalse(IsWindow(lFreedWindow));
+    lFixture.CheckCalls([], [lFreedWindow]);
+    TWinControlAccess(lEdit).RecreateWnd;
+    lWindow := lEdit.Handle;
+    Assert.AreNotEqual(lOldWindow, lWindow);
+    Assert.IsFalse(IsWindow(lOldWindow));
+    lFixture.CheckCalls([lWindow], [lOldWindow]);
+
+    TAccessibilityManager.Uninstall;
+    lFixture.CheckCalls([], [lWindow]);
+    lFixture.Install;
+    Assert.AreEqual('Form-owned edit', ReadNativeAccName(lWindow));
+    lFormHook := TActionMenuHookLifetimeProbe.Create(nil);
+    try
+      lEditHook := TActionMenuHookLifetimeProbe.Create(nil);
+      try
+        lFormHook.Watch(lFixture.Form.WindowProc);
+        lEditHook.Watch(lEdit.WindowProc);
+        FreeAndNil(lFixture.Form);
+        Assert.AreEqual(1, lFormHook.ReleaseCount, 'Form hook release');
+        Assert.AreEqual(1, lEditHook.ReleaseCount, 'Input hook release');
+      finally
+        lEditHook.Free;
+      end;
+    finally
+      lFormHook.Free;
     end;
     Assert.IsFalse(IsWindow(lWindow));
     Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
-  finally
+    Assert.AreEqual(1, lFixture.Recorder.fBeginCalls, 'Only the live child HWND starts a clear batch');
+    lFixture.CheckCalls([], [lWindow]);
     TAccessibilityManager.Uninstall;
-    CoUninitialize;
+    lFixture.CheckCalls([], []);
+  finally
+    lFixture.Free;
   end;
 end;
 

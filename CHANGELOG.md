@@ -2,7 +2,7 @@
 
 ## 2026-11-23
 ### Fixed
-- When accessibility is installed, native edit and combo box windows expose their explicit VCL label names to MSAA and UI Automation clients. Uninstall restores Windows naming. Applications that set their own native names can call `TAccessibilityManager.SetNativeLabelNames(False)` before installing.
+- When accessibility is installed, native edit and combo box windows expose their explicit VCL label names to MSAA and UI Automation clients. Names follow label caption, visibility, and association changes, and return when an input window is recreated. Uninstall restores Windows naming. Applications that set their own native names can call `TAccessibilityManager.SetNativeLabelNames(False)` before installing.
 
 ## 2026-11-22
 ### Fixed

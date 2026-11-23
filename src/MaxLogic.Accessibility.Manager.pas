@@ -92,6 +92,13 @@ type
     Control: TWinControl;
     Hwnd: HWND;
     Text: string;
+    AppliedText: string;
+  end;
+
+  TNativeLabelNameChange = record
+    Entry: TNativeLabelNameEntry;
+    Clear: Boolean;
+    class function Create(const aEntry: TNativeLabelNameEntry; aClear: Boolean): TNativeLabelNameChange; static;
   end;
 
   TProviderStateKind = (pskNone, pskToggle, pskSelectionItem);
@@ -214,8 +221,11 @@ type
     fForm: TCustomForm;
     fHoverCache: THoverCache;
     fMsaaAccessible: IAccessible;
-    fNativeLabelNames: TArray<TNativeLabelNameEntry>;
+    fNativeLabelNameChanges: TList<TNativeLabelNameChange>;
+    fNativeLabelNames: TDictionary<Pointer, TNativeLabelNameEntry>;
+    fNativeLabelNamesEnabled: Boolean;
     fNativeNameAnnotator: IAccessibilityNativeNameAnnotator;
+    fNativeNameUnavailableLogged: Boolean;
     fObservedRevision: Integer;
     fObservedScan: IAccessibilityObservedFormScan;
     fOriginalWindowProc: TWndMethod;
@@ -227,6 +237,9 @@ type
     fRuntimeGridVisited: TDictionary<IUnknown, Byte>;
     fRuntimeProperties: TDictionary<Pointer, TRuntimeProviderSnapshot>;
     fUiaProviderReturned: Boolean;
+    procedure ApplyNativeLabelName(const aEntry: TNativeLabelNameEntry;
+      const aAnnotator: IAccessibilityNativeNameAnnotator);
+    procedure ApplyNativeLabelNameChanges(const aChanges: array of TNativeLabelNameChange);
     procedure ClearNativeLabelNames;
     function ControlIsHooked(aControl: TWinControl): Boolean;
     procedure Detach;
@@ -239,12 +252,14 @@ type
     procedure HookMissingWindowControls(aParent: TWinControl);
     procedure HookProviderWindow(const aProvider: IRawElementProviderSimple);
     procedure HookRadioGroupButtonWindows(aRadioGroup: TRadioGroup; const aProvider: IRawElementProviderSimple);
-    procedure InstallNativeLabelNames(const aTree: IAccessibilityScanTree);
+    procedure NativeLabelNameWindowCreated(aControl: TWinControl);
+    procedure NativeLabelNameWindowDestroying(aControl: TWinControl);
+    procedure SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree);
     procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
     procedure NotifyProviderWinEvent(const aProvider: IRawElementProviderSimple; aEvent: DWORD);
     procedure PruneRuntimeGridNames;
     procedure PruneRuntimePropertySnapshots(const aTree: IAccessibilityScanTree);
-    function ReconcileRuntimeHierarchy: Boolean;
+    function ReconcileRuntimeHierarchy(aPublishChanges: Boolean): Boolean;
     function Passivate: Boolean;
     procedure ReleaseChildHooks;
     procedure ReleaseObsoleteChildHooks;
@@ -2431,6 +2446,7 @@ begin
   fObservedRevision := fObservedScan.Revision;
   fOriginalWindowProc := aForm.WindowProc;
   HookChildProviderWindows;
+  ReconcileRuntimeHierarchy(False);
   RefreshRuntimeProperties(False);
   fForm.FreeNotification(Self);
   fForm.WindowProc := WindowProc;
@@ -2441,7 +2457,9 @@ begin
   end;
   if lNativeLabelNames then
   begin
-    InstallNativeLabelNames(fObservedScan.Tree);
+    fNativeLabelNames := TDictionary<Pointer, TNativeLabelNameEntry>.Create;
+    fNativeLabelNamesEnabled := True;
+    SynchronizeNativeLabelNames(fObservedScan.Tree);
   end;
 end;
 
@@ -2452,6 +2470,7 @@ begin
     gRetainedFormHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
   end;
   ClearNativeLabelNames;
+  FreeAndNil(fNativeLabelNames);
   Detach;
 
   fObservedScan := nil;
@@ -2491,7 +2510,7 @@ begin
     Exit(False);
   end;
   aEntry.Control := lControl as TWinControl;
-  if not aEntry.Control.HandleAllocated then
+  if csDestroying in aEntry.Control.ComponentState then
   begin
     Exit(False);
   end;
@@ -2500,109 +2519,236 @@ begin
   begin
     Exit(False);
   end;
-  aEntry.Hwnd := aEntry.Control.Handle;
+  if aEntry.Control.HandleAllocated and not (csDestroyingHandle in aEntry.Control.ControlState) then
+  begin
+    aEntry.Hwnd := aEntry.Control.Handle;
+  end;
   aEntry.Text := TAccessibilityTextExtractor.Extract(lLabel).Name;
   Result := aEntry.Text <> '';
 end;
 
-procedure TAccessibilityFormWindowHook.InstallNativeLabelNames(const aTree: IAccessibilityScanTree);
-var
-  lAnnotator: IAccessibilityNativeNameAnnotator;
-  lAppliedCount: Integer;
-  lCount: Integer;
-  lEntries: TArray<TNativeLabelNameEntry>;
-  lEntry: TNativeLabelNameEntry;
-  lHResult: HRESULT;
-  lNode: IAccessibilityScanNode;
-  lNodes: TArray<IAccessibilityScanNode>;
+class function TNativeLabelNameChange.Create(const aEntry: TNativeLabelNameEntry;
+  aClear: Boolean): TNativeLabelNameChange;
 begin
-  lNodes := aTree.FlattenedNodes;
-  SetLength(lEntries, Length(lNodes));
-  lCount := 0;
-  for lNode in lNodes do
-  begin
-    if TryGetNativeLabelName(lNode, lEntry) then
-    begin
-      lEntries[lCount] := lEntry;
-      Inc(lCount);
-    end;
-  end;
-  if lCount = 0 then
+  Result.Entry := aEntry;
+  Result.Clear := aClear;
+end;
+
+procedure TAccessibilityFormWindowHook.ApplyNativeLabelName(const aEntry: TNativeLabelNameEntry;
+  const aAnnotator: IAccessibilityNativeNameAnnotator);
+var
+  lEntry: TNativeLabelNameEntry;
+begin
+  if not fNativeLabelNamesEnabled or not fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) or
+    (lEntry.Hwnd <> aEntry.Hwnd) or (lEntry.Text <> aEntry.Text) or (lEntry.AppliedText = aEntry.Text) then
   begin
     Exit;
   end;
-
-  lAnnotator := gNativeNameAnnotator;
-  if lAnnotator = nil then
+  if aAnnotator.SetName(aEntry.Hwnd, aEntry.Text) <> S_OK then
   begin
-    lAnnotator := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
+    Exit;
   end;
-  lHResult := lAnnotator.BeginBatch;
-  if lHResult <> S_OK then
+  // The callout may have passivated the form or destroyed the window.
+  if fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) then
   begin
-    if TAccessibilityDiagnostics.Enabled then
-    begin
-      TAccessibilityDiagnostics.Log(Format('Native label names unavailable form=%s hr=$%x',
-        [ControlDescription(fForm), Cardinal(lHResult)]));
-    end;
+    lEntry.AppliedText := aEntry.Text;
+    fNativeLabelNames.AddOrSetValue(aEntry.Control, lEntry);
+  end;
+end;
+
+procedure TAccessibilityFormWindowHook.ApplyNativeLabelNameChanges(const aChanges: array of TNativeLabelNameChange);
+var
+  i: Integer;
+  lAnnotator: IAccessibilityNativeNameAnnotator;
+  lChange: TNativeLabelNameChange;
+  lChanges: TList<TNativeLabelNameChange>;
+  lHResult: HRESULT;
+begin
+  if Length(aChanges) = 0 then
+  begin
+    Exit;
+  end;
+  if fNativeLabelNameChanges <> nil then
+  begin
+    // A window recreated by a callout joins this batch after the current operation returns.
+    fNativeLabelNameChanges.AddRange(aChanges);
     Exit;
   end;
 
-  lAppliedCount := 0;
+  lChanges := TList<TNativeLabelNameChange>.Create;
+  Inc(fDispatchDepth);
   try
-    for var i := 0 to Pred(lCount) do
+    lChanges.AddRange(aChanges);
+    fNativeLabelNameChanges := lChanges;
+    if fNativeNameAnnotator = nil then
     begin
-      if fForm = nil then
+      fNativeNameAnnotator := gNativeNameAnnotator;
+      if fNativeNameAnnotator = nil then
       begin
-        Break;
+        fNativeNameAnnotator := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
       end;
-      lEntry := lEntries[i];
-      if (FindControl(lEntry.Hwnd) = lEntry.Control) and
-        (lAnnotator.SetName(lEntry.Hwnd, lEntry.Text) = S_OK) then
+    end;
+    lAnnotator := fNativeNameAnnotator;
+    lHResult := lAnnotator.BeginBatch;
+    if lHResult <> S_OK then
+    begin
+      if not fNativeNameUnavailableLogged and TAccessibilityDiagnostics.Enabled and (fForm <> nil) then
       begin
-        lEntries[lAppliedCount] := lEntry;
-        Inc(lAppliedCount);
+        fNativeNameUnavailableLogged := True;
+        TAccessibilityDiagnostics.Log(Format('Native label names unavailable form=%s hr=$%x',
+          [ControlDescription(fForm), Cardinal(lHResult)]));
       end;
+      Exit;
+    end;
+
+    try
+      i := 0;
+      while i < lChanges.Count do
+      begin
+        lChange := lChanges[i];
+        Inc(i);
+        // FindControl checks the live HWND and its owner without dereferencing the stored control.
+        if FindControl(lChange.Entry.Hwnd) <> lChange.Entry.Control then
+        begin
+          Continue;
+        end;
+        if lChange.Clear then
+        begin
+          lAnnotator.ClearName(lChange.Entry.Hwnd);
+        end else begin
+          ApplyNativeLabelName(lChange.Entry, lAnnotator);
+        end;
+      end;
+    finally
+      lAnnotator.EndBatch;
     end;
   finally
-    lAnnotator.EndBatch;
-    SetLength(lEntries, lAppliedCount);
-    fNativeNameAnnotator := lAnnotator;
-    fNativeLabelNames := lEntries;
-    if fForm = nil then
+    fNativeLabelNameChanges := nil;
+    lChanges.Free;
+    try
+      if not fNativeLabelNamesEnabled and (fNativeLabelNames.Count > 0) then
+      begin
+        ClearNativeLabelNames;
+      end;
+    finally
+      Dec(fDispatchDepth);
+      ReleaseIfUnchained;
+    end;
+  end;
+end;
+
+procedure TAccessibilityFormWindowHook.SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree);
+var
+  lChanges: TList<TNativeLabelNameChange>;
+  lDesired: TDictionary<Pointer, TNativeLabelNameEntry>;
+  lEntry: TNativeLabelNameEntry;
+  lOld: TNativeLabelNameEntry;
+begin
+  if not fNativeLabelNamesEnabled then
+  begin
+    Exit;
+  end;
+
+  lDesired := TDictionary<Pointer, TNativeLabelNameEntry>.Create;
+  try
+    lChanges := TList<TNativeLabelNameChange>.Create;
+    try
+      for var lNode in aTree.FlattenedNodes do
+      begin
+        if TryGetNativeLabelName(lNode, lEntry) then
+        begin
+          if fNativeLabelNames.TryGetValue(lEntry.Control, lOld) and (lOld.Hwnd = lEntry.Hwnd) then
+          begin
+            lEntry.AppliedText := lOld.AppliedText;
+          end;
+          lDesired.AddOrSetValue(lEntry.Control, lEntry);
+        end;
+      end;
+      for lOld in fNativeLabelNames.Values do
+      begin
+        if (lOld.AppliedText <> '') and
+          (not lDesired.TryGetValue(lOld.Control, lEntry) or (lEntry.Hwnd <> lOld.Hwnd)) then
+        begin
+          lChanges.Add(TNativeLabelNameChange.Create(lOld, True));
+        end;
+      end;
+      for lEntry in lDesired.Values do
+      begin
+        if (lEntry.Hwnd <> 0) and (lEntry.AppliedText <> lEntry.Text) then
+        begin
+          lChanges.Add(TNativeLabelNameChange.Create(lEntry, False));
+        end;
+      end;
+
+      // Publish the desired table before calling out. AppliedText keeps ownership of an older name
+      // when replacing it fails, so uninstall can still clear it.
+      fNativeLabelNames.Free;
+      fNativeLabelNames := lDesired;
+      lDesired := nil;
+      ApplyNativeLabelNameChanges(lChanges.ToArray);
+    finally
+      lChanges.Free;
+    end;
+  finally
+    lDesired.Free;
+  end;
+end;
+
+procedure TAccessibilityFormWindowHook.NativeLabelNameWindowCreated(aControl: TWinControl);
+var
+  lEntry: TNativeLabelNameEntry;
+begin
+  if fNativeLabelNamesEnabled and (aControl <> nil) and aControl.HandleAllocated and
+    fNativeLabelNames.TryGetValue(aControl, lEntry) and (lEntry.Hwnd = 0) then
+  begin
+    lEntry.Hwnd := aControl.Handle;
+    fNativeLabelNames.AddOrSetValue(aControl, lEntry);
+    ApplyNativeLabelNameChanges([TNativeLabelNameChange.Create(lEntry, False)]);
+  end;
+end;
+
+procedure TAccessibilityFormWindowHook.NativeLabelNameWindowDestroying(aControl: TWinControl);
+var
+  lEntry: TNativeLabelNameEntry;
+  lOld: TNativeLabelNameEntry;
+begin
+  if fNativeLabelNamesEnabled and (aControl <> nil) and aControl.HandleAllocated and
+    fNativeLabelNames.TryGetValue(aControl, lEntry) and (lEntry.Hwnd = aControl.Handle) then
+  begin
+    lOld := lEntry;
+    lEntry.Hwnd := 0;
+    lEntry.AppliedText := '';
+    fNativeLabelNames.AddOrSetValue(aControl, lEntry);
+    if lOld.AppliedText <> '' then
     begin
-      ClearNativeLabelNames;
+      ApplyNativeLabelNameChanges([TNativeLabelNameChange.Create(lOld, True)]);
     end;
   end;
 end;
 
 procedure TAccessibilityFormWindowHook.ClearNativeLabelNames;
 var
-  lAnnotator: IAccessibilityNativeNameAnnotator;
-  lEntries: TArray<TNativeLabelNameEntry>;
-  lEntry: TNativeLabelNameEntry;
+  lChanges: TList<TNativeLabelNameChange>;
 begin
-  // Withdraw the work before calling out so reentrant teardown sees an empty table.
-  lEntries := fNativeLabelNames;
-  fNativeLabelNames := nil;
-  lAnnotator := fNativeNameAnnotator;
-  fNativeNameAnnotator := nil;
-  if (Length(lEntries) = 0) or (lAnnotator.BeginBatch <> S_OK) then
+  fNativeLabelNamesEnabled := False;
+  if (fNativeLabelNameChanges <> nil) or (fNativeLabelNames = nil) or (fNativeLabelNames.Count = 0) then
   begin
     Exit;
   end;
+
+  lChanges := TList<TNativeLabelNameChange>.Create;
   try
-    for lEntry in lEntries do
+    for var lEntry in fNativeLabelNames.Values do
     begin
-      // Compare current ownership without dereferencing the recorded control. Windows clears annotations
-      // when an HWND dies, and a reused HWND must not lose another window's name.
-      if FindControl(lEntry.Hwnd) = lEntry.Control then
+      if lEntry.AppliedText <> '' then
       begin
-        lAnnotator.ClearName(lEntry.Hwnd);
+        lChanges.Add(TNativeLabelNameChange.Create(lEntry, True));
       end;
     end;
+    fNativeLabelNames.Clear;
+    ApplyNativeLabelNameChanges(lChanges.ToArray);
   finally
-    lAnnotator.EndBatch;
+    lChanges.Free;
   end;
 end;
 
@@ -2883,7 +3029,12 @@ begin
 
       fForm := nil;
       fObservedScan := nil;
-      ClearNativeLabelNames;
+      // VCL destroys the HWND and its children before sending the form's component notification.
+      fNativeLabelNamesEnabled := False;
+      if fNativeLabelNames <> nil then
+      begin
+        fNativeLabelNames.Clear;
+      end;
       DisconnectProvider;
     finally
       Dec(fDispatchDepth);
@@ -3142,8 +3293,9 @@ begin
   fDirtyProviders.AddOrSetValue(lKey, aProvider);
 end;
 
-function TAccessibilityFormWindowHook.ReconcileRuntimeHierarchy: Boolean;
+function TAccessibilityFormWindowHook.ReconcileRuntimeHierarchy(aPublishChanges: Boolean): Boolean;
 var
+  lHierarchyChanged: Boolean;
   lRevision: Integer;
   lRuntime: IAccessibilityVclProviderRuntimeInternal;
   lTree: IAccessibilityScanTree;
@@ -3162,21 +3314,48 @@ begin
   end;
 
   Result := True;
-  lTree := fObservedScan.Tree;
-  if lRuntime.ReconcileProviderHierarchy(lTree) then
+  if fNativeLabelNameChanges <> nil then
   begin
-    PruneRuntimePropertySnapshots(lTree);
-    ReleaseObsoleteChildHooks;
-    HookChildProviderWindows;
-    fHoverCache.Clear;
-    TAccessibilityProviderEvents.RaiseStructureChanged(fProvider.RawElementProvider,
-      StructureChangeType_ChildrenInvalidated, [], fApi);
-    if (fForm <> nil) and fForm.HandleAllocated then
-    begin
-      NotifyAccessibilityWinEvent(EVENT_OBJECT_REORDER, fForm.Handle, cMsaaObjIdClient, CHILDID_SELF);
-    end;
+    // A nested idle during a window-lifetime callout leaves this revision for the next idle cycle.
+    Exit;
   end;
-  fObservedRevision := lRevision;
+
+  Inc(fDispatchDepth);
+  try
+    lTree := fObservedScan.Tree;
+    lHierarchyChanged := lRuntime.ReconcileProviderHierarchy(lTree);
+    fObservedRevision := lRevision;
+    if lHierarchyChanged then
+    begin
+      PruneRuntimePropertySnapshots(lTree);
+      ReleaseObsoleteChildHooks;
+      HookChildProviderWindows;
+      fHoverCache.Clear;
+    end;
+
+    SynchronizeNativeLabelNames(lTree);
+    if (fProvider = nil) or fProvider.IsDisconnected then
+    begin
+      Exit;
+    end;
+    if lHierarchyChanged then
+    begin
+      TAccessibilityProviderEvents.RaiseStructureChanged(fProvider.RawElementProvider,
+        StructureChangeType_ChildrenInvalidated, [], fApi);
+      if (fForm <> nil) and fForm.HandleAllocated then
+      begin
+        NotifyAccessibilityWinEvent(EVENT_OBJECT_REORDER, fForm.Handle, cMsaaObjIdClient, CHILDID_SELF);
+      end;
+    end;
+    if aPublishChanges then
+    begin
+      fDirtyProviders.Clear;
+      RefreshRuntimeProperties(True);
+    end;
+  finally
+    Dec(fDispatchDepth);
+    ReleaseIfUnchained;
+  end;
 end;
 
 procedure TAccessibilityFormWindowHook.RefreshRuntimeProperties(aPublishChanges: Boolean);
@@ -3185,8 +3364,6 @@ begin
   begin
     Exit;
   end;
-
-  ReconcileRuntimeHierarchy;
   if aPublishChanges then
   begin
     TAccessibilityProviderEvents.BeginEventBatch;
@@ -3443,10 +3620,8 @@ begin
     Exit;
   end;
 
-  if ReconcileRuntimeHierarchy then
+  if ReconcileRuntimeHierarchy(True) then
   begin
-    fDirtyProviders.Clear;
-    RefreshRuntimeProperties(True);
     Exit;
   end;
   if RuntimeGridPropertiesChanged then
@@ -4025,6 +4200,10 @@ begin
     fRootProvider := nil;
     if fFormHook <> nil then
     begin
+      if fFormHook.fNativeLabelNames <> nil then
+      begin
+        fFormHook.fNativeLabelNames.Remove(fControlKey);
+      end;
       fFormHook.fChildHooksByControl.Remove(fControlKey);
       fFormHook.fChildHooks.Remove(Self); //PALOFF WARN44 control destruction ends form ownership
       fFormHook := nil;
@@ -4370,6 +4549,11 @@ begin
     Exit;
   end;
 
+  if (aMessage.Msg = WM_DESTROY) and (fFormHook <> nil) then
+  begin
+    fFormHook.NativeLabelNameWindowDestroying(fControl);
+  end;
+
   if (not fPreserveNativeWindowAccessibility) and (not fPassive) and (fControl <> nil) and (fProvider <> nil) and
     (aMessage.Msg = WM_GETOBJECT) then
   begin
@@ -4520,6 +4704,10 @@ begin
     begin
       NotifyListBoxSelectionMayHaveChanged;
     end;
+  end;
+  if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and (fFormHook <> nil) then
+  begin
+    fFormHook.NativeLabelNameWindowCreated(fControl);
   end;
   if lIsBlurMessage then
   begin

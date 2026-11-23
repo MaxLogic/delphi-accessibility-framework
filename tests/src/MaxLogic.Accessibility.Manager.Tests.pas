@@ -10,6 +10,8 @@ type
     rpProviderDisconnect);
   TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
     ioInstallFormWithApplication);
+  TNativeLabelInput = (nliLabeledEdit, nliEdit, nliEditableCombo, nliComboChild, nliListCombo,
+    nliExplicitOverStatic, nliStatic, nliInferred, nliUnlabeled, nliRichEdit, nliListBox, nliMemo);
 
   TFocusEntryCase = (
     feTabControl, feGroupBox, feGroupBoxChild, feRadioGroup, feNestedRadioGroup,
@@ -23,6 +25,33 @@ type
   [Category('AccessibilityManager')]
   TAccessibilityManagerTests = class
   public
+    [Test]
+    [TestCase('Labeled edit', 'nliLabeledEdit')]
+    [TestCase('Explicit label', 'nliEdit')]
+    [TestCase('Editable combo', 'nliEditableCombo')]
+    [TestCase('Editable combo child', 'nliComboChild')]
+    [TestCase('List combo', 'nliListCombo')]
+    [TestCase('Explicit label takes precedence', 'nliExplicitOverStatic')]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesExposeExplicitNamesAndClearOnUninstall(aInput: TNativeLabelInput);
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesLeaveUnqualifiedInputsAlone;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesSkipMemoAndRichEdit;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesHandleUnavailableCom;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesAllowInstalledFormDestruction;
+    [Test]
+    [Category('NativeLabelNames')]
+    procedure NativeLabelNamesAreVisibleAcrossProcesses;
+    [Test]
+    [Category('NativeLabelNames,NativeLabelNamesCrossProcessChild')]
+    procedure NativeLabelNamesCrossProcessChild;
     [Test]
     [Category('ProviderThreading')]
     procedure RealUiaGridCallsRunOnVclMainThread;
@@ -633,7 +662,7 @@ uses
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
   AdvGrid,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
+  MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
@@ -16093,6 +16122,552 @@ begin
     Screen.OnActiveFormChange := lOriginalActiveFormChange;
     ResetManager;
     lProbe.Free;
+  end;
+end;
+
+type
+  TNativeLabelWindows = array[TNativeLabelInput] of HWND;
+
+  TNativeNameRecorder = class(TInterfacedObject, IAccessibilityNativeNameAnnotator)
+  public
+    fBeginCalls: Integer;
+    fClearWindows: TArray<HWND>;
+    fDelegate: IAccessibilityNativeNameAnnotator;
+    fEndCalls: Integer;
+    fSetWindows: TArray<HWND>;
+    function BeginBatch: HRESULT;
+    function SetName(aHwnd: HWND; const aName: string): HRESULT;
+    function ClearName(aHwnd: HWND): HRESULT;
+    procedure EndBatch;
+  end;
+
+const
+  cNativeLabelExpected: array[TNativeLabelInput.nliLabeledEdit..TNativeLabelInput.nliExplicitOverStatic] of string =
+    ('Reference', 'Customer', 'Queue edit', 'Queue edit', 'Queue list', 'Declared name');
+  cNativeLabelUnqualified: array[0..3] of TNativeLabelInput =
+    (TNativeLabelInput.nliStatic, TNativeLabelInput.nliInferred, TNativeLabelInput.nliUnlabeled,
+     TNativeLabelInput.nliListBox);
+  cNativeLabelChildSwitch = '--include:NativeLabelNamesCrossProcessChild';
+  cNativeLabelChildRequest = 'MAXLOGIC_NATIVE_LABEL_NAMES_TEST';
+
+function UiaHasServerSideProvider(aWindow: HWND): BOOL; stdcall; external 'UIAutomationCore.dll';
+
+function TNativeNameRecorder.BeginBatch: HRESULT;
+begin
+  Inc(fBeginCalls);
+  if fDelegate = nil then
+  begin
+    Exit(CO_E_NOTINITIALIZED);
+  end;
+  Result := fDelegate.BeginBatch;
+end;
+
+function TNativeNameRecorder.SetName(aHwnd: HWND; const aName: string): HRESULT;
+begin
+  fSetWindows := fSetWindows + [aHwnd];
+  if fDelegate = nil then
+  begin
+    Exit(E_UNEXPECTED);
+  end;
+  Result := fDelegate.SetName(aHwnd, aName);
+end;
+
+function TNativeNameRecorder.ClearName(aHwnd: HWND): HRESULT;
+begin
+  fClearWindows := fClearWindows + [aHwnd];
+  if fDelegate = nil then
+  begin
+    Exit(E_UNEXPECTED);
+  end;
+  Result := fDelegate.ClearName(aHwnd);
+end;
+
+procedure TNativeNameRecorder.EndBatch;
+begin
+  Inc(fEndCalls);
+  if fDelegate <> nil then
+  begin
+    fDelegate.EndBatch;
+  end;
+end;
+
+function AddNativeLabelRow(aForm: TForm; aInput: TNativeLabelInput): TPanel;
+begin
+  Result := TPanel.Create(aForm);
+  Result.Parent := aForm;
+  Result.TabOrder := Ord(aInput);
+  // Each input gets an independent sibling group for the Windows and scanner label heuristics.
+  Result.SetBounds(0, aForm.ScaleValue(32 * Ord(aInput)), aForm.ClientWidth, aForm.ScaleValue(32));
+end;
+
+procedure AddNativeTestLabel(aParent: TWinControl; aTarget: TWinControl; const aCaption: string;
+  aWindowed: Boolean);
+var
+  lLabel: TLabel;
+  lStatic: TStaticText;
+begin
+  if aWindowed then
+  begin
+    lStatic := TStaticText.Create(aParent);
+    lStatic.Parent := aParent;
+    lStatic.Caption := aCaption;
+    lStatic.HandleNeeded;
+  end else begin
+    lLabel := TLabel.Create(aParent);
+    lLabel.Parent := aParent;
+    lLabel.Caption := aCaption;
+    lLabel.FocusControl := aTarget;
+  end;
+end;
+
+function CreateNativeLabelWindows(aForm: TForm): TNativeLabelWindows;
+var
+  lCombo: TComboBox;
+  lComboInfo: TComboBoxInfo;
+  lControl: TWinControl;
+  lLabeledEdit: TLabeledEdit;
+  lParent: TPanel;
+  lInput: TNativeLabelInput;
+begin
+  aForm.ClientHeight := aForm.ScaleValue(32 * (Ord(High(TNativeLabelInput)) + 1));
+  for lInput := Low(TNativeLabelInput) to High(TNativeLabelInput) do
+  begin
+    if lInput = TNativeLabelInput.nliComboChild then
+    begin
+      Continue;
+    end;
+    lParent := AddNativeLabelRow(aForm, lInput);
+    case lInput of
+      TNativeLabelInput.nliLabeledEdit:
+        begin
+          lLabeledEdit := TLabeledEdit.Create(lParent);
+          lLabeledEdit.EditLabel.Caption := '&Reference';
+          lControl := lLabeledEdit;
+        end;
+      TNativeLabelInput.nliEditableCombo, TNativeLabelInput.nliListCombo:
+        begin
+          lCombo := TComboBox.Create(lParent);
+          if lInput = TNativeLabelInput.nliListCombo then
+          begin
+            lCombo.Style := csDropDownList;
+          end;
+          lControl := lCombo;
+        end;
+      TNativeLabelInput.nliRichEdit: lControl := TRichEdit.Create(lParent);
+      TNativeLabelInput.nliListBox: lControl := TListBox.Create(lParent);
+      TNativeLabelInput.nliMemo: lControl := TMemo.Create(lParent);
+    else
+      lControl := TEdit.Create(lParent);
+      TEdit(lControl).Text := 'Unlabeled sample';
+      TEdit(lControl).TextHint := 'Hint text';
+    end;
+    lControl.Parent := lParent;
+    if lControl is TComboBox then
+    begin
+      TComboBox(lControl).Items.Add('Intake');
+      TComboBox(lControl).ItemIndex := 0;
+    end;
+    lControl.SetBounds(aForm.ScaleValue(140), 0, aForm.ScaleValue(140), aForm.ScaleValue(24));
+    lControl.HandleNeeded;
+    Result[lInput] := lControl.Handle;
+    case lInput of
+      TNativeLabelInput.nliExplicitOverStatic, TNativeLabelInput.nliStatic:
+        // Match the demo's input-before-static creation order for the native heuristic.
+        AddNativeTestLabel(lParent, nil, 'Native static name', True);
+    end;
+    case lInput of
+      TNativeLabelInput.nliEdit: AddNativeTestLabel(lParent, lControl, '&Customer', False);
+      TNativeLabelInput.nliEditableCombo: AddNativeTestLabel(lParent, lControl, 'Queue &edit', False);
+      TNativeLabelInput.nliListCombo: AddNativeTestLabel(lParent, lControl, 'Queue &list', False);
+      TNativeLabelInput.nliExplicitOverStatic: AddNativeTestLabel(lParent, lControl, 'Declared name', False);
+      TNativeLabelInput.nliInferred:
+        begin
+          // Place the input beside its unbound label within the scanner's inference range.
+          lControl.Left := aForm.ScaleValue(104);
+          AddNativeTestLabel(lParent, nil, 'Inferred caption', False);
+        end;
+      TNativeLabelInput.nliRichEdit: AddNativeTestLabel(lParent, lControl, 'Rich text', False);
+      TNativeLabelInput.nliMemo: AddNativeTestLabel(lParent, lControl, 'Notes', False);
+    end;
+  end;
+  lComboInfo := Default(TComboBoxInfo);
+  lComboInfo.cbSize := SizeOf(lComboInfo);
+  Assert.IsTrue(GetComboBoxInfo(Result[TNativeLabelInput.nliEditableCombo], lComboInfo));
+  Assert.AreNotEqual<HWND>(0, lComboInfo.hwndItem, 'Editable combo must have an inner edit HWND');
+  Result[TNativeLabelInput.nliComboChild] := lComboInfo.hwndItem;
+  Assert.IsTrue(SetWindowPos(aForm.Handle, 0, 0, 0, 0, 0,
+    SWP_SHOWWINDOW or SWP_NOSIZE or SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE));
+end;
+
+function ReadNativeAccName(aWindow: HWND): string;
+var
+  lAccessible: IAccessible;
+  lName: WideString;
+begin
+  OleCheck(AccessibleObjectFromWindow(aWindow, DWORD(OBJID_CLIENT), IAccessible, lAccessible));
+  OleCheck(lAccessible.Get_accName(CHILDID_SELF, lName));
+  Result := lName;
+end;
+
+function ReadNativeUiaName(aWindow: HWND): string;
+var
+  lName: string;
+begin
+  JoinUiaClient(StartUiaClient(
+    procedure(const aClient: IUnknown)
+    var
+      lElement: IUnknown;
+      lValue: OleVariant;
+    begin
+      OleCheck(UiaElementFromHandle(aClient, aWindow, lElement));
+      OleCheck(UiaCurrentProperty(lElement, UIA_NamePropertyId, lValue));
+      lName := VarToStr(lValue);
+    end));
+  Result := lName;
+end;
+
+procedure AssertNativeLabelWindowRoutes(aWindow: HWND);
+begin
+  Assert.AreEqual<LRESULT>(0, SendMessage(aWindow, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+  Assert.AreEqual<LRESULT>(0, SendMessage(aWindow, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+  Assert.IsFalse(UiaHasServerSideProvider(aWindow));
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesExposeExplicitNamesAndClearOnUninstall(aInput: TNativeLabelInput);
+var
+  lExpected: string;
+  lForm: TForm;
+  lNativeAccName: string;
+  lNativeUiaName: string;
+  lWindow: HWND;
+begin
+  ResetManager;
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    lForm := TForm.CreateNew(nil);
+    try
+      lWindow := CreateNativeLabelWindows(lForm)[aInput];
+      AssertNativeLabelWindowRoutes(lWindow);
+      lNativeAccName := ReadNativeAccName(lWindow);
+      lNativeUiaName := ReadNativeUiaName(lWindow);
+      if aInput = TNativeLabelInput.nliExplicitOverStatic then
+      begin
+        Assert.AreEqual('Native static name', lNativeAccName, 'Pre-install windowed static MSAA name');
+      end;
+
+      TAccessibilityManager.Install(lForm);
+      AssertNativeLabelWindowRoutes(lWindow);
+      lExpected := cNativeLabelExpected[aInput];
+      Assert.AreEqual(lExpected, ReadNativeAccName(lWindow), 'Installed MSAA accName');
+      Assert.AreEqual(lExpected, ReadNativeUiaName(lWindow), 'Installed UIA Name');
+
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(lNativeAccName, ReadNativeAccName(lWindow), 'MSAA accName after uninstall');
+      Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lWindow), 'UIA Name after uninstall');
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+    end;
+  finally
+    CoUninitialize;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesLeaveUnqualifiedInputsAlone;
+var
+  lAccNames: array[TNativeLabelInput.nliStatic..TNativeLabelInput.nliListBox] of string;
+  lForm: TForm;
+  lInput: TNativeLabelInput;
+  lInferredNode: IAccessibilityScanNode;
+  lTree: IAccessibilityScanTree;
+  lUiaNames: array[TNativeLabelInput.nliStatic..TNativeLabelInput.nliListBox] of string;
+  lWindows: TNativeLabelWindows;
+begin
+  ResetManager;
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    lForm := TForm.CreateNew(nil);
+    try
+      lWindows := CreateNativeLabelWindows(lForm);
+      lTree := TAccessibilityScanner.ScanForm(lForm);
+      lInferredNode := lTree.FindNode(FindControl(lWindows[TNativeLabelInput.nliInferred]));
+      Assert.IsTrue(lInferredNode <> nil);
+      Assert.AreEqual('Inferred caption', lInferredNode.Name, 'Fixture must exercise scanner inference');
+      for lInput in cNativeLabelUnqualified do
+      begin
+        lAccNames[lInput] := ReadNativeAccName(lWindows[lInput]);
+        lUiaNames[lInput] := ReadNativeUiaName(lWindows[lInput]);
+      end;
+      Assert.AreEqual('Native static name', lAccNames[TNativeLabelInput.nliStatic]);
+
+      TAccessibilityManager.Install(lForm);
+      for lInput in cNativeLabelUnqualified do
+      begin
+        Assert.AreEqual(lAccNames[lInput], ReadNativeAccName(lWindows[lInput]), 'Unqualified MSAA accName');
+        Assert.AreEqual(lUiaNames[lInput], ReadNativeUiaName(lWindows[lInput]), 'Unqualified UIA Name');
+      end;
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+    end;
+  finally
+    CoUninitialize;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesSkipMemoAndRichEdit;
+var
+  lAccNames: array[0..1] of string;
+  lAnnotator: IAccessibilityNativeNameAnnotator;
+  lForm: TForm;
+  lMemoAndRichEdit: array[0..1] of HWND;
+  lRecorder: TNativeNameRecorder;
+  lUiaNames: array[0..1] of string;
+  lWindows: TNativeLabelWindows;
+begin
+  ResetManager;
+  Assert.IsTrue(TAccessibilityManager.NativeLabelNames, 'Native label names must default to enabled');
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    lForm := TForm.CreateNew(nil);
+    try
+      lWindows := CreateNativeLabelWindows(lForm);
+      lMemoAndRichEdit[0] := lWindows[TNativeLabelInput.nliMemo];
+      lMemoAndRichEdit[1] := lWindows[TNativeLabelInput.nliRichEdit];
+      lRecorder := TNativeNameRecorder.Create;
+      lAnnotator := lRecorder;
+      lRecorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
+      TAccessibilityManagerInternals.SetNativeNameAnnotator(lAnnotator);
+
+      TAccessibilityManager.SetNativeLabelNames(False);
+      TAccessibilityManager.Install(lForm);
+      for var i := 0 to High(lMemoAndRichEdit) do
+      begin
+        lAccNames[i] := ReadNativeAccName(lMemoAndRichEdit[i]);
+        lUiaNames[i] := ReadNativeUiaName(lMemoAndRichEdit[i]);
+      end;
+      Assert.AreEqual('Notes', lAccNames[0], 'Framework memo baseline');
+      Assert.AreEqual('Notes', lUiaNames[0], 'Framework memo UIA baseline');
+      Assert.IsTrue(UiaHasServerSideProvider(lMemoAndRichEdit[0]));
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(0, lRecorder.fBeginCalls, 'Opt-out must bypass the annotator');
+      Assert.AreEqual(0, lRecorder.fEndCalls);
+      Assert.AreEqual<NativeInt>(0, Length(lRecorder.fSetWindows));
+      Assert.AreEqual<NativeInt>(0, Length(lRecorder.fClearWindows));
+
+      TAccessibilityManager.SetNativeLabelNames(True);
+      TAccessibilityManager.Install(lForm);
+      for var i := 0 to High(lMemoAndRichEdit) do
+      begin
+        Assert.AreEqual(lAccNames[i], ReadNativeAccName(lMemoAndRichEdit[i]));
+        Assert.AreEqual(lUiaNames[i], ReadNativeUiaName(lMemoAndRichEdit[i]));
+      end;
+      Assert.AreEqual(1, lRecorder.fBeginCalls, 'All install annotations use one batch');
+      Assert.AreEqual(1, lRecorder.fEndCalls);
+      Assert.AreEqual<NativeInt>(5, Length(lRecorder.fSetWindows), 'Only the five eligible outer HWNDs may be annotated');
+      for var lWindow in lRecorder.fSetWindows do
+      begin
+        Assert.AreNotEqual<HWND>(lMemoAndRichEdit[0], lWindow, 'Memo was passed to the annotator');
+        Assert.AreNotEqual<HWND>(lMemoAndRichEdit[1], lWindow, 'Rich edit was passed to the annotator');
+        Assert.AreNotEqual<HWND>(lWindows[TNativeLabelInput.nliComboChild], lWindow,
+          'The inner edit inherits the outer combo name');
+      end;
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(2, lRecorder.fBeginCalls, 'All uninstall clears use one batch');
+      Assert.AreEqual(2, lRecorder.fEndCalls);
+      Assert.AreEqual<NativeInt>(5, Length(lRecorder.fClearWindows));
+    finally
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
+      TAccessibilityManager.SetNativeLabelNames(True);
+      lForm.Free;
+    end;
+  finally
+    CoUninitialize;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesHandleUnavailableCom;
+var
+  lAnnotator: IAccessibilityNativeNameAnnotator;
+  lForm: TForm;
+  lLogFile: string;
+  lRecorder: TNativeNameRecorder;
+  lUnavailableLines: Integer;
+begin
+  ResetManager;
+  lForm := TForm.CreateNew(nil);
+  try
+    CreateNativeLabelWindows(lForm);
+    lRecorder := TNativeNameRecorder.Create;
+    lAnnotator := lRecorder;
+    TAccessibilityManagerInternals.SetNativeNameAnnotator(lAnnotator);
+    lLogFile := TPath.GetTempFileName;
+    try
+      TAccessibilityDiagnostics.Configure(lLogFile);
+      TAccessibilityManager.Install(lForm);
+      Assert.AreEqual(1, TAccessibilityManagerInternals.InstalledFormCount);
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(1, lRecorder.fBeginCalls);
+      Assert.AreEqual<NativeInt>(0, Length(lRecorder.fSetWindows));
+      Assert.AreEqual<NativeInt>(0, Length(lRecorder.fClearWindows));
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      TAccessibilityDiagnostics.Disable;
+      lUnavailableLines := 0;
+      for var lLine in TFile.ReadAllLines(lLogFile, TEncoding.UTF8) do
+      begin
+        if lLine.Contains('Native label names unavailable') then
+        begin
+          Inc(lUnavailableLines);
+          Assert.IsTrue(lLine.ToUpper.Contains('800401F0'), 'Expected CO_E_NOTINITIALIZED in the diagnostic');
+        end;
+      end;
+      Assert.AreEqual(1, lUnavailableLines);
+    finally
+      TAccessibilityDiagnostics.Disable;
+      TFile.Delete(lLogFile);
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesAllowInstalledFormDestruction;
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lWindow: HWND;
+begin
+  ResetManager;
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    lForm := TForm.CreateNew(nil);
+    try
+      lEdit := TEdit.Create(lForm);
+      lEdit.Parent := lForm;
+      AddNativeTestLabel(lForm, lEdit, 'Form-owned edit', False);
+      lWindow := lEdit.Handle;
+      TAccessibilityManager.Install(lForm);
+      Assert.AreEqual('Form-owned edit', ReadNativeAccName(lWindow));
+    finally
+      lForm.Free;
+    end;
+    Assert.IsFalse(IsWindow(lWindow));
+    Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    CoUninitialize;
+  end;
+end;
+
+procedure RunNativeLabelChild(const aRequest: string);
+var
+  lCommandLine: string;
+  lExe: string;
+  lExitCode: DWORD;
+  lProcess: TProcessInformation;
+  lStartup: TStartupInfo;
+begin
+  lExe := ParamStr(0);
+  lCommandLine := '"' + lExe + '" ' + cNativeLabelChildSwitch;
+  lStartup := Default(TStartupInfo);
+  lStartup.cb := SizeOf(lStartup);
+  Assert.IsTrue(SetEnvironmentVariable(cNativeLabelChildRequest, PChar(aRequest)));
+  try
+    Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
+      nil, nil, lStartup, lProcess), 'Could not start the cross-process native label reader');
+  finally
+    SetEnvironmentVariable(cNativeLabelChildRequest, nil);
+  end;
+  try
+    if not WaitForUiaSignal(lProcess.hProcess, 30000) then
+    begin
+      TerminateProcess(lProcess.hProcess, 1);
+      WaitForUiaSignal(lProcess.hProcess, 5000);
+      Assert.Fail('The cross-process native label reader timed out.');
+    end;
+    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode));
+    Assert.AreEqual<DWORD>(0, lExitCode, 'Cross-process native label reader exit code');
+  finally
+    CloseHandle(lProcess.hThread);
+    CloseHandle(lProcess.hProcess);
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesAreVisibleAcrossProcesses;
+var
+  lForm: TForm;
+  lInput: TNativeLabelInput;
+  lName: string;
+  lPath: string;
+  lRequest: string;
+  lResult: TArray<string>;
+  lWindows: TNativeLabelWindows;
+begin
+  ResetManager;
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    lForm := TForm.CreateNew(nil);
+    try
+      lWindows := CreateNativeLabelWindows(lForm);
+      TAccessibilityManager.Install(lForm);
+      lPath := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+      Assert.IsTrue(CreateDirectory(PChar(lPath), nil), 'Could not create the native label reader output directory');
+      try
+        lRequest := TPath.Combine(lPath, 'names.txt');
+        for lInput := Low(cNativeLabelExpected) to High(cNativeLabelExpected) do
+        begin
+          lRequest := lRequest + #10 + UIntToStr(lWindows[lInput]);
+        end;
+        RunNativeLabelChild(lRequest);
+        lResult := TFile.ReadAllLines(TPath.Combine(lPath, 'names.txt'), TEncoding.UTF8);
+        Assert.AreEqual<NativeInt>(Length(cNativeLabelExpected), Length(lResult));
+        for lInput := Low(cNativeLabelExpected) to High(cNativeLabelExpected) do
+        begin
+          lName := cNativeLabelExpected[lInput];
+          Assert.AreEqual(lName + #9 + lName, lResult[Ord(lInput)],
+            'Cross-process MSAA accName and UIA Name');
+        end;
+      finally
+        Winapi.Windows.DeleteFile(PChar(TPath.Combine(lPath, 'names.txt')));
+        Winapi.Windows.RemoveDirectory(PChar(lPath));
+      end;
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+    end;
+  finally
+    CoUninitialize;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesCrossProcessChild;
+var
+  i: Integer;
+  lRequest: TArray<string>;
+  lResult: TArray<string>;
+  lWindow: HWND;
+begin
+  if ParamStr(1) <> cNativeLabelChildSwitch then
+  begin
+    Assert.IsEmpty(GetEnvironmentVariable(cNativeLabelChildRequest));
+    Exit;
+  end;
+  lRequest := GetEnvironmentVariable(cNativeLabelChildRequest).Split([#10]);
+  Assert.AreEqual<NativeInt>(Length(cNativeLabelExpected) + 1, Length(lRequest));
+  SetLength(lResult, Length(cNativeLabelExpected));
+  OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
+  try
+    for i := 1 to High(lRequest) do
+    begin
+      lWindow := HWND(StrToUInt64(lRequest[i]));
+      lResult[i - 1] := ReadNativeAccName(lWindow) + #9 + ReadNativeUiaName(lWindow);
+    end;
+    TFile.WriteAllLines(lRequest[0], lResult, TEncoding.UTF8);
+  finally
+    CoUninitialize;
   end;
 end;
 

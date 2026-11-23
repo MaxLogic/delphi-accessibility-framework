@@ -7,9 +7,21 @@ uses
   MaxLogic.Accessibility.UIAutomationCore;
 
 type
+  // Applies native MSAA Name annotations to HWNDs on the calling COM apartment.
+  IAccessibilityNativeNameAnnotator = interface
+    ['{1B1F6762-ED9D-40E8-8917-60F86019169E}']
+    // Opens a batch and returns the HRESULT if annotation services are unavailable.
+    function BeginBatch: HResult;
+    function SetName(aHwnd: HWND; const aName: string): HResult;
+    function ClearName(aHwnd: HWND): HResult;
+    procedure EndBatch;
+  end;
+
   TAccessibilityMsaaBridge = record
   public
     class function CreateAccessible(const aProvider: IRawElementProviderSimple): IAccessible; static;
+    // Creates an annotator that holds the COM service only between BeginBatch and EndBatch.
+    class function CreateNativeNameAnnotator: IAccessibilityNativeNameAnnotator; static;
     class function TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;
       const aProvider: IRawElementProviderSimple; out aResult: LRESULT): Boolean; overload; static;
     class function TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;
@@ -28,6 +40,31 @@ uses
 type
   TActionBarAccess = class(TCustomActionBar);
   TActionMenuBarAccess = class(TCustomActionMenuBar);
+
+  // Windows SDK 10.0.26100.0 oleacc.h passes HWND by value. The Delphi 12 Winapi.OleAcc
+  // declaration uses var _RemotableHandle. The five unused slots below are never called.
+  IAccPropServicesHwnd = interface(IUnknown)
+    ['{6E26E776-04F0-495D-80E4-3330352E3169}']
+    procedure SetPropValue; stdcall;
+    procedure SetPropServer; stdcall;
+    procedure ClearProps; stdcall;
+    procedure SetHwndProp; stdcall;
+    function SetHwndPropStr(aHwnd: HWND; aObjectId, aChildId: DWORD; aPropertyId: TGUID;
+      aText: PWideChar): HResult; stdcall;
+    procedure SetHwndPropServer; stdcall;
+    function ClearHwndProps(aHwnd: HWND; aObjectId, aChildId: DWORD; aProperties: PGUID;
+      aPropertyCount: Integer): HResult; stdcall;
+  end;
+
+  TAccessibilityNativeNameAnnotator = class(TInterfacedObject, IAccessibilityNativeNameAnnotator)
+  private
+    fServices: IAccPropServicesHwnd;
+  public
+    function BeginBatch: HResult;
+    function SetName(aHwnd: HWND; const aName: string): HResult;
+    function ClearName(aHwnd: HWND): HResult;
+    procedure EndBatch;
+  end;
 
   TAccessibilityMsaaProvider = class(TInterfacedObject, IDispatch, IAccessible)
   private
@@ -85,6 +122,42 @@ type
     function Invoke(DispID: Integer; const IID: TGUID; LocaleID: Integer; Flags: Word; var Params;
       VarResult: Pointer; ExcepInfo: Pointer; ArgErr: Pointer): HRESULT; stdcall;
   end;
+
+function TAccessibilityNativeNameAnnotator.BeginBatch: HResult;
+begin
+  fServices := nil;
+  Result := CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER, IAccPropServicesHwnd, fServices);
+  if Failed(Result) then
+  begin
+    fServices := nil;
+  end;
+end;
+
+function TAccessibilityNativeNameAnnotator.SetName(aHwnd: HWND; const aName: string): HResult;
+begin
+  if fServices = nil then
+  begin
+    Exit(E_UNEXPECTED);
+  end;
+  Result := fServices.SetHwndPropStr(aHwnd, DWORD(OBJID_CLIENT), CHILDID_SELF, PROPID_ACC_NAME, PWideChar(aName));
+end;
+
+function TAccessibilityNativeNameAnnotator.ClearName(aHwnd: HWND): HResult;
+var
+  lProperty: TGUID;
+begin
+  if fServices = nil then
+  begin
+    Exit(E_UNEXPECTED);
+  end;
+  lProperty := PROPID_ACC_NAME;
+  Result := fServices.ClearHwndProps(aHwnd, DWORD(OBJID_CLIENT), CHILDID_SELF, @lProperty, 1);
+end;
+
+procedure TAccessibilityNativeNameAnnotator.EndBatch;
+begin
+  fServices := nil;
+end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;
 var
@@ -1181,6 +1254,11 @@ class function TAccessibilityMsaaBridge.CreateAccessible(
   const aProvider: IRawElementProviderSimple): IAccessible;
 begin
   Result := TAccessibilityMsaaProvider.Create(aProvider) as IAccessible;
+end;
+
+class function TAccessibilityMsaaBridge.CreateNativeNameAnnotator: IAccessibilityNativeNameAnnotator;
+begin
+  Result := TAccessibilityNativeNameAnnotator.Create; //PALOFF WARN53 intentional object-to-interface bridge
 end;
 
 class function TAccessibilityMsaaBridge.TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;

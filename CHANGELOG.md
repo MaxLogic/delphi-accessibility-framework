@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-23
+### Fixed
+- When accessibility is installed, native edit and combo box windows expose their explicit VCL label names to MSAA and UI Automation clients. Uninstall restores Windows naming. Applications that set their own native names can call `TAccessibilityManager.SetNativeLabelNames(False)` before installing.
+
 ## 2026-11-22
 ### Fixed
 - App-wide installation still discovers a newly active form at idle when the application replaces `Screen.OnActiveFormChange` without forwarding. Uninstall preserves the application's replacement.

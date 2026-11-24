@@ -453,8 +453,8 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityStringGridProvider = class(TAccessibilityProviderNode, IAccessibilityVclControlProviderInfo,
-    IAccessibilityFocusedItemProvider, IRawElementProviderFragmentRoot, IGridProvider, ISelectionProvider)
+  TAccessibilityStringGridProvider = class(TAccessibilityHostedFragmentRoot, IAccessibilityVclControlProviderInfo,
+    IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
   private
     fCells: TDictionary<Int64, IAccessibilityProviderNode>;
     fGrid: TStringGrid;
@@ -509,8 +509,8 @@ type
     destructor Destroy; override;
     function Control: TControl;
     function ElementProviderFromPoint(aX: Double; aY: Double; out aRetVal: IRawElementProviderFragment):
-      HResult; stdcall;
-    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; stdcall;
+      HResult; override; stdcall;
+    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; override; stdcall;
     function GetItem(aRow: Integer; aColumn: Integer; out aRetVal: IRawElementProviderSimple): HResult; stdcall;
     function Get_ColumnCount(out aRetVal: Integer): HResult; stdcall;
     function Get_CanSelectMultiple(out aRetVal: BOOL): HResult; stdcall;
@@ -2233,15 +2233,12 @@ function TAccessibilityVclFormProviderRoot.AddMissingProviderChildren(
   aConstructedPathsOnly: Boolean): Boolean;
 var
   i: Integer;
-  lCurrentParent: IRawElementProviderFragment;
   lChildHitTestRoot: IRawElementProviderFragmentRoot;
   lChildManagesOwnTree: Boolean;
   lChildProvider: IAccessibilityProviderNode;
   lCurrentIndex: Integer;
   lHierarchy: IAccessibilityProviderHierarchyInternal;
   lParentHierarchy: IAccessibilityProviderHierarchyInternal;
-  lParentMatches: Boolean;
-  lParentSimple: IRawElementProviderSimple;
 begin
   Result := False;
   if not Supports(aParentProvider, IAccessibilityProviderHierarchyInternal, lParentHierarchy) then
@@ -2281,17 +2278,8 @@ begin
     end else begin
       lChildManagesOwnTree := Supports(lChildProvider.RawElementProvider,
         IRawElementProviderFragmentRoot, lChildHitTestRoot);
-      lCurrentParent := nil;
-      lParentSimple := nil;
-      lParentMatches := (lChildProvider.FragmentProvider.Navigate(NavigateDirection_Parent, lCurrentParent) = S_OK) and
-        Supports(lCurrentParent, IRawElementProviderSimple, lParentSimple) and
-        ((lParentSimple as IUnknown) = (aParentProvider.RawElementProvider as IUnknown));
-      lCurrentIndex := -1;
-      if lParentMatches then
-      begin
-        lCurrentIndex := lParentHierarchy.ChildIndexOf(lChildProvider);
-      end;
-      if not lParentMatches or (lCurrentIndex <> i) then
+      lCurrentIndex := lParentHierarchy.ChildIndexOf(lChildProvider);
+      if lCurrentIndex <> i then
       begin
         if not Supports(lChildProvider, IAccessibilityProviderHierarchyInternal, lHierarchy) then
         begin
@@ -5948,7 +5936,6 @@ var
   lTextInfo: TAccessibilityTextInfo;
 begin
   inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
-  SetPublishNativeWindowHandle(True);
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fRows := TDictionary<Integer, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;

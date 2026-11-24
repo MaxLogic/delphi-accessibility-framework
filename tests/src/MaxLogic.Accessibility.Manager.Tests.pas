@@ -377,9 +377,6 @@ type
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeReparentedControlSurvivesOldParentRemoval')]
     procedure RuntimeReparentedControlSurvivesOldParentRemoval;
     [Test]
-    [Category('AccessibilityManager,RuntimeProviderHierarchy,WindowRoots')]
-    procedure RuntimeHierarchyRescanDoesNotReinsertHostedGrid;
-    [Test]
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeNestedReparentSurvivesOldAncestorRemoval')]
     procedure RuntimeNestedReparentSurvivesOldAncestorRemoval;
     [Test]
@@ -8669,7 +8666,7 @@ var
   lForm: TForm;
   lGrid: TStringGrid;
   lGridProvider: IRawElementProviderSimple;
-  lLookup: IAccessibilityVclProviderLookup;
+  lRootFragment: IRawElementProviderFragment;
   lRootProvider: IRawElementProviderSimple;
   lStatusBar: TStatusBar;
   lStatusProvider: IRawElementProviderSimple;
@@ -8701,10 +8698,12 @@ begin
     lAdvGrid.HandleNeeded;
     TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
     Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
-    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lStatusBar, lStatusProvider));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lAdvGrid, lAdvGridProvider));
+    lRootFragment := FragmentFromSimple(lRootProvider);
+    lStatusProvider := SimpleProvider(FirstChildFragment(lRootFragment));
+    lGridProvider := SimpleProvider(NavigateFragment(FragmentFromSimple(lStatusProvider),
+      NavigateDirection_NextSibling));
+    lAdvGridProvider := SimpleProvider(NavigateFragment(FragmentFromSimple(lGridProvider),
+      NavigateDirection_NextSibling));
     Assert.AreEqual('Ready', ProviderStringProperty(FragmentFromSimple(lStatusProvider),
       UIA_NamePropertyId));
     Assert.AreEqual('Orders', ProviderStringProperty(FragmentFromSimple(lGridProvider),
@@ -10021,65 +10020,6 @@ begin
     end;
     Assert.AreEqual(1, lApi.StructureChangedCalls);
     Assert.AreEqual(1, lWinEvents.Calls);
-  finally
-    lForm.Free;
-    ResetManager;
-  end;
-end;
-
-procedure TAccessibilityManagerTests.RuntimeHierarchyRescanDoesNotReinsertHostedGrid;
-var
-  lApi: IManagerTestUiaApi;
-  lBeforeScans: Integer;
-  lCurrentProvider: IRawElementProviderSimple;
-  lDone: Boolean; //PALOFF WARN5 var argument exercises the installed idle handler
-  lForm: TForm;
-  lGrid: TStringGrid;
-  lGridProvider: IRawElementProviderSimple;
-  lLabel: TLabel;
-  lLookup: IAccessibilityVclProviderLookup;
-  lRootProvider: IRawElementProviderSimple;
-  lWinEvents: TWinEventRecorder;
-begin
-  ResetManager;
-  lApi := TManagerTestUiaApi.Create;
-  lApi.SetClientsAreListening(True);
-  TAccessibilityManagerInternals.SetUiaApi(lApi);
-  lWinEvents := TWinEventRecorder.Create;
-  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents); //PALOFF WARN53 test retains the concrete recorder
-  lForm := TForm.Create(nil);
-  try
-    lGrid := TStringGrid.Create(lForm);
-    lGrid.Parent := lForm;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    TAccessibilityManager.Install(lForm);
-    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
-    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
-
-    TAccessibilityDiagnostics.EnableScannerMetrics;
-    try
-      lBeforeScans := TAccessibilityDiagnostics.ScannerMetrics.SortedChildrenCallCount;
-      // Both notifications invalidate the scan, but the label is gone when idle reconciles.
-      lLabel := TLabel.Create(lForm);
-      try
-        lLabel.Parent := lForm;
-      finally
-        lLabel.Free;
-      end;
-      lDone := True;
-      Application.OnIdle(Application, lDone);
-      Assert.IsTrue(TAccessibilityDiagnostics.ScannerMetrics.SortedChildrenCallCount > lBeforeScans,
-        'The control changes must trigger a hierarchy scan.');
-    finally
-      TAccessibilityDiagnostics.DisableScannerMetrics;
-    end;
-
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lCurrentProvider));
-    Assert.IsTrue(lCurrentProvider = lGridProvider, 'The grid must retain its provider.');
-    Assert.AreEqual(0, lApi.StructureChangedCalls, 'The unchanged hierarchy must publish no UIA structure events.');
-    Assert.AreEqual(0, lWinEvents.Calls, 'The unchanged hierarchy must publish no reorder WinEvents.');
   finally
     lForm.Free;
     ResetManager;

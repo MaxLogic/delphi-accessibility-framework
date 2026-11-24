@@ -184,7 +184,6 @@ type
     procedure InsertChildIntoList(aChildren: TList<IAccessibilityProviderNode>; aIndex: Integer;
       const aChild: IAccessibilityProviderNode); virtual;
     function ParentRawElementProvider: IRawElementProviderSimple;
-    function IsHostedFragmentRoot: Boolean; virtual;
     procedure PrepareForOwnerDisconnect; virtual;
     procedure PrepareChildrenForNavigation; virtual;
     procedure RemoveChildNode(const aChild: IAccessibilityProviderNode; aDisconnect: Boolean);
@@ -226,19 +225,6 @@ type
     function TryGetStringProperty(aPropertyId: PROPERTYID; out aValue: string): Boolean;
     function TryGetSpeechProperties(out aName: string; out aValueText: string; out aHelpText: string): Boolean;
     function TryGetValueText(out aValue: string): Boolean; virtual;
-  end;
-
-  // A child HWND owns its UIA fragment while remaining in the form's semantic tree.
-  TAccessibilityHostedFragmentRoot = class abstract(TAccessibilityProviderNode, IRawElementProviderFragmentRoot)
-  protected
-    constructor CreateNode(const aRuntimeId: array of Integer; aHwnd: HWND; const aApi: IAccessibilityUiaApi; //PALOFF WARN43 protected construction enforces provider factories
-      aOwner: TComponent); override;
-    function IsHostedFragmentRoot: Boolean; override;
-  public
-    function ElementProviderFromPoint(aX: Double; aY: Double; out aRetVal: IRawElementProviderFragment):
-      HResult; virtual; stdcall; abstract;
-    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; virtual; stdcall; abstract;
-    function SemanticParent: IRawElementProviderSimple;
   end;
 
   TAccessibilityProviderRoot = class(TAccessibilityProviderNode, IAccessibilityProviderRootAccess,
@@ -661,16 +647,8 @@ begin
 end;
 
 function TAccessibilityProviderNode.ChildIndexOf(const aChild: IAccessibilityProviderNode): Integer;
-var
-  lChild: TAccessibilityProviderNode;
 begin
-  lChild := FromNode(aChild);
-  if lChild.fParent <> Self then
-  begin
-    Exit(-1);
-  end;
-
-  Result := ChildIndex(lChild);
+  Result := ChildIndex(FromNode(aChild));
 end;
 
 procedure TAccessibilityProviderNode.DetachFromParent(aDisconnect: Boolean);
@@ -1136,8 +1114,7 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
-    if (not fPublishNativeWindowHandle) or (not fUseHostRawElementProvider) or (fHwnd = 0) or
-      ((fApi = nil) and not IsHostedFragmentRoot) then
+    if (not fPublishNativeWindowHandle) or (not fUseHostRawElementProvider) or (fHwnd = 0) or (fApi = nil) then
     begin
       Exit(S_FALSE);
     end;
@@ -1151,7 +1128,7 @@ begin
     lPreviousBypassHwnd := gHostProviderBypassHwnd;
     gHostProviderBypassHwnd := fHwnd;
     try
-      Result := ResolveApi(fApi).HostProviderFromHwnd(fHwnd, aRetVal);
+      Result := fApi.HostProviderFromHwnd(fHwnd, aRetVal);
       fHostProviderCacheResult := Result;
       fHostRawElementProvider := aRetVal;
       fHostProviderCacheValid := True;
@@ -1257,12 +1234,6 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
-    // UI Automation supplies the HWND's runtime ID for a hosted root.
-    if IsHostedFragmentRoot then
-    begin
-      Exit(S_OK);
-    end;
-
     aRetVal := CreateRuntimeIdSafeArray;
     if aRetVal = nil then
     begin
@@ -1280,11 +1251,6 @@ begin
   Result := fDisconnected;
 end;
 
-function TAccessibilityProviderNode.IsHostedFragmentRoot: Boolean;
-begin
-  Result := False;
-end;
-
 function TAccessibilityProviderNode.Navigate(aDirection: NavigateDirection;
   out aRetVal: IRawElementProviderFragment): HResult;
 var
@@ -1300,12 +1266,6 @@ begin
     if fDisconnected then
     begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
-    end;
-
-    if IsHostedFragmentRoot and
-      (aDirection in [NavigateDirection_Parent, NavigateDirection_PreviousSibling, NavigateDirection_NextSibling]) then
-    begin
-      Exit(S_OK);
     end;
 
     case aDirection of
@@ -1860,7 +1820,7 @@ var
   lRootNode: TAccessibilityProviderNode;
 begin
   lRootNode := aNearestRoot;
-  if (Self is TAccessibilityProviderRoot) or IsHostedFragmentRoot then
+  if Self is TAccessibilityProviderRoot then
   begin
     lRootNode := Self;
   end;
@@ -2141,24 +2101,6 @@ begin
   aProvider := nil;
   FindDescendantFromPoint(aX, aY, aProvider);
   Result := S_OK;
-end;
-
-constructor TAccessibilityHostedFragmentRoot.CreateNode(const aRuntimeId: array of Integer; aHwnd: HWND;
-  const aApi: IAccessibilityUiaApi; aOwner: TComponent);
-begin
-  inherited CreateNode(aRuntimeId, aHwnd, aApi, aOwner);
-  SetPublishNativeWindowHandle(True);
-  SetOverrideNativeProvider(False);
-end;
-
-function TAccessibilityHostedFragmentRoot.IsHostedFragmentRoot: Boolean;
-begin
-  Result := True;
-end;
-
-function TAccessibilityHostedFragmentRoot.SemanticParent: IRawElementProviderSimple;
-begin
-  Result := ParentRawElementProvider;
 end;
 
 function TAccessibilityProviderRoot.DoGetFocus(out aProvider: IRawElementProviderFragment): HResult;

@@ -5,7 +5,6 @@ program MaxLogicAccessibilityFramework.Tests;
 
 uses
   System.SysUtils,
-  Winapi.Windows,
   DUnitX.Loggers.Console,
   DUnitX.TestFramework,
   DUnitX.TestRunner,
@@ -38,19 +37,6 @@ var
 
 begin
   try
-    if ParamStr(1) = cGridFocusClientSwitch then
-    begin
-      try
-        System.ExitCode := RunGridFocusClient;
-      except
-        on lClientError: Exception do
-        begin
-          OutputDebugString(PChar(lClientError.ClassName + ': ' + lClientError.Message));
-          System.ExitCode := 1;
-        end;
-      end;
-      Exit;
-    end;
     TDUnitX.CheckCommandLine;
 
     lRunner := TDUnitX.CreateRunner;

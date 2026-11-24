@@ -1,9 +1,5 @@
 # Changelog
 
-## 2026-11-24
-### Fixed
-- UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell.
-
 ## 2026-11-23
 ### Fixed
 - On Win64, the framework now returns its MSAA providers to clients that sign-extend `OBJID_CLIENT` in `WM_GETOBJECT`. It also accepts either representation of the UI Automation root object ID.

@@ -4,7 +4,7 @@ interface
 
 uses
   System.Classes,
-  Winapi.ActiveX, Winapi.Windows,
+  Winapi.Windows,
   MaxLogic.Accessibility.UIAutomationCore;
 
 type
@@ -16,17 +16,8 @@ function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
 procedure JoinUiaClient(aThread: TThread);
 function StartUiaClient(const aAction: TUiaClientAction): TThread;
 function UiaElementFromHandle(const aClient: IUnknown; aWindow: HWND; out aElement: IUnknown): HRESULT;
-function UiaGetFocusedElement(const aClient: IUnknown; out aElement: IUnknown): HRESULT;
-function UiaCompareElements(const aClient, aFirst, aSecond: IUnknown; out aSame: BOOL): HRESULT;
 function UiaCurrentProperty(const aElement: IUnknown; aId: PROPERTYID; out aValue: OleVariant): HRESULT;
 function UiaCurrentPattern(const aElement: IUnknown; aId: PATTERNID; out aPattern: IUnknown): HRESULT;
-function UiaRuntimeId(const aElement: IUnknown; out aId: PSafeArray): HRESULT;
-function UiaRawViewWalker(const aClient: IUnknown; out aWalker: IUnknown): HRESULT;
-function UiaParentElement(const aWalker, aElement: IUnknown; out aParent: IUnknown): HRESULT;
-function UiaLastChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
-function UiaPreviousSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
-function UiaFirstChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
-function UiaNextSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
 function UiaCurrentGridRowCount(const aPattern: IUnknown; out aCount: Integer): HRESULT;
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
@@ -36,7 +27,7 @@ implementation
 uses
   System.SysUtils,
   System.Win.ComObj,
-  Winapi.Messages;
+  Winapi.ActiveX, Winapi.Messages;
 
 const
   cUiAutomation8: TGUID = '{E22AD333-B25F-460C-83D0-0581107395C9}';
@@ -51,15 +42,9 @@ type
   PAutomationClient = ^PAutomation5Vtable;
   PAutomation5Vtable = ^TAutomation5Vtable;
   TAutomation5Vtable = record
-    BeforeCompareElements: array[0..2] of Pointer;
-    CompareElements: function(aSelf, aFirst, aSecond: Pointer; var aSame: BOOL): HRESULT; stdcall;
-    BeforeElementFromHandle: array[4..5] of Pointer;
+    BeforeElementFromHandle: array[0..5] of Pointer;
     ElementFromHandle: function(aSelf: Pointer; aWindow: HWND; out aElement: IUnknown): HRESULT; stdcall;
-    ElementFromPoint: Pointer;
-    GetFocusedElement: function(aSelf: Pointer; var aElement: IUnknown): HRESULT; stdcall;
-    BeforeRawViewWalker: array[9..15] of Pointer;
-    RawViewWalker: function(aSelf: Pointer; var aWalker: IUnknown): HRESULT; stdcall;
-    BeforeAddNotificationHandler: array[17..67] of Pointer;
+    BeforeAddNotificationHandler: array[7..67] of Pointer;
     AddNotificationHandler: function(aSelf, aElement: Pointer; aScope: Integer;
       aCacheRequest, aHandler: Pointer): HRESULT; stdcall;
     RemoveNotificationHandler: function(aSelf, aElement, aHandler: Pointer): HRESULT; stdcall;
@@ -68,23 +53,10 @@ type
   PAutomationElement = ^PAutomationElementVtable;
   PAutomationElementVtable = ^TAutomationElementVtable;
   TAutomationElementVtable = record
-    BeforeGetRuntimeId: array[0..3] of Pointer;
-    GetRuntimeId: function(aSelf: Pointer; var aId: PSafeArray): HRESULT; stdcall;
-    BeforeGetCurrentPropertyValue: array[5..9] of Pointer;
+    BeforeGetCurrentPropertyValue: array[0..9] of Pointer;
     GetCurrentPropertyValue: function(aSelf: Pointer; aId: PROPERTYID; out aValue: OleVariant): HRESULT; stdcall;
     BeforeGetCurrentPattern: array[11..15] of Pointer;
     GetCurrentPattern: function(aSelf: Pointer; aId: PATTERNID; out aPattern: IUnknown): HRESULT; stdcall;
-  end;
-
-  PAutomationTreeWalker = ^PAutomationTreeWalkerVtable;
-  PAutomationTreeWalkerVtable = ^TAutomationTreeWalkerVtable;
-  TAutomationTreeWalkerVtable = record
-    BeforeParentElement: array[0..2] of Pointer;
-    ParentElement: function(aSelf, aElement: Pointer; var aParent: IUnknown): HRESULT; stdcall;
-    FirstChild: function(aSelf, aElement: Pointer; var aChild: IUnknown): HRESULT; stdcall;
-    LastChild: function(aSelf, aElement: Pointer; var aChild: IUnknown): HRESULT; stdcall;
-    NextSibling: function(aSelf, aElement: Pointer; var aSibling: IUnknown): HRESULT; stdcall;
-    PreviousSibling: function(aSelf, aElement: Pointer; var aSibling: IUnknown): HRESULT; stdcall;
   end;
 
   PAutomationGridPattern = ^PAutomationGridPatternVtable;
@@ -217,24 +189,6 @@ begin
   Result := lClient^^.ElementFromHandle(lClient, aWindow, aElement);
 end;
 
-function UiaGetFocusedElement(const aClient: IUnknown; out aElement: IUnknown): HRESULT;
-var
-  lClient: PAutomationClient;
-begin
-  lClient := PAutomationClient(Pointer(aClient));
-  aElement := nil;
-  Result := lClient^^.GetFocusedElement(lClient, aElement);
-end;
-
-function UiaCompareElements(const aClient, aFirst, aSecond: IUnknown; out aSame: BOOL): HRESULT;
-var
-  lClient: PAutomationClient;
-begin
-  lClient := PAutomationClient(Pointer(aClient));
-  aSame := False;
-  Result := lClient^^.CompareElements(lClient, Pointer(aFirst), Pointer(aSecond), aSame);
-end;
-
 function UiaCurrentProperty(const aElement: IUnknown; aId: PROPERTYID; out aValue: OleVariant): HRESULT;
 var
   lElement: PAutomationElement;
@@ -249,69 +203,6 @@ var
 begin
   lElement := PAutomationElement(Pointer(aElement));
   Result := lElement^^.GetCurrentPattern(lElement, aId, aPattern);
-end;
-
-function UiaRuntimeId(const aElement: IUnknown; out aId: PSafeArray): HRESULT;
-var
-  lElement: PAutomationElement;
-begin
-  lElement := PAutomationElement(Pointer(aElement));
-  aId := nil;
-  Result := lElement^^.GetRuntimeId(lElement, aId);
-end;
-
-function UiaRawViewWalker(const aClient: IUnknown; out aWalker: IUnknown): HRESULT;
-var
-  lClient: PAutomationClient;
-begin
-  lClient := PAutomationClient(Pointer(aClient));
-  aWalker := nil;
-  Result := lClient^^.RawViewWalker(lClient, aWalker);
-end;
-
-function UiaParentElement(const aWalker, aElement: IUnknown; out aParent: IUnknown): HRESULT;
-var
-  lWalker: PAutomationTreeWalker;
-begin
-  lWalker := PAutomationTreeWalker(Pointer(aWalker));
-  aParent := nil;
-  Result := lWalker^^.ParentElement(lWalker, Pointer(aElement), aParent);
-end;
-
-function UiaLastChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
-var
-  lWalker: PAutomationTreeWalker;
-begin
-  lWalker := PAutomationTreeWalker(Pointer(aWalker));
-  aChild := nil;
-  Result := lWalker^^.LastChild(lWalker, Pointer(aElement), aChild);
-end;
-
-function UiaPreviousSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
-var
-  lWalker: PAutomationTreeWalker;
-begin
-  lWalker := PAutomationTreeWalker(Pointer(aWalker));
-  aSibling := nil;
-  Result := lWalker^^.PreviousSibling(lWalker, Pointer(aElement), aSibling);
-end;
-
-function UiaFirstChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
-var
-  lWalker: PAutomationTreeWalker;
-begin
-  lWalker := PAutomationTreeWalker(Pointer(aWalker));
-  aChild := nil;
-  Result := lWalker^^.FirstChild(lWalker, Pointer(aElement), aChild);
-end;
-
-function UiaNextSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
-var
-  lWalker: PAutomationTreeWalker;
-begin
-  lWalker := PAutomationTreeWalker(Pointer(aWalker));
-  aSibling := nil;
-  Result := lWalker^^.NextSibling(lWalker, Pointer(aElement), aSibling);
 end;
 
 function UiaCurrentGridRowCount(const aPattern: IUnknown; out aCount: Integer): HRESULT;

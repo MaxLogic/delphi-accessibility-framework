@@ -59,8 +59,8 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityAdvStringGridProvider = class(TAccessibilityHostedFragmentRoot, IAccessibilityVclControlProviderInfo,
-    IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
+  TAccessibilityAdvStringGridProvider = class(TAccessibilityProviderNode, IAccessibilityVclControlProviderInfo,
+    IAccessibilityFocusedItemProvider, IRawElementProviderFragmentRoot, IGridProvider, ISelectionProvider)
   private
     fCells: TDictionary<Int64, IAccessibilityProviderNode>;
     fGrid: TAdvStringGrid;
@@ -125,8 +125,8 @@ type
     destructor Destroy; override;
     function Control: TControl;
     function ElementProviderFromPoint(aX: Double; aY: Double; out aRetVal: IRawElementProviderFragment):
-      HResult; override; stdcall;
-    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; override; stdcall;
+      HResult; stdcall;
+    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; stdcall;
     function GetItem(aRow: Integer; aColumn: Integer; out aRetVal: IRawElementProviderSimple): HResult; stdcall;
     function Get_ColumnCount(out aRetVal: Integer): HResult; stdcall;
     function Get_CanSelectMultiple(out aRetVal: BOOL): HResult; stdcall;
@@ -524,6 +524,7 @@ var
   lTextInfo: TAccessibilityTextInfo;
 begin
   inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  SetPublishNativeWindowHandle(True);
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;
   fHelpText := aHelpText;

@@ -5,11 +5,42 @@ interface
 uses
   DUnitX.TestFramework;
 
+const
+  cGridFocusClientSwitch = '--grid-focus-client';
+
+function RunGridFocusClient: Integer;
+
 type
   [TestFixture]
   [Category('StringGridAccessibility')]
   TStringGridAccessibilityTests = class
   public
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    procedure UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    [TestCase('Cell selection', 'False,False')]
+    [TestCase('Row selection', 'True,False')]
+    [TestCase('Opt-in TMS cell', 'False,True')]
+    procedure UiaClientFindsFocusedGridItem(aRowSelect, aUseTms: Boolean);
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    procedure UiaClientFocusFollowsGridEditorEntryAndExit;
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    procedure UiaRawViewContainsTheGridWindowAndItsCells;
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    procedure GridMsaaRoutePreservesParentFocusAndHitTest;
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    [TestCase('Panel', 'False')]
+    [TestCase('Tab sheet', 'True')]
+    procedure NestedGridPreservesUiaIdentityAndMsaaParents(aUseTabSheet: Boolean);
+    [Test]
+    [Category('StringGridAccessibility,WindowRoots')]
+    procedure UiaRawSiblingWalkPreservesHostedGridNeighbors;
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
     [Test]
@@ -45,11 +76,12 @@ type
 implementation
 
 uses
-  System.Classes, System.IOUtils, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.Windows,
-  Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
-  DUnitX.Assert,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
+  System.Classes, System.IOUtils, System.StrUtils, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX, Winapi.OleAcc, Winapi.Windows,
+  Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  AdvGrid, DUnitX.Assert,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 function ScaleValue(aValue: Integer): Integer;
@@ -62,12 +94,17 @@ begin
   Result := aControl.ClientToScreen(Point(aControl.Width div 2, aControl.Height div 2));
 end;
 
-procedure CreateGridFixture(out aForm: TForm; out aGrid: TStringGrid);
+procedure CreateGridFixture(out aForm: TForm; out aGrid: TStringGrid; aUseTms: Boolean = False);
 begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
 
-  aGrid := TStringGrid.Create(aForm);
+  if aUseTms then
+  begin
+    aGrid := TAdvStringGrid.Create(aForm);
+  end else begin
+    aGrid := TStringGrid.Create(aForm);
+  end;
   aGrid.Name := 'OrdersGrid';
   aGrid.Parent := aForm;
   aGrid.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(250), ScaleValue(115));
@@ -113,6 +150,127 @@ begin
   aGrid.Cells[6, 6] := 'Scrolled cell';
   aForm.HandleNeeded;
   aGrid.HandleNeeded;
+end;
+
+procedure ShowAndFocusGrid(aForm: TForm; aGrid: TStringGrid);
+begin
+  aForm.ActiveControl := aGrid;
+  aForm.Show;
+  if not IsWindowVisible(aForm.Handle) then
+  begin
+    ShowWindow(aForm.Handle, SW_SHOW);
+  end;
+  SetForegroundWindow(aForm.Handle);
+  Application.ProcessMessages;
+  Assert.AreEqual<HWND>(aForm.Handle, GetForegroundWindow, 'The grid fixture must be in the foreground.');
+  aGrid.SetFocus;
+  Assert.AreEqual<HWND>(aGrid.Handle, GetFocus, 'The grid HWND must have keyboard focus.');
+end;
+
+procedure ShowFocusedGrid(aForm: TForm; aGrid: TStringGrid);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAccessibilityManager.Install(aForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+  end else begin
+    TAccessibilityManager.Install(aForm);
+  end;
+  ShowAndFocusGrid(aForm, aGrid);
+end;
+
+procedure RunGridUiaClient(const aAction: TUiaClientAction);
+var
+  lBefore: Int64;
+begin
+  lBefore := TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread;
+  JoinUiaClient(StartUiaClient(aAction));
+  Assert.AreEqual<Int64>(lBefore, TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread,
+    'UI Automation called a framework provider off the main thread.');
+end;
+
+function FocusedUiaElement(const aClient: IUnknown): IUnknown;
+var
+  lResult: HRESULT;
+begin
+  lResult := UiaGetFocusedElement(aClient, Result);
+  Assert.AreEqual<HRESULT>(S_OK, lResult, Format('GetFocusedElement returned 0x%.8x.', [Cardinal(lResult)]));
+  Assert.IsNotNull(Result);
+end;
+
+function UiaProperty(const aElement: IUnknown; aId: PROPERTYID): OleVariant;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, UiaCurrentProperty(aElement, aId, Result));
+end;
+
+procedure CheckGridItem(const aItem: IUnknown; const aClassName, aName: string);
+var
+  lPattern: IUnknown;
+begin
+  Assert.IsNotNull(aItem);
+  Assert.AreEqual(aClassName, VarToStr(UiaProperty(aItem, UIA_ClassNamePropertyId)));
+  Assert.AreEqual(aName, VarToStr(UiaProperty(aItem, UIA_NamePropertyId)));
+  Assert.AreEqual<HRESULT>(S_OK, UiaCurrentPattern(aItem, UIA_GridItemPatternId, lPattern));
+  Assert.IsNotNull(lPattern);
+end;
+
+procedure RequireFocusedGridItem(const aClassName, aName: string);
+begin
+  RunGridUiaClient(
+    procedure(const aClient: IUnknown)
+    begin
+      CheckGridItem(FocusedUiaElement(aClient), aClassName, aName);
+    end);
+end;
+
+function RunGridFocusClient: Integer;
+var
+  lGridWindow: HWND;
+  lReady: THandle;
+  lSignal: string;
+  lStart: THandle;
+  lStatus: HRESULT;
+begin
+  lSignal := ParamStr(2);
+{$IFDEF WIN64}
+  lGridWindow := StrToUInt64(ParamStr(3));
+{$ELSE}
+  lGridWindow := StrToUInt(ParamStr(3));
+{$ENDIF}
+  lStatus := E_UNEXPECTED;
+  lReady := OpenEvent(EVENT_MODIFY_STATE, False, PChar(lSignal + '-ready'));
+  Assert.IsTrue(lReady <> 0, 'Could not open the client ready event.');
+  try
+    lStart := OpenEvent(SYNCHRONIZE, False, PChar(lSignal + '-start'));
+    Assert.IsTrue(lStart <> 0, 'Could not open the client start event.');
+    try
+      JoinUiaClient(StartUiaClient(
+        procedure(const aClient: IUnknown)
+        var
+          lFocus: TGUIThreadInfo;
+          lItem: IUnknown;
+        begin
+          Assert.IsTrue(SetEvent(lReady));
+          Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lStart, 10000),
+            'The host did not finish installing the grid provider.');
+          lFocus := Default(TGUIThreadInfo);
+          lFocus.cbSize := SizeOf(lFocus);
+          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+          lStatus := UiaGetFocusedElement(aClient, lItem);
+          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+          if lStatus = S_OK then
+          begin
+            CheckGridItem(lItem, 'TStringGridCell', 'Running');
+          end;
+        end));
+    finally
+      CloseHandle(lStart);
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+  Result := lStatus;
 end;
 
 function SimpleProvider(const aFragment: IRawElementProviderFragment): IRawElementProviderSimple;
@@ -249,6 +407,663 @@ begin
   Assert.AreEqual(lTopLeft.Y, Integer(Round(lBounds.Top)));
   Assert.AreEqual(lCellRect.Width, Integer(Round(lBounds.Width)));
   Assert.AreEqual(lCellRect.Height, Integer(Round(lBounds.Height)));
+end;
+
+procedure TStringGridAccessibilityTests.UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+var
+  lCommandLine: string;
+  lExitCode: DWORD;
+  lExe: string;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridWindow: HWND;
+  lId: TGUID;
+  lProcess: TProcessInformation;
+  lReady: THandle;
+  lSignal: string;
+  lStart: THandle;
+  lStartup: TStartupInfo;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGridWindow := lGrid.Handle;
+    Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
+    lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
+    lReady := CreateEvent(nil, True, False, PChar(lSignal + '-ready'));
+    Assert.IsTrue(lReady <> 0, 'Could not create the client ready event.');
+    try
+      lStart := CreateEvent(nil, True, False, PChar(lSignal + '-start'));
+      Assert.IsTrue(lStart <> 0, 'Could not create the client start event.');
+      try
+        // Same-process UIA can fail during provider takeover. Use a separate client as a screen reader does.
+        lExe := ParamStr(0);
+        lCommandLine := Format('"%s" %s %s %s',
+          [lExe, cGridFocusClientSwitch, lSignal, UIntToStr(lGridWindow)]);
+        UniqueString(lCommandLine);
+        lStartup := Default(TStartupInfo);
+        lStartup.cb := SizeOf(lStartup);
+        Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
+          nil, nil, lStartup, lProcess), 'Could not start the separate UIA focus client.');
+        CloseHandle(lProcess.hThread);
+        try
+          Assert.IsTrue(WaitForUiaSignal(lReady, 5000), 'The UIA focus client did not become ready.');
+          ShowAndFocusGrid(lForm, lGrid);
+          TAccessibilityManager.Install(lForm);
+          Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'Installation must preserve keyboard focus on the grid HWND.');
+          Assert.IsTrue(SetEvent(lStart));
+          Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 15000), 'The separate UIA focus client timed out.');
+          Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode));
+          Assert.AreEqual<DWORD>(0, lExitCode, Format('Separate UIA focus client exit code 0x%.8x.', [lExitCode]));
+        finally
+          try
+            if WaitForSingleObject(lProcess.hProcess, 0) = WAIT_TIMEOUT then
+            begin
+              TerminateProcess(lProcess.hProcess, 1);
+              Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 5000),
+                'The separate UIA focus client did not exit after termination.');
+            end;
+          finally
+            CloseHandle(lProcess.hProcess);
+          end;
+        end;
+      finally
+        CloseHandle(lStart);
+      end;
+    finally
+      CloseHandle(lReady);
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.UiaClientFindsFocusedGridItem(aRowSelect, aUseTms: Boolean);
+var
+  lForm: TForm;
+  lGrid: TStringGrid;
+begin
+  CreateGridFixture(lForm, lGrid, aUseTms);
+  try
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      lGrid.Row := 2;
+    end;
+    ShowFocusedGrid(lForm, lGrid);
+    if aRowSelect then
+    begin
+      RequireFocusedGridItem('TStringGridRow',
+        'ID: 101' + sLineBreak + sLineBreak + 'Name: Bob' + sLineBreak + sLineBreak + 'Status: Paused');
+    end else if aUseTms then
+    begin
+      RequireFocusedGridItem('TAdvStringGridCell', 'Running');
+    end else begin
+      RequireFocusedGridItem('TStringGridCell', 'Running');
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.UiaClientFocusFollowsGridEditorEntryAndExit;
+var
+  lEditorWindow: HWND;
+  lForm: TForm;
+  lGrid: TStringGrid;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    ShowFocusedGrid(lForm, lGrid);
+    lGrid.EditorMode := True;
+    lEditorWindow := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditorWindow), 'The VCL in-place editor must have keyboard focus.');
+    RunGridUiaClient(
+      procedure(const aClient: IUnknown)
+      var
+        lEditor: IUnknown;
+        lFocus: IUnknown;
+        lSame: BOOL;
+      begin
+        lFocus := FocusedUiaElement(aClient);
+        Assert.AreEqual(UIA_EditControlTypeId, Integer(UiaProperty(lFocus, UIA_ControlTypePropertyId)));
+        Assert.AreEqual<HRESULT>(S_OK, UiaElementFromHandle(aClient, lEditorWindow, lEditor));
+        Assert.AreEqual<HRESULT>(S_OK, UiaCompareElements(aClient, lEditor, lFocus, lSame));
+        Assert.IsTrue(lSame, 'Focus must identify the editor HWND element.');
+      end);
+
+    lGrid.EditorMode := False;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'Closing the editor must restore focus to the grid HWND.');
+    RequireFocusedGridItem('TStringGridCell', 'Running');
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+function UiaRuntimeIdText(const aElement: IUnknown): string;
+var
+  i: LongInt;
+  lId: PSafeArray;
+  lLast: LongInt;
+  lValue: Integer;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, UiaRuntimeId(aElement, lId));
+  Assert.IsNotNull(lId);
+  try
+    Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetLBound(lId, 1, i));
+    Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lId, 1, lLast));
+    Result := '';
+    while i <= lLast do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetElement(lId, i, lValue));
+      if Result <> '' then
+      begin
+        Result := Result + ',';
+      end;
+      Result := Result + IntToStr(lValue);
+      Inc(i);
+    end;
+  finally
+    SafeArrayDestroy(lId);
+  end;
+end;
+
+type
+  TRawViewEntry = record
+    Element: IUnknown;
+    Parent: IUnknown;
+  end;
+
+procedure RequireUiaParent(const aWalker, aChild, aDownwardParent: IUnknown);
+var
+  lParent: IUnknown;
+begin
+  Assert.IsNotNull(aChild);
+  Assert.IsNotNull(aDownwardParent);
+  Assert.AreEqual<HRESULT>(S_OK, UiaParentElement(aWalker, aChild, lParent));
+  Assert.IsNotNull(lParent);
+  Assert.AreEqual(UiaRuntimeIdText(aDownwardParent), UiaRuntimeIdText(lParent),
+    'The upward and downward walks must identify the same parent.');
+end;
+
+procedure CheckGridInRawView(const aClient: IUnknown; aFormWindow, aGridWindow: HWND;
+  aContainerWindow: HWND = 0);
+const
+  cCellNames: array[0..8] of string = ('ID', 'Name', 'Status', '100', 'Alice', 'Running', '101', 'Bob', 'Paused');
+  cMaxNodes = 80;
+var
+  i: Integer;
+  lCellCounts: array[0..High(cCellNames)] of Integer;
+  lChild: IUnknown;
+  lClassName: string;
+  lDirectGrid: IUnknown;
+  lDirectId: string;
+  lEntry: TRawViewEntry;
+  lFocusedCell: IUnknown;
+  lForm: IUnknown;
+  lGrid: IUnknown;
+  lGridContainer: IUnknown;
+  lGridCount: Integer;
+  lMatchingGridCount: Integer;
+  lMatchingGridId: string;
+  lName: string;
+  lNodeCount: Integer;
+  lPattern: IUnknown;
+  lPending: array of TRawViewEntry;
+  lPendingCount: Integer;
+  lRelative: IUnknown;
+  lTreeId: string;
+  lWalker: IUnknown;
+  lWindow: HWND;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, UiaElementFromHandle(aClient, aFormWindow, lForm));
+  Assert.IsNotNull(lForm);
+  Assert.AreEqual<HRESULT>(S_OK, UiaRawViewWalker(aClient, lWalker));
+  Assert.IsNotNull(lWalker);
+  for i := Low(lCellCounts) to High(lCellCounts) do
+  begin
+    lCellCounts[i] := 0;
+  end;
+  lGridCount := 0;
+  lMatchingGridCount := 0;
+  lNodeCount := 0;
+  lPendingCount := 0;
+  SetLength(lPending, cMaxNodes + 1);
+  Assert.AreEqual<HRESULT>(S_OK, UiaFirstChild(lWalker, lForm, lChild));
+  if lChild <> nil then
+  begin
+    lPending[lPendingCount].Element := lChild;
+    lPending[lPendingCount].Parent := lForm;
+    Inc(lPendingCount);
+  end;
+  while lPendingCount > 0 do
+  begin
+    Dec(lPendingCount);
+    lEntry := lPending[lPendingCount];
+    lPending[lPendingCount] := Default(TRawViewEntry);
+    lChild := lEntry.Element;
+    Inc(lNodeCount);
+    Assert.IsTrue(lNodeCount <= cMaxNodes, 'Unexpectedly large or cyclic raw-view traversal.');
+    lName := VarToStr(UiaProperty(lChild, UIA_NamePropertyId));
+    if lName = 'OrdersGrid' then
+    begin
+      Inc(lGridCount);
+      lClassName := VarToStr(UiaProperty(lChild, UIA_ClassNamePropertyId));
+      lWindow := HWND(Cardinal(UiaProperty(lChild, UIA_NativeWindowHandlePropertyId)));
+      lTreeId := UiaRuntimeIdText(lChild);
+      Writeln(Format('WINDOW_ROOTS tree grid class=%s hwnd=%d runtime_id=%s', [lClassName, lWindow, lTreeId]));
+      if lWindow = aGridWindow then
+      begin
+        lGrid := lChild;
+        lGridContainer := lEntry.Parent;
+        lMatchingGridId := lTreeId;
+        Inc(lMatchingGridCount);
+      end;
+    end;
+    if lName = 'Running' then
+    begin
+      lFocusedCell := lChild;
+    end;
+    for i := Low(cCellNames) to High(cCellNames) do
+    begin
+      if lName = cCellNames[i] then
+      begin
+        Inc(lCellCounts[i]);
+      end;
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, UiaNextSibling(lWalker, lChild, lRelative));
+    if lRelative <> nil then
+    begin
+      lPending[lPendingCount].Element := lRelative;
+      lPending[lPendingCount].Parent := lEntry.Parent;
+      Inc(lPendingCount);
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, UiaFirstChild(lWalker, lChild, lRelative));
+    if lRelative <> nil then
+    begin
+      lPending[lPendingCount].Element := lRelative;
+      lPending[lPendingCount].Parent := lChild;
+      Inc(lPendingCount);
+    end;
+  end;
+
+  Assert.AreEqual<HRESULT>(S_OK, UiaElementFromHandle(aClient, aGridWindow, lDirectGrid));
+  Assert.IsNotNull(lDirectGrid);
+  Assert.AreEqual(TStringGrid.ClassName, VarToStr(UiaProperty(lDirectGrid, UIA_ClassNamePropertyId)));
+  Assert.AreEqual<HWND>(aGridWindow, HWND(Cardinal(UiaProperty(lDirectGrid, UIA_NativeWindowHandlePropertyId))));
+  Assert.AreEqual<HRESULT>(S_OK, UiaCurrentPattern(lDirectGrid, UIA_GridPatternId, lPattern));
+  Assert.IsNotNull(lPattern, 'The UIA WM_GETOBJECT route must expose the framework Grid pattern.');
+  lDirectId := UiaRuntimeIdText(lDirectGrid);
+  Writeln(Format('WINDOW_ROOTS direct grid hwnd=%d runtime_id=%s', [aGridWindow, lDirectId]));
+
+  Writeln(Format('WINDOW_ROOTS grid count=%d hwnd_matches=%d', [lGridCount, lMatchingGridCount]));
+  for i := Low(cCellNames) to High(cCellNames) do
+  begin
+    Writeln(Format('WINDOW_ROOTS cell %s count=%d', [cCellNames[i], lCellCounts[i]]));
+    Assert.AreEqual(1, lCellCounts[i], 'A visible cell must appear once in the form raw view: ' + cCellNames[i]);
+  end;
+  Assert.AreEqual(1, lGridCount, 'The grid must appear once in the form raw view.');
+  Assert.AreEqual(1, lMatchingGridCount, 'Expected one raw-view grid matching the direct HWND.');
+  Assert.AreEqual(lDirectId, lMatchingGridId, 'The raw-view grid HWND must match the ElementFromHandle runtime ID.');
+  if aContainerWindow <> 0 then
+  begin
+    Assert.IsNotNull(lGridContainer);
+    Assert.AreEqual<HWND>(aContainerWindow,
+      HWND(Cardinal(UiaProperty(lGridContainer, UIA_NativeWindowHandlePropertyId))));
+    RequireUiaParent(lWalker, lFocusedCell, lGrid);
+    RequireUiaParent(lWalker, lGrid, lGridContainer);
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.UiaRawViewContainsTheGridWindowAndItsCells;
+var
+  lForm: TForm;
+  lFormWindow: HWND;
+  lGrid: TStringGrid;
+  lGridWindow: HWND;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    ShowFocusedGrid(lForm, lGrid);
+    lFormWindow := lForm.Handle;
+    lGridWindow := lGrid.Handle;
+    RunGridUiaClient(
+      procedure(const aClient: IUnknown)
+      begin
+        CheckGridInRawView(aClient, lFormWindow, lGridWindow);
+      end);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure RequireMsaaName(const aAccessible: IAccessible; const aExpected: string);
+var
+  lName: WideString;
+begin
+  Assert.IsNotNull(aAccessible);
+  Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accName(CHILDID_SELF, lName));
+  Assert.AreEqual(aExpected, string(lName));
+end;
+
+procedure TStringGridAccessibilityTests.GridMsaaRoutePreservesParentFocusAndHitTest;
+var
+  lAccessible: IAccessible;
+  lCell: IAccessible;
+  lChild: OleVariant;
+  lCount: Integer;
+  lForm: TForm;
+  lFormAccessible: IAccessible;
+  lGrid: TStringGrid;
+  lGridWindow: THandle;
+  lParent: IDispatch;
+  lPoint: TPoint;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lForm.Caption := 'Grid host';
+    ShowFocusedGrid(lForm, lGrid);
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGrid.Handle, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    RequireMsaaName(lAccessible, 'OrdersGrid');
+    lGridWindow := 0;
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lAccessible, lGridWindow));
+    Assert.AreEqual<THandle>(THandle(lGrid.Handle), lGridWindow);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accParent(lParent));
+    RequireMsaaName(lParent as IAccessible, 'Grid host');
+
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, OBJID_CLIENT,
+      IID_IAccessible, lFormAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lFormAccessible.Get_accChildCount(lCount));
+    Assert.AreEqual(1, lCount);
+    Assert.AreEqual<HRESULT>(S_OK, lFormAccessible.Get_accChild(1, lParent));
+    RequireMsaaName(lParent as IAccessible, 'OrdersGrid');
+    lGridWindow := 0;
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lParent as IAccessible, lGridWindow));
+    Assert.AreEqual<THandle>(THandle(lGrid.Handle), lGridWindow,
+      'The grid reached through its MSAA parent must identify its HWND.');
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lCount));
+    Assert.AreEqual(VisibleCellCount(lGrid), lCount);
+
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lChild));
+    lCell := IDispatch(lChild) as IAccessible;
+    RequireMsaaName(lCell, 'Running');
+    Assert.AreEqual<HRESULT>(S_OK, lCell.Get_accParent(lParent));
+    RequireMsaaName(lParent as IAccessible, 'OrdersGrid');
+    Assert.AreEqual<HRESULT>(S_OK, lFormAccessible.Get_accFocus(lChild));
+    RequireMsaaName(IDispatch(lChild) as IAccessible, 'Running');
+
+    lPoint := ScreenCellCenter(lGrid, 1, 1);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.accHitTest(lPoint.X, lPoint.Y, lChild));
+    RequireMsaaName(IDispatch(lChild) as IAccessible, 'Alice');
+    Assert.AreEqual<HRESULT>(S_OK, lFormAccessible.accHitTest(lPoint.X, lPoint.Y, lChild));
+    RequireMsaaName(IDispatch(lChild) as IAccessible, 'Alice');
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+function RequireMsaaParent(const aAccessible: IAccessible; const aExpectedName: string): IAccessible;
+var
+  lParent: IDispatch;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accParent(lParent));
+  Result := lParent as IAccessible;
+  RequireMsaaName(Result, aExpectedName);
+end;
+
+procedure TStringGridAccessibilityTests.NestedGridPreservesUiaIdentityAndMsaaParents(aUseTabSheet: Boolean);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lContainerWindow: HWND;
+  lForm: TForm;
+  lFormWindow: HWND;
+  lGrid: TStringGrid;
+  lGridWindow: HWND;
+  lPages: TPageControl;
+  lPanel: TPanel;
+  lParent: IDispatch;
+  lSheet: TTabSheet;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lForm.Caption := 'Nested grid form';
+    if aUseTabSheet then
+    begin
+      lPages := TPageControl.Create(lForm);
+      lPages.Parent := lForm;
+      lPages.Align := alClient;
+      lPages.Hint := 'Orders pages|Grid pages';
+      lSheet := TTabSheet.Create(lForm);
+      lSheet.Caption := 'Orders tab';
+      lSheet.PageControl := lPages;
+      lPages.ActivePage := lSheet;
+      lGrid.Parent := lSheet;
+    end else begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Parent := lForm;
+      lPanel.Align := alClient;
+      lPanel.Caption := 'Orders panel';
+      lGrid.Parent := lPanel;
+    end;
+
+    ShowFocusedGrid(lForm, lGrid);
+    RequireFocusedGridItem('TStringGridCell', 'Running');
+    lFormWindow := lForm.Handle;
+    lGridWindow := lGrid.Handle;
+    lContainerWindow := lGrid.Parent.Handle;
+    RunGridUiaClient(
+      procedure(const aClient: IUnknown)
+      begin
+        CheckGridInRawView(aClient, lFormWindow, lGridWindow, lContainerWindow);
+      end);
+
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGridWindow, OBJID_CLIENT,
+      IID_IAccessible, lAccessible));
+    Assert.IsNotNull(lAccessible);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lChild));
+    lAccessible := IDispatch(lChild) as IAccessible;
+    RequireMsaaName(lAccessible, 'Running');
+    lAccessible := RequireMsaaParent(lAccessible, 'OrdersGrid');
+    if aUseTabSheet then
+    begin
+      lAccessible := RequireMsaaParent(lAccessible, 'Orders tab');
+      lAccessible := RequireMsaaParent(lAccessible, 'Orders pages');
+    end else begin
+      lAccessible := RequireMsaaParent(lAccessible, 'Orders panel');
+    end;
+    lAccessible := RequireMsaaParent(lAccessible, 'Nested grid form');
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accParent(lParent));
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+const
+  cSiblingLabel = 'Grid overview';
+  cSiblingGrid = 'OrdersGrid';
+  cSiblingEdit = 'Native edit';
+  cSiblingAdvGrid = 'AdvancedGrid';
+  cSiblingFooter = 'Grid footer';
+
+procedure ReadRawSiblings(const aWalker, aForm: IUnknown; aEditWindow: HWND; aBackward: Boolean;
+  out aRawNodes, aControls: TArray<string>);
+const
+  cMaxSiblings = 24;
+var
+  lChild: IUnknown;
+  lClassName: string;
+  lCount: Integer;
+  lControlCount: Integer;
+  lDirection: string;
+  lId: string;
+  lName: string;
+  lSibling: IUnknown;
+  lWindow: HWND;
+begin
+  if aBackward then
+  begin
+    lDirection := 'backward';
+    Assert.AreEqual<HRESULT>(S_OK, UiaLastChild(aWalker, aForm, lChild));
+  end else begin
+    lDirection := 'forward';
+    Assert.AreEqual<HRESULT>(S_OK, UiaFirstChild(aWalker, aForm, lChild));
+  end;
+  SetLength(aRawNodes, cMaxSiblings);
+  SetLength(aControls, cMaxSiblings);
+  lCount := 0;
+  lControlCount := 0;
+  while lChild <> nil do
+  begin
+    Assert.IsTrue(lCount < cMaxSiblings, 'Unexpectedly long or cyclic raw sibling walk.');
+    lName := VarToStr(UiaProperty(lChild, UIA_NamePropertyId));
+    lClassName := VarToStr(UiaProperty(lChild, UIA_ClassNamePropertyId));
+    lWindow := HWND(Cardinal(UiaProperty(lChild, UIA_NativeWindowHandlePropertyId)));
+    lId := UiaRuntimeIdText(lChild);
+    aRawNodes[lCount] := Format('%s [%s] hwnd=%d runtime_id=%s', [lName, lClassName, lWindow, lId]);
+    Writeln('WINDOW_ROOTS siblings ' + lDirection + ' ' + aRawNodes[lCount]);
+    Inc(lCount);
+    if lWindow = aEditWindow then
+    begin
+      lName := cSiblingEdit;
+    end;
+    if MatchText(lName, [cSiblingLabel, cSiblingGrid, cSiblingEdit, cSiblingAdvGrid, cSiblingFooter]) then
+    begin
+      aControls[lControlCount] := lName;
+      Inc(lControlCount);
+    end;
+    if aBackward then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, UiaPreviousSibling(aWalker, lChild, lSibling));
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, UiaNextSibling(aWalker, lChild, lSibling));
+    end;
+    lChild := lSibling;
+  end;
+  SetLength(aRawNodes, lCount);
+  SetLength(aControls, lControlCount);
+end;
+
+procedure CheckRawSiblingWalks(const aClient: IUnknown; aFormWindow, aEditWindow: HWND);
+var
+  i: Integer;
+  lBackwardControls: TArray<string>;
+  lBackwardNodes: TArray<string>;
+  lForm: IUnknown;
+  lForwardControls: TArray<string>;
+  lForwardNodes: TArray<string>;
+  lWalker: IUnknown;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, UiaElementFromHandle(aClient, aFormWindow, lForm));
+  Assert.IsNotNull(lForm);
+  Assert.AreEqual<HRESULT>(S_OK, UiaRawViewWalker(aClient, lWalker));
+  Assert.IsNotNull(lWalker);
+  ReadRawSiblings(lWalker, lForm, aEditWindow, False, lForwardNodes, lForwardControls);
+  ReadRawSiblings(lWalker, lForm, aEditWindow, True, lBackwardNodes, lBackwardControls);
+  Writeln('WINDOW_ROOTS forward controls ' + string.Join(' > ', lForwardControls));
+  Writeln('WINDOW_ROOTS backward controls ' + string.Join(' > ', lBackwardControls));
+
+  // The unregistered form's HWND children follow native sibling Z-order.
+  // The MSAA proxy then contributes the two windowless labels in semantic order.
+  Assert.AreEqual(cSiblingGrid + ' > ' + cSiblingEdit + ' > ' + cSiblingAdvGrid + ' > ' +
+    cSiblingLabel + ' > ' + cSiblingFooter, string.Join(' > ', lForwardControls));
+  Assert.AreEqual(cSiblingFooter + ' > ' + cSiblingLabel + ' > ' + cSiblingAdvGrid + ' > ' +
+    cSiblingEdit + ' > ' + cSiblingGrid, string.Join(' > ', lBackwardControls));
+  Assert.AreEqual(Length(lForwardNodes), Length(lBackwardNodes), 'Both raw walks must see the same nodes.');
+  for i := Low(lForwardNodes) to High(lForwardNodes) do
+  begin
+    Assert.AreEqual(lForwardNodes[i], lBackwardNodes[High(lBackwardNodes) - i], 'Raw walks must mirror each other.');
+  end;
+end;
+
+procedure CheckSemanticSiblingOrder(aForm: TForm);
+const
+  cSemanticNames: array[0..3] of string = (cSiblingLabel, cSiblingGrid, cSiblingAdvGrid, cSiblingFooter);
+var
+  i: Integer;
+  lCount: Integer;
+  lAccess: IAccessibilityProviderChildAccess;
+  lChild: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+begin
+  Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(aForm, lRoot));
+  Assert.IsTrue(Supports(lRoot, IAccessibilityProviderChildAccess, lAccess));
+  Assert.AreEqual<HRESULT>(S_OK, lAccess.DirectChildCount(lCount));
+  Assert.AreEqual(Length(cSemanticNames), lCount);
+  for i := Low(cSemanticNames) to High(cSemanticNames) do
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lAccess.DirectChildAt(i, lChild));
+    Assert.AreEqual(cSemanticNames[i], ProviderStringProperty(FragmentFromSimple(lChild), UIA_NamePropertyId));
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.UiaRawSiblingWalkPreservesHostedGridNeighbors;
+const
+  cKeepGeometry = SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE;
+var
+  lAdvGrid: TAdvStringGrid;
+  lEdit: TEdit;
+  lEditWindow: HWND;
+  lForm: TForm;
+  lFormWindow: HWND;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(440), ScaleValue(330));
+
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := cSiblingLabel;
+    lLabel.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(150), ScaleValue(20));
+
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Name := cSiblingGrid;
+    lGrid.SetBounds(ScaleValue(8), ScaleValue(38), ScaleValue(260), ScaleValue(80));
+
+    // The blank native edit has no framework text or nearby label, so it is only in the HWND branch.
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.SetBounds(ScaleValue(280), ScaleValue(125), ScaleValue(120), ScaleValue(24));
+
+    lAdvGrid := TAdvStringGrid.Create(lForm);
+    lAdvGrid.Parent := lForm;
+    lAdvGrid.Name := cSiblingAdvGrid;
+    lAdvGrid.SetBounds(ScaleValue(8), ScaleValue(156), ScaleValue(260), ScaleValue(80));
+
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := cSiblingFooter;
+    lLabel.SetBounds(ScaleValue(8), ScaleValue(253), ScaleValue(150), ScaleValue(20));
+
+    ShowFocusedGrid(lForm, lAdvGrid);
+    lFormWindow := lForm.Handle;
+    lEditWindow := lEdit.Handle;
+    Assert.IsTrue(SetWindowPos(lGrid.Handle, HWND_TOP, 0, 0, 0, 0, cKeepGeometry));
+    Assert.IsTrue(SetWindowPos(lEditWindow, lGrid.Handle, 0, 0, 0, 0, cKeepGeometry));
+    Assert.IsTrue(SetWindowPos(lAdvGrid.Handle, lEditWindow, 0, 0, 0, 0, cKeepGeometry));
+    Assert.AreEqual<HWND>(lEditWindow, GetWindow(lGrid.Handle, GW_HWNDNEXT));
+    Assert.AreEqual<HWND>(lAdvGrid.Handle, GetWindow(lEditWindow, GW_HWNDNEXT));
+
+    RunGridUiaClient(
+      procedure(const aClient: IUnknown)
+      begin
+        CheckRawSiblingWalks(aClient, lFormWindow, lEditWindow);
+      end);
+    CheckSemanticSiblingOrder(lForm);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
 end;
 
 procedure TStringGridAccessibilityTests.GridProviderExposesDataGridPatternsAndVisibleCells;

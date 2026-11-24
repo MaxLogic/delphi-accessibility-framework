@@ -124,6 +124,31 @@ type
       VarResult: Pointer; ExcepInfo: Pointer; ArgErr: Pointer): HRESULT; stdcall;
   end;
 
+  // The MSAA proxy uses this HWND to recognize the grid already present in the UIA tree.
+  TAccessibilityHostedMsaaProvider = class(TAccessibilityMsaaProvider, IOleWindow)
+  public
+    function GetWindow(out aWindow: HWND): HResult; stdcall;
+    function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
+  end;
+
+function TAccessibilityHostedMsaaProvider.GetWindow(out aWindow: HWND): HResult;
+var
+  lAccess: IAccessibilityProviderDirectAccess;
+begin
+  aWindow := 0;
+  lAccess := DirectAccess;
+  if (lAccess = nil) or not lAccess.TryGetNativeWindowHandle(aWindow) then
+  begin
+    Exit(E_FAIL);
+  end;
+  Result := S_OK;
+end;
+
+function TAccessibilityHostedMsaaProvider.ContextSensitiveHelp(aEnterMode: BOOL): HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
 function TAccessibilityNativeNameAnnotator.BeginBatch: HResult;
 begin
   fServices := nil;
@@ -570,17 +595,31 @@ end;
 
 function TAccessibilityMsaaProvider.Get_accParent(out ppdispParent: IDispatch): HResult;
 var
-  lParent: IRawElementProviderFragment;
   lFragment: IRawElementProviderFragment;
+  lNode: IAccessibilityProviderNodeInternal;
+  lParent: IRawElementProviderFragment;
+  lParentProvider: IRawElementProviderSimple;
 begin
   ppdispParent := nil;
-  lFragment := Fragment;
-  if (lFragment = nil) or (lFragment.Navigate(NavigateDirection_Parent, lParent) <> S_OK) or (lParent = nil) then
+  if Supports(fProvider, IAccessibilityProviderNodeInternal, lNode) and
+    (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
+  begin
+    lParentProvider := TAccessibilityHostedFragmentRoot(lNode.ProviderObject).SemanticParent;
+  end else begin
+    lFragment := Fragment;
+    if (lFragment = nil) or (lFragment.Navigate(NavigateDirection_Parent, lParent) <> S_OK) or
+      not Supports(lParent, IRawElementProviderSimple, lParentProvider) then
+    begin
+      Exit(S_FALSE);
+    end;
+  end;
+
+  if lParentProvider = nil then
   begin
     Exit(S_FALSE);
   end;
 
-  ppdispParent := TAccessibilityMsaaBridge.CreateAccessible(lParent as IRawElementProviderSimple) as IDispatch;
+  ppdispParent := TAccessibilityMsaaBridge.CreateAccessible(lParentProvider) as IDispatch;
   Result := S_OK;
 end;
 
@@ -1253,7 +1292,14 @@ end;
 
 class function TAccessibilityMsaaBridge.CreateAccessible(
   const aProvider: IRawElementProviderSimple): IAccessible;
+var
+  lNode: IAccessibilityProviderNodeInternal;
 begin
+  if Supports(aProvider, IAccessibilityProviderNodeInternal, lNode) and
+    (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
+  begin
+    Exit(TAccessibilityHostedMsaaProvider.Create(aProvider) as IAccessible);
+  end;
   Result := TAccessibilityMsaaProvider.Create(aProvider) as IAccessible;
 end;
 

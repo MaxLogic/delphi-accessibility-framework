@@ -91,6 +91,8 @@ type
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
+  protected
+    function HasKeyboardFocus: Boolean; virtual;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
@@ -126,10 +128,19 @@ type
 
   // The MSAA proxy uses this HWND to recognize the grid already present in the UIA tree.
   TAccessibilityHostedMsaaProvider = class(TAccessibilityMsaaProvider, IOleWindow)
+  protected
+    function HasKeyboardFocus: Boolean; override;
   public
     function GetWindow(out aWindow: HWND): HResult; stdcall;
     function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
   end;
+
+function TAccessibilityHostedMsaaProvider.HasKeyboardFocus: Boolean;
+var
+  lWindow: HWND;
+begin
+  Result := (GetWindow(lWindow) = S_OK) and (lWindow <> 0) and (GetFocus = lWindow);
+end;
 
 function TAccessibilityHostedMsaaProvider.GetWindow(out aWindow: HWND): HResult;
 var
@@ -870,6 +881,11 @@ begin
   end;
 end;
 
+function TAccessibilityMsaaProvider.HasKeyboardFocus: Boolean;
+begin
+  Result := ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False);
+end;
+
 function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarState: OleVariant): HResult;
 var
   lControlType: Integer;
@@ -907,7 +923,7 @@ begin
     lState := lState or STATE_SYSTEM_FOCUSABLE;
   end;
 
-  if ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False) then
+  if HasKeyboardFocus then
   begin
     lState := lState or STATE_SYSTEM_FOCUSED;
   end;

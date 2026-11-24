@@ -2,7 +2,7 @@
 
 ## 2026-11-24
 ### Fixed
-- UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell.
+- UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell. Hosted grids publish focus for the current item on keyboard and mouse entry and avoid a second announcement on navigation. A click within the focused grid announces the new current item. The grid itself receives focus when the current item cannot be exposed.
 
 ## 2026-11-23
 ### Fixed

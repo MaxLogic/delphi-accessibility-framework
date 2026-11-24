@@ -305,6 +305,8 @@ type
     fPreserveNativeWindowAccessibility: Boolean;
     fProvider: IRawElementProviderSimple;
     fProviderIsGrid: Boolean;
+    fProviderIsHostedGrid: Boolean;
+    fHostedGridClickInProgress: Boolean;
     fProviderTracksControlWindow: Boolean;
     fProviderNativeWindowHandleCheckHwnd: HWND;
     fProviderNativeWindowHandleCheckValid: Boolean;
@@ -316,6 +318,7 @@ type
     fUiaProviderReturned: Boolean;
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
+    procedure HandleHostedGridClick(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -339,7 +342,7 @@ type
     procedure RefreshProviderWindowHandle(aHwnd: HWND);
     procedure RaiseFocusChanged;
     procedure NotifyFocusHint;
-    procedure RaiseGridFocusChanged;
+    procedure RaiseGridFocusChanged(aSelectionChanged: Boolean);
     procedure RaiseListBoxFocusChanged;
     procedure RaiseRadioNavigationChanged(aSelectedRadio: TRadioButton);
     function TryCurrentSelectedGroupedRadio(out aRadio: TRadioButton): Boolean;
@@ -3814,6 +3817,8 @@ constructor TAccessibilityControlWindowHook.Create(aControl: TWinControl;
   const aProvider: IRawElementProviderSimple; const aApi: IAccessibilityUiaApi;
   const aRootProvider: IRawElementProviderSimple;
   aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook);
+var
+  lProviderNode: IAccessibilityProviderNodeInternal;
 begin
   inherited Create(nil);
   if aControl = nil then
@@ -3827,6 +3832,8 @@ begin
   fFormHook := aFormHook;
   fProvider := aProvider;
   fProviderIsGrid := ProviderIsGrid(fProvider);
+  fProviderIsHostedGrid := fProviderIsGrid and Supports(fProvider, IAccessibilityProviderNodeInternal, lProviderNode) and
+    (lProviderNode.ProviderObject is TAccessibilityHostedFragmentRoot);
   fProviderTracksControlWindow := aControl.HandleAllocated and
     (ProviderNativeWindowHandle(aProvider) = aControl.Handle);
   fRootProvider := aRootProvider;
@@ -4049,7 +4056,7 @@ begin
 
   if aUiaClientsListening then
   begin
-    RaiseGridFocusChanged;
+    RaiseGridFocusChanged(True);
   end;
 
   if CanPublishStringGridFocus then
@@ -4233,6 +4240,7 @@ begin
     fListBoxSelectionTracker := nil;
     fProvider := nil;
     fProviderIsGrid := False;
+    fProviderIsHostedGrid := False;
     fRootProvider := nil;
     if fFormHook <> nil then
     begin
@@ -4259,6 +4267,7 @@ begin
   fListBoxSelectionTracker := nil;
   fProvider := nil;
   fProviderIsGrid := False;
+  fProviderIsHostedGrid := False;
   fRootProvider := nil;
   if fControl = nil then
   begin
@@ -4354,7 +4363,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityControlWindowHook.RaiseGridFocusChanged;
+procedure TAccessibilityControlWindowHook.RaiseGridFocusChanged(aSelectionChanged: Boolean);
 var
   lFocusedItems: IAccessibilityFocusedItemProvider;
   lFocus: IRawElementProviderFragment;
@@ -4362,57 +4371,41 @@ var
   lFocusProvider: IRawElementProviderSimple;
   lRoot: IRawElementProviderFragmentRoot;
 begin
-  if (fProvider = nil) or not ProviderIsGrid(fProvider) then
+  if (fProvider = nil) or not fProviderIsGrid or not TAccessibilityProviderEvents.ClientsAreListening(fApi) then
   begin
     Exit;
   end;
 
-  if not TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+  if not (Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
+    lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName)) then
   begin
-    Exit;
-  end;
-
-  TAccessibilityProviderEvents.BeginEventBatch;
-  try
-    if Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
-      lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName) then
+    if not Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) or
+      (lRoot.GetFocus(lFocus) <> S_OK) or not Supports(lFocus, IRawElementProviderSimple, lFocusProvider) then
     begin
-      TAccessibilityProviderEvents.RaiseAutomationEvent(lFocusProvider, UIA_AutomationFocusChangedEventId, fApi);
-      TAccessibilityProviderEvents.RaiseAutomationEvent(lFocusProvider, UIA_SelectionItem_ElementSelectedEventId,
-        fApi);
-      if lFocusName <> '' then
+      if not fProviderIsHostedGrid or aSelectionChanged then
       begin
-        TAccessibilityProviderEvents.RaiseNotification(lFocusProvider, NotificationKind_Other,
-          NotificationProcessing_MostRecent, lFocusName, 'vcl-grid-cell-focus', fApi);
+        Exit;
       end;
-      Exit;
+      lFocusProvider := fProvider;
     end;
 
-    if not Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) then
+    if not fProviderIsHostedGrid then
     begin
-      Exit;
+      lFocusName := ProviderName(lFocusProvider);
     end;
+  end;
 
-    if (lRoot.GetFocus(lFocus) <> S_OK) or (lFocus = nil) then
-    begin
-      Exit;
-    end;
-
-    if not Supports(lFocus, IRawElementProviderSimple, lFocusProvider) then
-    begin
-      Exit;
-    end;
-
-    TAccessibilityProviderEvents.RaiseAutomationEvent(lFocusProvider, UIA_AutomationFocusChangedEventId, fApi);
+  TAccessibilityProviderEvents.RaiseAutomationEvent(lFocusProvider, UIA_AutomationFocusChangedEventId, fApi);
+  if aSelectionChanged then
+  begin
     TAccessibilityProviderEvents.RaiseAutomationEvent(lFocusProvider, UIA_SelectionItem_ElementSelectedEventId, fApi);
-    lFocusName := ProviderName(lFocusProvider);
-    if lFocusName <> '' then
-    begin
-      TAccessibilityProviderEvents.RaiseNotification(lFocusProvider, NotificationKind_Other,
-        NotificationProcessing_MostRecent, lFocusName, 'vcl-grid-cell-focus', fApi);
-    end;
-  finally
-    TAccessibilityProviderEvents.EndEventBatch;
+  end;
+
+  // UIA reads a hosted grid item directly from the focus event.
+  if not fProviderIsHostedGrid and (lFocusName <> '') then
+  begin
+    TAccessibilityProviderEvents.RaiseNotification(lFocusProvider, NotificationKind_Other,
+      NotificationProcessing_MostRecent, lFocusName, 'vcl-grid-cell-focus', fApi);
   end;
 end;
 
@@ -4503,12 +4496,61 @@ begin
     if fPassive then
     begin
       fOriginalWindowProc(aMessage);
+    end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
+    begin
+      HandleHostedGridClick(aMessage);
     end else begin
       HandleActiveWindowMessage(aMessage);
     end;
   finally
     Dec(fDispatchDepth);
     ReleaseIfUnchained;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleHostedGridClick(var aMessage: TMessage);
+var
+  lCompleted: Boolean;
+  lWasFocused: Boolean;
+begin
+  lWasFocused := OwnsFocusWindow(GetFocus);
+  if lWasFocused then
+  begin
+    InitializeGridCellTracking;
+  end;
+
+  lCompleted := False;
+  // A grid can set HWND focus and notify a selection change before its mouse handler completes.
+  fHostedGridClickInProgress := True;
+  try
+    HandleActiveWindowMessage(aMessage);
+    lCompleted := True;
+  finally
+    fHostedGridClickInProgress := False;
+    try
+      if not fPassive and fProviderIsHostedGrid and OwnsFocusWindow(GetFocus) then
+      begin
+        TAccessibilityProviderEvents.BeginEventBatch;
+        try
+          if lWasFocused then
+          begin
+            MaybeRaiseGridFocusChanged(TAccessibilityProviderEvents.ClientsAreListening(fApi));
+          end else begin
+            fFocusPublished := True;
+            InitializeGridCellTracking;
+            RaiseGridFocusChanged(False);
+          end;
+        finally
+          TAccessibilityProviderEvents.EndEventBatch;
+        end;
+      end;
+    except
+      // Preserve the original mouse-handler exception if provider publication also fails.
+      if lCompleted then
+      begin
+        raise;
+      end;
+    end;
   end;
 end;
 
@@ -4526,6 +4568,7 @@ var
   lIsComboNotification: Boolean;
   lIsFocusMessage: Boolean;
   lIsGridNavigationMessage: Boolean;
+  lIsGridFocusChangeMessage: Boolean;
   lListBoxSelectionMayChange: Boolean;
   lIsListBoxSelectionMessage: Boolean;
   lIsMouseMoveMessage: Boolean;
@@ -4642,7 +4685,8 @@ begin
   lIsFocusMessage := (aMessage.Msg = CM_ENTER) or (aMessage.Msg = WM_SETFOCUS) or
     (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_SETFOCUS) and OwnsFocusWindow(GetFocus));
   lFocusBefore := 0;
-  lPublishFocus := lIsFocusMessage and not fProviderIsGrid;
+  lPublishFocus := lIsFocusMessage and (not fProviderIsGrid or
+    (fProviderIsHostedGrid and not fHostedGridClickInProgress and (aMessage.Msg = WM_SETFOCUS)));
   lPublishGroupEntry := False;
   if lIsFocusMessage then
   begin
@@ -4678,6 +4722,8 @@ begin
     // Programmatic Row and Col changes can precede the next keyboard message.
     InitializeGridCellTracking;
   end;
+  lIsGridFocusChangeMessage := not fHostedGridClickInProgress and
+    (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)));
   lListBoxSelectionMayChange := (fControl is TCustomListBox) and
     ListBoxMessageMayChangeSelection(aMessage);
   lIsListBoxSelectionMessage := (fControl is TCustomListBox) and
@@ -4710,8 +4756,7 @@ begin
     lOldSelectedRadio := nil;
   end;
   lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
-    lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or lIsListBoxSelectionMessage or
-    lIsRadioNavigationMessage;
+    lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage;
   lHasPostMessageWork := lHasNonHoverPostMessageWork or lIsMouseMoveMessage;
   lHoverClientsKnown := False;
   lHoverClientsListening := False;
@@ -4774,7 +4819,8 @@ begin
     if lPublishFocus then
     begin
       // A nested CM_ENTER may have published already, or a VCL handler may have redirected the native focus.
-      if fFocusPublished or ((lFocusBefore <> GetFocus) and not OwnsFocusWindow(GetFocus)) then
+      if fFocusPublished or (fProviderIsHostedGrid and (GetFocus <> fControl.Handle)) or
+        ((lFocusBefore <> GetFocus) and not OwnsFocusWindow(GetFocus)) then
       begin
         Exit;
       end;
@@ -4816,8 +4862,7 @@ begin
 
     lIsUiaOnlyPostMessageWork := (not lIsOuterProviderStateMessage) and (not lIsBlurMessage) and
       (not lPublishFocus) and
-      (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or
-      lIsListBoxSelectionMessage or lIsRadioNavigationMessage);
+      (lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage);
     if lIsUiaOnlyPostMessageWork then
     begin
       if lRadioNavigationClientsKnown then
@@ -4831,7 +4876,7 @@ begin
         lUiaOnlyClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
         if not lUiaOnlyClientsListening then
         begin
-          if lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) then
+          if lIsGridFocusChangeMessage then
           begin
             MaybeRaiseGridFocusChanged(False);
           end;
@@ -4870,11 +4915,16 @@ begin
 
       if lPublishFocus then
       begin
-        RaiseFocusChanged;
-        NotifyFocusHint;
+        if fProviderIsHostedGrid then
+        begin
+          RaiseGridFocusChanged(False);
+        end else begin
+          RaiseFocusChanged;
+          NotifyFocusHint;
+        end;
       end;
 
-      if lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) then
+      if lIsGridFocusChangeMessage then
       begin
         MaybeRaiseGridFocusChanged(True);
       end;

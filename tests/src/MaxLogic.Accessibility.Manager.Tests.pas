@@ -446,7 +446,41 @@ type
     [Category('AccessibilityManager,ManagerFocusRouting')]
     [TestCase('Page control', 'false')]
     [TestCase('String grid', 'true')]
-    procedure FormInstallLeavesPageControlAndGridEntryToNativeFocus(aUseGrid: Boolean);
+    procedure FormInstallIgnoresSyntheticPageControlAndGridEntry(aUseGrid: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ManagerFocusRouting,WindowRoots')]
+    [TestCase('Cell selection', 'false')]
+    [TestCase('Row selection', 'true')]
+    procedure HostedGridEntryPublishesFocusForTheCurrentItem(aRowSelect: Boolean);
+    [Test]
+    [Category('WindowRoots,ManagerFocusRouting')]
+    [TestCase('VCL cell', 'false,false,false')]
+    [TestCase('VCL row', 'true,false,false')]
+    [TestCase('TMS cell', 'false,true,false')]
+    [TestCase('Offscreen VCL row', 'true,false,true')]
+    [TestCase('TMS hidden mapping', 'false,true,true')]
+    procedure HostedGridFocusPropertiesAndMsaaState(aRowSelect, aUseTms, aNoItem: Boolean);
+    [Test]
+    [Category('WindowRoots,ManagerFocusRouting')]
+    [TestCase('VCL cell move', 'false,false,true')]
+    [TestCase('VCL cell same', 'false,false,false')]
+    [TestCase('VCL row move', 'true,false,true')]
+    [TestCase('VCL row same', 'true,false,false')]
+    [TestCase('TMS cell move', 'false,true,true')]
+    [TestCase('TMS cell same', 'false,true,false')]
+    [TestCase('TMS row move', 'true,true,true')]
+    [TestCase('TMS row same', 'true,true,false')]
+    procedure HostedGridMouseEntryPublishesOnlyFinalFocus(aRowSelect, aUseTms, aMove: Boolean);
+    [Test]
+    [Category('WindowRoots,ManagerFocusRouting')]
+    [TestCase('VCL cell', 'false,false,false')]
+    [TestCase('VCL row', 'true,false,false')]
+    [TestCase('TMS cell', 'false,true,false')]
+    [TestCase('Nested change', 'false,false,true')]
+    procedure HostedGridClickChangesFocusedItem(aRowSelect, aUseTms, aNotify: Boolean);
+    [Test]
+    [Category('WindowRoots,ManagerFocusRouting')]
+    procedure HostedGridMouseEntryPublishesFocusWhenHandlerRaises;
     [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     [TestCase('Grid descendant', 'true')]
@@ -479,8 +513,8 @@ type
     [TestCase('Framework-owned tab control', 'feOwnedTabControl,1,1')]
     [TestCase('Stock tab control', 'feStockTabControl,0,0')]
     [TestCase('Page control', 'fePageControl,0,0')]
-    [TestCase('String grid', 'feStringGrid,0,0')]
-    [TestCase('Opt-in TMS grid', 'feAdvStringGrid,0,0')]
+    [TestCase('String grid', 'feStringGrid,0,1')]
+    [TestCase('Opt-in TMS grid', 'feAdvStringGrid,0,1')]
     [TestCase('Native static text', 'feStaticText,0,0')]
     [TestCase('Native action toolbar', 'feActionToolBar,0,0')]
     [TestCase('Stock draw grid', 'feDrawGrid,0,0')]
@@ -683,7 +717,7 @@ type
     procedure StringGridArrowKeyPublishesFocusOnlyOnMovement(aRowSelect, aUiaClients: Boolean;
       aKey, aExpectedCol, aExpectedRow, aExpectedEvents, aStartRow: Integer);
     [Test]
-    procedure FormInstallRaisesStringGridRowFocusNotificationForRowSelect;
+    procedure FormInstallRaisesStringGridRowFocusEventForRowSelect;
     [Test]
     procedure FormInstallSkipsStringGridFocusTextWhenNoUiaClients;
     [Test]
@@ -691,7 +725,7 @@ type
     [Test]
     procedure FormInstallTracksListBoxSelectionOncePerMutation;
     [Test]
-    procedure FormInstallDoesNotRaiseGridMsaaFocusWinEventAfterCellNotification;
+    procedure FormInstallDoesNotRaiseGridMsaaFocusWinEventWhenUnfocused;
     [Test]
     procedure FormInstallRaisesGridCellFocusEventAfterAdvStringGridCellChangeMessage;
     [Test]
@@ -1417,6 +1451,20 @@ type
   public
     function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+  end;
+
+  THiddenColumnMappingGrid = class(TAdvStringGrid)
+  public
+    function RealColIndex(ACol: Integer): Integer; override;
+  end;
+
+  TGridClickProbe = class
+  private
+    fRaisedError: EInvalidOperation;
+    fCalls: Integer;
+  public
+    procedure MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
+    procedure RejectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
   end;
 
   TFocusTransitionProbe = class
@@ -11621,7 +11669,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallLeavesPageControlAndGridEntryToNativeFocus(aUseGrid: Boolean);
+procedure TAccessibilityManagerTests.FormInstallIgnoresSyntheticPageControlAndGridEntry(aUseGrid: Boolean);
 var
   lApi: IManagerTestUiaApi;
   lControl: TWinControl;
@@ -11667,6 +11715,361 @@ begin
     lForm.Free;
     ResetManager;
   end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridEntryPublishesFocusForTheCurrentItem(aRowSelect: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lEdit: TEdit;
+  lEventCount: Integer;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lNotificationCount: Integer;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 0;
+    lGrid.Col := 0;
+    lGrid.Row := 0;
+    lGrid.Cells[0, 0] := 'Current item';
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.ActiveControl := lEdit;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+
+    lGrid.SetFocus;
+    lEdit.SetFocus;
+    lEventCount := lApi.EventCalls;
+    lNotificationCount := lApi.NotificationCalls;
+
+    lGrid.SetFocus;
+    lGrid.Perform(CM_ENTER, 0, 0);
+
+    Assert.IsTrue(lGrid.Focused);
+    Assert.AreEqual(lEventCount + 1, lApi.EventCalls, 'Returning to the grid publishes only item focus.');
+    Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+    if aRowSelect then
+    begin
+      Assert.AreEqual('TStringGridRow',
+        ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_ClassNamePropertyId));
+    end else begin
+      Assert.AreEqual('Current item',
+        ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_NamePropertyId));
+    end;
+    Assert.AreEqual(lNotificationCount, lApi.NotificationCalls);
+  finally
+    ResetManager;
+    lForm.Free;
+  end;
+end;
+
+function THiddenColumnMappingGrid.RealColIndex(ACol: Integer): Integer;
+begin
+  // Exercise a custom mapping with no accessible current column. Stock HideColumns
+  // keeps at least one visible column and remaps its display index to a visible column.
+  if IsHiddenColumn(0) then
+  begin
+    Exit(0);
+  end;
+  Result := inherited RealColIndex(ACol);
+end;
+
+procedure TGridClickProbe.MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
+begin
+  Inc(fCalls);
+  // Run the same nested notification an application can send during a mouse handler.
+  TStringGrid(aSender).Perform(CM_CHANGED, 0, 0);
+end;
+
+procedure TGridClickProbe.RejectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  Inc(fCalls);
+  aCanSelect := False;
+  fRaisedError := EInvalidOperation.Create('Grid selection handler failed');
+  raise fRaisedError;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridFocusPropertiesAndMsaaState(aRowSelect, aUseTms, aNoItem: Boolean);
+var
+  lAccessible: IAccessible;
+  lApi: IManagerTestUiaApi;
+  lBefore: Integer;
+  lEdit: TEdit;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    if aUseTms and aNoItem then
+    begin
+      lGrid := THiddenColumnMappingGrid.Create(lForm);
+    end else if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.RowCount := 32;
+    lGrid.ColCount := 4;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.ActiveControl := lEdit;
+    lForm.Show;
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.IsTrue(Supports(lFormProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragmentRoot, lRoot));
+    if aNoItem then
+    begin
+      if aUseTms then
+      begin
+        lGrid.FixedCols := 0;
+        TAdvStringGrid(lGrid).HideColumn(0);
+        Assert.IsTrue(TAdvStringGrid(lGrid).IsHiddenColumn(TAdvStringGrid(lGrid).RealColIndex(lGrid.Col)));
+      end else begin
+        lGrid.TopRow := 20;
+        Assert.AreEqual(1, lGrid.Row, 'Scrolling must preserve the current row.');
+      end;
+    end;
+
+    lBefore := lApi.EventCalls;
+    lGrid.SetFocus;
+    Assert.IsTrue(lGrid.Focused);
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+    Assert.AreEqual(aNoItem, lFocus = nil, 'Focused fragment availability.');
+    Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+    Assert.AreEqual(aNoItem, Boolean(lValue), 'The grid owns logical focus only when it cannot expose an item.');
+    Assert.AreEqual(lBefore + 1, lApi.EventCalls, 'Exactly one focus event on entry.');
+    Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+    if aNoItem then
+    begin
+      Assert.IsTrue(lApi.LastEventProvider = lGridProvider, 'Focus must target the grid as fallback.');
+    end else begin
+      Assert.IsTrue(lApi.LastEventProvider = (lFocus as IRawElementProviderSimple));
+      Assert.AreEqual<HRESULT>(S_OK,
+        (lFocus as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+      Assert.IsTrue(Boolean(lValue), 'The item owns logical focus.');
+    end;
+
+    lAccessible := RepeatedMsaaAccessibleFromControl(lGrid);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lValue));
+    Assert.IsTrue((Integer(lValue) and STATE_SYSTEM_FOCUSED) <> 0, 'MSAA tracks keyboard focus on the grid HWND.');
+    lEdit.SetFocus;
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lValue));
+    Assert.IsTrue((Integer(lValue) and STATE_SYSTEM_FOCUSED) = 0);
+  finally
+    ResetManager;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridMouseEntryPublishesOnlyFinalFocus(aRowSelect, aUseTms, aMove: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lBefore: Integer;
+  lDestination: Integer;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lPoint: LPARAM;
+  lRect: TRect;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.RowCount := 4;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lGrid.Cells[1, 1] := 'First item';
+    lGrid.Cells[1, 2] := 'Clicked item';
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.ActiveControl := lEdit;
+    lForm.Show;
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    Assert.IsTrue(lEdit.Focused);
+    lDestination := 1 + Ord(aMove);
+    lRect := lGrid.CellRect(1, lDestination);
+    Assert.IsFalse(IsRectEmpty(lRect));
+    lPoint := LPARAM(((lRect.Top + lRect.Bottom) div 2 shl 16) or ((lRect.Left + lRect.Right) div 2));
+    lBefore := lApi.EventCalls;
+
+    try
+      lGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+    finally
+      lGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+    end;
+
+    Assert.IsTrue(lGrid.Focused);
+    Assert.AreEqual(lDestination, lGrid.Row, 'The click must reach its destination row.');
+    Assert.AreEqual(lBefore + 1, lApi.EventCalls, 'Exactly one focus event for the click from outside the grid.');
+    Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+    Assert.IsTrue(Pos(lGrid.Cells[1, lDestination],
+      ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_NamePropertyId)) > 0,
+      'Focus must target the clicked item.');
+  finally
+    ResetManager;
+    lForm.Free;
+  end;
+end;
+
+procedure TestHostedGridClick(aRowSelect, aUseTms, aNotify, aRaiseError: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lBefore: Integer;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lPoint: LPARAM;
+  lProbe: TGridClickProbe;
+  lRect: TRect;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lProbe := TGridClickProbe.Create;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.RowCount := 4;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lGrid.Cells[1, 1] := 'First item';
+    lGrid.Cells[1, 2] := 'Clicked item';
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.ActiveControl := lEdit;
+    lForm.Show;
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    if aRaiseError then
+    begin
+      // TCustomGrid swallows OnMouseDown exceptions, but OnSelectCell can unwind the click.
+      lGrid.OnSelectCell := lProbe.RejectCell;
+    end else begin
+      lGrid.SetFocus;
+      if aNotify then
+      begin
+        lGrid.OnMouseDown := lProbe.MouseDown;
+      end;
+    end;
+    lRect := lGrid.CellRect(1, 2);
+    Assert.IsFalse(IsRectEmpty(lRect));
+    lPoint := LPARAM(((lRect.Top + lRect.Bottom) div 2 shl 16) or ((lRect.Left + lRect.Right) div 2));
+    lBefore := lApi.EventCalls;
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    try
+      try
+        lGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+        Assert.IsFalse(aRaiseError, 'The mouse handler exception must propagate.');
+      except
+        on lError: EInvalidOperation do
+        begin
+          Assert.IsTrue(aRaiseError and (lError = lProbe.fRaisedError), 'The original exception must propagate.');
+        end;
+      end;
+    finally
+      lGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+    end;
+    Assert.IsTrue(lGrid.Focused);
+    Assert.AreEqual<Integer>(Ord(aNotify or aRaiseError), lProbe.fCalls, 'Configured click callbacks.');
+    Assert.AreEqual(1, TAccessibilityDiagnostics.ProviderHotspotMetrics.SupplementalUiaFocusEventCount);
+    if aRaiseError then
+    begin
+      Assert.AreEqual(1, lGrid.Row, 'The failing selection leaves the previous row current.');
+      Assert.AreEqual(lBefore + 1, lApi.EventCalls, 'Mouse entry only publishes focus.');
+    end else begin
+      Assert.AreEqual(2, lGrid.Row, 'The click must reach the destination row.');
+      Assert.AreEqual(lBefore + 2, lApi.EventCalls, 'Movement publishes one focus event and one selection event.');
+    end;
+    Assert.IsTrue(Pos(lGrid.Cells[lGrid.Col, lGrid.Row],
+      ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_NamePropertyId)) > 0);
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    ResetManager;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridClickChangesFocusedItem(aRowSelect, aUseTms, aNotify: Boolean);
+begin
+  TestHostedGridClick(aRowSelect, aUseTms, aNotify, False);
+end;
+
+procedure TAccessibilityManagerTests.HostedGridMouseEntryPublishesFocusWhenHandlerRaises;
+begin
+  TestHostedGridClick(False, False, False, True);
 end;
 
 procedure TAccessibilityManagerTests.FormInstallPublishesContainerFocusOnlyWhenItIsTheTarget(
@@ -11891,6 +12294,19 @@ begin
       Assert.IsTrue((lOutsideReturnNotifications = 1) and (lModalReturnNotifications = 1),
         Format('Hint notification totals must stay at 1 after both returns (outside=%d, modal=%d).',
           [lOutsideReturnNotifications, lModalReturnNotifications]));
+    end;
+
+    if aCase in [TFocusEntryCase.feStringGrid, TFocusEntryCase.feAdvStringGrid] then
+    begin
+      Assert.AreEqual(0, lModalReturnNotifications, 'Grid focus events already identify the current item.');
+      if aCase = TFocusEntryCase.feAdvStringGrid then
+      begin
+        Assert.AreEqual('TAdvStringGridCell',
+          ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_ClassNamePropertyId));
+      end else begin
+        Assert.AreEqual('TStringGridCell',
+          ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_ClassNamePropertyId));
+      end;
     end;
 
     if aCase = TFocusEntryCase.feOwnedTabControl then
@@ -15724,11 +16140,8 @@ begin
     Assert.AreEqual(2, lGrid.Row);
     Assert.AreEqual(2, lApi.EventCalls);
     Assert.AreEqual(UIA_SelectionItem_ElementSelectedEventId, lApi.LastEventId);
-    Assert.AreEqual(1, lApi.NotificationCalls);
-    Assert.AreEqual('Contoso', lApi.LastNotificationText);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The focused item already supplies its name.');
     Assert.AreEqual('Contoso', ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_NamePropertyId));
-    Assert.AreEqual('Contoso', ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider),
-      UIA_NamePropertyId));
   finally
     lForm.Free;
     ResetManager;
@@ -15769,14 +16182,11 @@ begin
     Assert.AreEqual(2, lGrid.Row);
     Assert.AreEqual(2, lApi.EventCalls);
     Assert.AreEqual(UIA_SelectionItem_ElementSelectedEventId, lApi.LastEventId);
-    Assert.AreEqual(1, lApi.NotificationCalls);
-    Assert.AreEqual('Contoso', lApi.LastNotificationText);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The focused item already supplies its name.');
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.AreEqual(0, lMetrics.StringGridRefreshCount,
       'Grid keyboard speech should use the provider native focused-item path, not refresh visible cells.');
     Assert.AreEqual('Contoso', ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider), UIA_NamePropertyId));
-    Assert.AreEqual('Contoso', ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider),
-      UIA_NamePropertyId));
     Assert.AreEqual(0, lMetrics.ProviderRootGetFocusCount,
       'Grid keyboard speech should use the provider native focused-item path, not root GetFocus traversal.');
     Assert.AreEqual(0, lMetrics.ProviderGetPatternProviderCount,
@@ -15843,7 +16253,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallRaisesStringGridRowFocusNotificationForRowSelect;
+procedure TAccessibilityManagerTests.FormInstallRaisesStringGridRowFocusEventForRowSelect;
 var
   lApi: IManagerTestUiaApi;
   lExpectedName: string;
@@ -15888,11 +16298,8 @@ begin
       'Grid keyboard speech should probe UIA client-listening state once for the event burst.');
     Assert.AreEqual(2, lApi.EventCalls);
     Assert.AreEqual(UIA_SelectionItem_ElementSelectedEventId, lApi.LastEventId);
-    Assert.AreEqual(1, lApi.NotificationCalls);
-    Assert.AreEqual(lExpectedName, lApi.LastNotificationText);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The focused item already supplies its name.');
     Assert.AreEqual(lExpectedName, ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider),
-      UIA_NamePropertyId));
-    Assert.AreEqual(lExpectedName, ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider),
       UIA_NamePropertyId));
   finally
     lForm.Free;
@@ -16036,7 +16443,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallDoesNotRaiseGridMsaaFocusWinEventAfterCellNotification;
+procedure TAccessibilityManagerTests.FormInstallDoesNotRaiseGridMsaaFocusWinEventWhenUnfocused;
 var
   lForm: TForm;
   lGrid: TStringGrid;
@@ -16101,11 +16508,8 @@ begin
     Assert.AreEqual(2, lGrid.Row);
     Assert.AreEqual(2, lApi.EventCalls);
     Assert.AreEqual(UIA_SelectionItem_ElementSelectedEventId, lApi.LastEventId);
-    Assert.AreEqual(1, lApi.NotificationCalls);
-    Assert.AreEqual('Contoso TMS', lApi.LastNotificationText);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The focused item already supplies its name.');
     Assert.AreEqual('Contoso TMS', ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider),
-      UIA_NamePropertyId));
-    Assert.AreEqual('Contoso TMS', ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider),
       UIA_NamePropertyId));
   finally
     lForm.Free;
@@ -16147,14 +16551,11 @@ begin
     Assert.AreEqual(2, lGrid.Row);
     Assert.AreEqual(2, lApi.EventCalls);
     Assert.AreEqual(UIA_SelectionItem_ElementSelectedEventId, lApi.LastEventId);
-    Assert.AreEqual(1, lApi.NotificationCalls);
-    Assert.AreEqual('Contoso TMS', lApi.LastNotificationText);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'The focused item already supplies its name.');
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.AreEqual(0, lMetrics.TmsAdvStringGridRefreshCount,
       'TMS grid keyboard speech should use the provider native focused-item path, not refresh visible cells.');
     Assert.AreEqual('Contoso TMS', ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider),
-      UIA_NamePropertyId));
-    Assert.AreEqual('Contoso TMS', ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider),
       UIA_NamePropertyId));
     Assert.AreEqual(0, lMetrics.ProviderGetPatternProviderCount,
       'TMS grid keyboard speech should not probe generic toggle/selection patterns on the grid provider.');

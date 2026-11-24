@@ -487,6 +487,7 @@ type
     function EnsureCellProviderDirect(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
     function EnsureRowProvider(aRow: Integer): IAccessibilityProviderNode;
     function EnsureRowProviderDirect(aRow: Integer): IAccessibilityProviderNode;
+    function CanExposeFocusedItem: Boolean;
     procedure EnsureVisibleCellProvider(aCol: Integer; aRow: Integer; aMetricsEnabled: Boolean;
       var aCellProbeCount: Integer; var aCreatedCount: Integer);
     procedure EnsureVisibleRowProvider(aRow: Integer; aMetricsEnabled: Boolean; var aRowProbeCount: Integer;
@@ -6035,6 +6036,16 @@ begin
   end;
 end;
 
+function TAccessibilityStringGridProvider.CanExposeFocusedItem: Boolean;
+begin
+  if GridUsesRowSelection(fGrid) then
+  begin
+    Exit(GridRowIsVisible(fGrid, fGrid.Row));
+  end;
+  Result := (fGrid.Col >= 0) and (fGrid.Col < fGrid.ColCount) and (fGrid.Row >= 0) and
+    (fGrid.Row < fGrid.RowCount);
+end;
+
 function TAccessibilityStringGridProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
   Boolean;
 begin
@@ -6048,7 +6059,8 @@ begin
         aValue := fHelpText;
       end;
     UIA_HasKeyboardFocusPropertyId:
-      aValue := GridOwnsFocus;
+      // The HWND takes logical focus when the current cell or row cannot be exposed.
+      aValue := GridOwnsFocus and ControlIsInActiveVisibleTree(fGrid) and not CanExposeFocusedItem;
     UIA_IsEnabledPropertyId:
       aValue := fGrid.Enabled;
     UIA_IsKeyboardFocusablePropertyId:
@@ -6116,7 +6128,7 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if not GridOwnsFocus then
+  if not GridOwnsFocus or not CanExposeFocusedItem then
   begin
     Exit(S_OK);
   end;
@@ -6258,7 +6270,8 @@ begin
   aProvider := nil;
   aName := '';
   Result := False;
-  if IsDisconnected or (fGrid = nil) or not ControlIsInActiveVisibleTree(fGrid) or not GridOwnsFocus then
+  if IsDisconnected or (fGrid = nil) or not ControlIsInActiveVisibleTree(fGrid) or not GridOwnsFocus or
+    not CanExposeFocusedItem then
   begin
     Exit;
   end;
@@ -6269,11 +6282,7 @@ begin
     aName := GridRowAccessibleText(fGrid, fGrid.Row);
   end else begin
     lItem := EnsureCellProviderDirect(fGrid.Col, fGrid.Row);
-    if (fGrid.Col >= 0) and (fGrid.Col < fGrid.ColCount) and (fGrid.Row >= 0) and
-      (fGrid.Row < fGrid.RowCount) then
-    begin
-      aName := fGrid.Cells[fGrid.Col, fGrid.Row];
-    end;
+    aName := fGrid.Cells[fGrid.Col, fGrid.Row];
   end;
 
   if lItem = nil then

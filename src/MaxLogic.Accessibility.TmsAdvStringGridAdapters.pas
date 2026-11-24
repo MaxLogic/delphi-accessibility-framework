@@ -93,6 +93,7 @@ type
     function CellText(aCol: Integer; aRow: Integer): string;
     function ChildrenPreparationIsCurrent: Boolean;
     function CurrentProviderCell: TPoint;
+    function TryGetFocusableCell(out aCell: TPoint): Boolean;
     function CreateSelectionArray(const aProvider: IRawElementProviderSimple): PSafeArray;
     function EnsureCellProvider(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
     function EnsureCellProviderDirect(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
@@ -681,8 +682,16 @@ begin
   end;
 end;
 
+function TAccessibilityAdvStringGridProvider.TryGetFocusableCell(out aCell: TPoint): Boolean;
+begin
+  aCell := CurrentProviderCell;
+  Result := IsAccessibleCell(aCell.X, aCell.Y);
+end;
+
 function TAccessibilityAdvStringGridProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
   out aValue: OleVariant): Boolean;
+var
+  lCell: TPoint;
 begin
   Result := True;
   case aPropertyId of
@@ -694,7 +703,7 @@ begin
         aValue := fHelpText;
       end;
     UIA_HasKeyboardFocusPropertyId:
-      aValue := GridOwnsFocus;
+      aValue := GridOwnsFocus and ControlIsInActiveVisibleTree(fGrid) and not TryGetFocusableCell(lCell);
     UIA_IsEnabledPropertyId:
       aValue := fGrid.Enabled;
     UIA_IsKeyboardFocusablePropertyId:
@@ -833,12 +842,11 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if not GridOwnsFocus then
+  if not GridOwnsFocus or not TryGetFocusableCell(lCurrentCell) then
   begin
     Exit(S_OK);
   end;
 
-  lCurrentCell := CurrentProviderCell;
   lCell := EnsureCellProvider(lCurrentCell.X, lCurrentCell.Y);
   if lCell <> nil then
   begin
@@ -962,7 +970,11 @@ begin
     Exit;
   end;
 
-  lCurrentCell := CurrentProviderCell;
+  if not TryGetFocusableCell(lCurrentCell) then
+  begin
+    Exit;
+  end;
+
   lItem := EnsureCellProviderDirect(lCurrentCell.X, lCurrentCell.Y);
   if lItem = nil then
   begin

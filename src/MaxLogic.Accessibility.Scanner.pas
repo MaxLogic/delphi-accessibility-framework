@@ -511,6 +511,7 @@ var
 begin
   for i := 0 to High(aState) do
   begin
+    TAccessibilityDiagnostics.RecordIdleProbe(aipLabelState);
     lControl := aState[i].Control;
     if (lControl = nil) or (csDestroying in lControl.ComponentState) then
     begin

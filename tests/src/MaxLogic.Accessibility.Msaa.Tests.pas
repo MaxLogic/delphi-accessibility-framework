@@ -75,6 +75,14 @@ type
     procedure ModalClickDispatchesNestedInvokeOnce;
     [Test]
     procedure MsaaGetChildReturnsFailureForProviderExceptions;
+    [TestCase('Value', 'False')]
+    [TestCase('Focus', 'True')]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure MsaaQueryFailuresClearOutputs(aFocus: Boolean);
+    [TestCase('Focus', 'True')]
+    [TestCase('Default action', 'False')]
+    [Category('ProviderBoundaryFailures,ProviderBridgeFailures')]
+    procedure MsaaBridgePreservesUnderlyingProviderFailure(aFocus: Boolean);
     [Test]
     procedure MsaaChildNavigationDoesNotAliasReceiverAndOutParameter;
     [Test]
@@ -216,16 +224,31 @@ type
     constructor Create;
   end;
 
+  TFailingMsaaBridgeRoot = class(TAccessibilityProviderRoot)
+  private
+    fChild: IAccessibilityProviderNode;
+    fFail: Boolean;
+  protected
+    function DoGetFocus(out aProvider: IRawElementProviderFragment): HResult; override;
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+  public
+    constructor Create;
+    property Fail: Boolean read fFail write fFail;
+  end;
+
   TDirectFocusedMsaaRootProvider = class(TAccessibilityProviderRoot, IAccessibilityFocusedItemProvider)
   private
     fFocusedProvider: IAccessibilityProviderNode;
+    fRaiseOnQuery: Boolean;
     fRootGetFocusCount: Integer;
   protected
     function DoGetFocus(out aProvider: IRawElementProviderFragment): HResult; override;
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
   public
     constructor Create;
     function RootGetFocusCount: Integer;
     function TryGetFocusedItem(out aProvider: IRawElementProviderSimple; out aName: string): Boolean;
+    property RaiseOnQuery: Boolean read fRaiseOnQuery write fRaiseOnQuery;
   end;
 
   TCountingMsaaStateProvider = class(TAccessibilityProviderNode)
@@ -270,6 +293,32 @@ begin
   inherited CreateNode([1], 0, nil, nil);
 end;
 
+constructor TFailingMsaaBridgeRoot.Create;
+begin
+  inherited CreateNode([916], 0, nil, nil);
+  fChild := TAccessibilityProviderFactory.CreateFragment([917]);
+  AddChild(fChild);
+end;
+
+function TFailingMsaaBridgeRoot.DoGetFocus(out aProvider: IRawElementProviderFragment): HResult;
+begin
+  aProvider := fChild.FragmentProvider;
+  if fFail then
+  begin
+    raise EInvalidOperation.Create('Synthetic fragment focus failure.');
+  end;
+  Result := S_OK;
+end;
+
+function TFailingMsaaBridgeRoot.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if fFail then
+  begin
+    raise EInvalidOperation.Create('Synthetic default action pattern failure.');
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
 constructor TDirectFocusedMsaaRootProvider.Create;
 begin
   inherited CreateNode([914], 0, nil, nil);
@@ -285,6 +334,15 @@ begin
   Result := S_OK;
 end;
 
+function TDirectFocusedMsaaRootProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if fRaiseOnQuery then
+  begin
+    raise EInvalidOperation.Create('Synthetic MSAA value failure.');
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
 function TDirectFocusedMsaaRootProvider.RootGetFocusCount: Integer;
 begin
   Result := fRootGetFocusCount;
@@ -294,6 +352,10 @@ function TDirectFocusedMsaaRootProvider.TryGetFocusedItem(out aProvider: IRawEle
   out aName: string): Boolean;
 begin
   aProvider := fFocusedProvider.RawElementProvider;
+  if fRaiseOnQuery then
+  begin
+    raise EInvalidOperation.Create('Synthetic MSAA focus failure.');
+  end;
   aName := 'Focused child';
   Result := True;
 end;
@@ -1480,6 +1542,57 @@ begin
   lDispatch := nil;
   Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accChild(1, lDispatch));
   Assert.IsNull(lDispatch);
+end;
+
+procedure TAccessibilityMsaaTests.MsaaQueryFailuresClearOutputs(aFocus: Boolean);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lProbe: TDirectFocusedMsaaRootProvider;
+  lValue: WideString;
+begin
+  lProbe := TDirectFocusedMsaaRootProvider.Create;
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProbe.RawElementProvider);
+  lProbe.RaiseOnQuery := True;
+  if aFocus then
+  begin
+    lChild := CHILDID_SELF;
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
+    Assert.IsTrue(VarIsEmpty(lChild));
+    lProbe.RaiseOnQuery := False;
+    Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
+    Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
+  end else begin
+    lValue := 'Stale value';
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+    Assert.AreEqual('', string(lValue));
+    lProbe.RaiseOnQuery := False;
+    Assert.AreEqual(S_FALSE, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaBridgePreservesUnderlyingProviderFailure(aFocus: Boolean);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lRoot: TFailingMsaaBridgeRoot;
+begin
+  lRoot := TFailingMsaaBridgeRoot.Create;
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRoot.RawElementProvider);
+  lRoot.Fail := True;
+  if aFocus then
+  begin
+    lChild := CHILDID_SELF;
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
+    Assert.IsTrue(VarIsEmpty(lChild));
+    lRoot.Fail := False;
+    Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
+    Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
+  end else begin
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    lRoot.Fail := False;
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+  end;
 end;
 
 procedure TAccessibilityMsaaTests.MsaaChildNavigationDoesNotAliasReceiverAndOutParameter;

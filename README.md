@@ -119,6 +119,8 @@ The default VCL adapter registry covers:
 
 Framework button Invoke posts a click to the VCL main thread's window message queue. Success means the message was posted. The click handler runs later, when the main thread dispatches posted messages. Pending clicks are discarded on uninstall or framework finalization, or if their target disconnects or becomes unreachable. Exceptions in the click handler go to VCL's `Application.HandleException`, outside the automation call. MSAA button default actions routed through Invoke follow the same timing. Toggle and selection actions are synchronous.
 
+If adapter or application code raises during a framework UIA or MSAA request, the provider logs the exception, clears any partial outputs and returns `E_UNEXPECTED`. A failed framework `WM_GETOBJECT` handout can fall back to the previous window procedure.
+
 TMS `TAdvStringGrid` support is available in the opt-in unit `MaxLogic.Accessibility.TmsAdvStringGridAdapters`. It keeps ordinary applications from compiling TMS units unless they explicitly include the adapter.
 
 For app-wide TMS support, pass the additional adapter registrars to the manager. The default VCL adapters are registered first, followed by the listed registrars from left to right. Add further adapter packages as additional entries in the same array.

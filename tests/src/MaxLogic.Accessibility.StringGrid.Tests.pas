@@ -80,6 +80,9 @@ type
     [Category('StringGridAccessibility,RuntimeGridMutation,RetainedStringGridCellIsUnavailableAfterShapeRefresh')]
     procedure RetainedStringGridCellIsUnavailableAfterShapeRefresh;
     [Test]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure RetainedGridCanBeQueriedAfterDetachingAndReparenting;
+    [Test]
     procedure GridProviderHitTestingReturnsTheCellUnderThePointer;
     [Test]
     procedure GridProviderHitTestingIgnoresPointsOutsideTheGrid;
@@ -1236,7 +1239,8 @@ var
 begin
   CreateGridFixture(lForm, lGrid, False, TGridSelectionProbe);
   try
-    lProbe := TGridSelectionProbe(lGrid);
+    Assert.IsTrue(lGrid is TGridSelectionProbe, 'The fixture must create a grid selection probe.');
+    lProbe := lGrid as TGridSelectionProbe;
     lGrid.Col := 1;
     lGrid.Row := 1;
     if aScenario = 'RowVeto' then
@@ -1547,6 +1551,37 @@ begin
 
     Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE,
       lCellSimple.GetPropertyValue(UIA_NamePropertyId, lValue));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.RetainedGridCanBeQueriedAfterDetachingAndReparenting;
+var
+  lCell: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lRoot: IAccessibilityProviderNode;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    Assert.IsNotNull(lGridFragment);
+    Assert.AreEqual(S_OK, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNotNull(lCell);
+
+    lGrid.Parent := nil;
+    Assert.IsFalse(lGrid.HandleAllocated);
+    Assert.AreEqual(E_UNEXPECTED, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNull(lCell);
+    Assert.IsFalse(lGrid.HandleAllocated);
+
+    lGrid.Parent := lForm;
+    lGrid.HandleNeeded;
+    Assert.AreEqual(S_OK, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNotNull(lCell);
   finally
     lForm.Free;
   end;

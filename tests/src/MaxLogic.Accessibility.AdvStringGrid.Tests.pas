@@ -50,6 +50,9 @@ type
     [TestCase('Peer focused', 'True')]
     procedure RejectedTmsSelectionDoesNotPublishIntermediateCell(aFocusPeer: Boolean);
     [Test]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure OptInProviderContainsSelectionHandlerFailure;
+    [Test]
     procedure OptInProviderColumnSpanCountsOnlyVisibleMergedColumns;
     [Test]
     procedure OptInProviderRowSpanCountsOnlyVisibleMergedRows;
@@ -102,6 +105,11 @@ type
       var aCanChange: Boolean);
   end;
 
+  TGridSelectionFailure = class
+  public
+    procedure SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+  end;
+
   IAdvStringGridTestUiaApi = interface(IAccessibilityUiaApi)
     ['{4B10309B-F6EA-4896-B1D0-8C728D163DDE}']
     function DisconnectCalls: Integer;
@@ -149,6 +157,11 @@ constructor TAdvStringGridTestUiaApi.Create(aListen: Boolean);
 begin
   inherited Create;
   fListen := aListen;
+end;
+
+procedure TGridSelectionFailure.SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  raise Exception.Create('Synthetic TMS grid selection failure.');
 end;
 
 function TAdvStringGridTestUiaApi.ClientsAreListening: Boolean;
@@ -988,6 +1001,49 @@ begin
   finally
     lGrid.OnCellChanging := nil;
     lProbe.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.OptInProviderContainsSelectionHandlerFailure;
+var
+  lCell: IRawElementProviderSimple;
+  lFailure: TGridSelectionFailure;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lGridPattern: IGridProvider;
+  lPattern: IUnknown;
+  lRoot: IAccessibilityProviderNode;
+  lSelected: BOOL;
+  lSelection: ISelectionItemProvider;
+begin
+  CreateAdvGridFixture(lForm, lGrid);
+  lFailure := TGridSelectionFailure.Create;
+  try
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    lPattern := ProviderPattern(lGridFragment, UIA_GridPatternId);
+    Assert.IsTrue(Supports(lPattern, IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(2, 1, lCell));
+    Assert.AreEqual(S_OK, lCell.GetPatternProvider(UIA_SelectionItemPatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, ISelectionItemProvider, lSelection));
+
+    lGrid.OnSelectCell := lFailure.SelectCell;
+    Assert.AreEqual(E_UNEXPECTED, lSelection.Select);
+    lGrid.OnSelectCell := nil;
+    Assert.AreEqual(S_OK, lSelection.Get_IsSelected(lSelected));
+    Assert.IsFalse(lSelected, 'The selection handler interrupted the move.');
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.AreEqual(S_OK, lCell.GetPatternProvider(UIA_SelectionItemPatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, ISelectionItemProvider, lSelection));
+    Assert.AreEqual(S_OK, lSelection.Get_IsSelected(lSelected));
+    Assert.IsTrue(lSelected, 'The current cell remains queryable after the failed move.');
+  finally
+    lGrid.OnSelectCell := nil;
+    lFailure.Free;
     lForm.Free;
   end;
 end;

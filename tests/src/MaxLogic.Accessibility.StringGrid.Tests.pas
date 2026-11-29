@@ -43,6 +43,34 @@ type
     procedure UiaRawSiblingWalkPreservesHostedGridNeighbors;
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
+    [Category('StringGridAccessibility,A11Y198')]
+    [TestCase('Accepted cell select', 'Accepted')]
+    [TestCase('Accepted cell add to selection', 'Add')]
+    [TestCase('Vetoed cell select', 'Veto')]
+    [TestCase('Cell becomes unavailable in callback', 'Stale')]
+    [TestCase('Vetoed row select', 'RowVeto')]
+    procedure SelectionItemRequestsOnlyTheTarget(const aScenario: string);
+    [Category('StringGridAccessibility,A11Y198,A11Y198Modes')]
+    [TestCase('VCL Row', 'False,Row,2,2,2,1,S_OK,1')]
+    [TestCase('VCL Current row', 'False,Current row,1,2,1,1,S_OK,0')]
+    [TestCase('VCL Range', 'False,Range,2,2,2,2,S_OK,1')]
+    [TestCase('VCL Fixed row', 'False,Fixed row,0,2,0,2,S_OK,1')]
+    [TestCase('VCL Fixed column', 'False,Fixed column,2,0,2,0,S_OK,1')]
+    [TestCase('VCL Zero height', 'False,Zero height,3,2,1,1,UIA_E_ELEMENTNOTAVAILABLE,0')]
+    [TestCase('VCL Zero width', 'False,Zero width,2,3,1,1,UIA_E_ELEMENTNOTAVAILABLE,0')]
+    [TestCase('VCL Editor', 'False,Editor,2,2,2,2,S_OK,1')]
+    [TestCase('TMS Row', 'True,Row,2,2,2,1,S_OK,1')]
+    [TestCase('TMS Current row', 'True,Current row,1,2,1,1,S_OK,0')]
+    [TestCase('TMS Row with merged first column', 'True,Row merge,2,2,2,1,S_OK,1')]
+    [TestCase('TMS Range', 'True,Range,2,2,2,2,S_OK,1')]
+    [TestCase('TMS Fixed row', 'True,Fixed row,0,2,1,1,E_FAIL,1')]
+    [TestCase('TMS Fixed column', 'True,Fixed column,2,0,1,1,E_FAIL,1')]
+    [TestCase('TMS Zero height', 'True,Zero height,3,2,1,1,UIA_E_ELEMENTNOTAVAILABLE,0')]
+    [TestCase('TMS Zero width', 'True,Zero width,2,3,1,1,UIA_E_ELEMENTNOTAVAILABLE,0')]
+    [TestCase('TMS Editor', 'True,Editor,2,2,2,2,S_OK,1')]
+    [TestCase('TMS Merge', 'True,Merge,3,3,2,2,S_OK,1')]
+    procedure SelectionItemHonorsGridMode(aUseTms: Boolean; const aMode: string;
+      aRow, aCol, aFinalRow, aFinalCol: Integer; const aStatus: string; aAttempts: Integer);
     [Test]
     [Category('ProviderThreading')]
     procedure OffMainSelectionItemCallsCountOnceAndLogOnce;
@@ -51,6 +79,9 @@ type
     [Test]
     [Category('StringGridAccessibility,RuntimeGridMutation,RetainedStringGridCellIsUnavailableAfterShapeRefresh')]
     procedure RetainedStringGridCellIsUnavailableAfterShapeRefresh;
+    [Test]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure RetainedGridCanBeQueriedAfterDetachingAndReparenting;
     [Test]
     procedure GridProviderHitTestingReturnsTheCellUnderThePointer;
     [Test]
@@ -66,6 +97,17 @@ type
     [Test]
     procedure GridProviderDoesNotClaimFocusWhenAnotherControlIsActive;
     [Test]
+    [Category('A11Y195')]
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    procedure RetainedHostedGridLosesFocusWhenAnotherFormTakesFocus(aUseTms: Boolean);
+    [Test]
+    [Category('A11Y195')]
+    procedure HostedGridKeepsCurrentItemWhenInplaceEditorHasFocus;
+    [Test]
+    [Category('StringGridAccessibility,A11y190Grid')]
+    procedure MaskedInplaceEditorProtectsTheFocusedCell;
+    [Test]
     procedure GridProviderHitTestingFindsNewlyVisibleCellAfterScroll;
     [Test]
     procedure GridProviderPrunesLazyCellsWhenTheyScrollOutOfView;
@@ -77,12 +119,70 @@ implementation
 
 uses
   System.Classes, System.IOUtils, System.StrUtils, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.OleAcc, Winapi.Windows,
+  Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
   AdvGrid, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
+  MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
+
+type
+  TGridModeSelectionProbe = class
+  public
+    Attempts: Integer;
+    procedure VclSelect(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+    procedure TmsSelect(aSender: TObject; aOldRow, aOldCol, aNewRow, aNewCol: Integer;
+      var aCanSelect: Boolean);
+  end;
+
+  TStringGridFixtureClass = class of TStringGrid;
+
+  TGridSelectionProbe = class(TStringGrid)
+  private
+    fAttemptCount: Integer;
+    fLastAttempt: TPoint;
+    fLastMove: TPoint;
+    fMoveCount: Integer;
+    fHideTarget: Boolean;
+    fVeto: Boolean;
+  protected
+    procedure SelectionMoved(const aOldSelection: TGridRect); override;
+  public
+    procedure ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+  end;
+
+procedure TGridModeSelectionProbe.VclSelect(aSender: TObject; aCol, aRow: Longint;
+  var aCanSelect: Boolean);
+begin
+  Inc(Attempts);
+  aCanSelect := True;
+end;
+
+procedure TGridModeSelectionProbe.TmsSelect(aSender: TObject; aOldRow, aOldCol, aNewRow, aNewCol: Integer;
+  var aCanSelect: Boolean);
+begin
+  Inc(Attempts);
+  aCanSelect := True;
+end;
+
+procedure TGridSelectionProbe.ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  Inc(fAttemptCount);
+  fLastAttempt := Point(aCol, aRow);
+  if fHideTarget then
+  begin
+    Visible := False;
+  end;
+  aCanSelect := not fVeto;
+end;
+
+procedure TGridSelectionProbe.SelectionMoved(const aOldSelection: TGridRect);
+begin
+  inherited SelectionMoved(aOldSelection);
+  Inc(fMoveCount);
+  fLastMove := Point(Col, Row);
+end;
 
 function ScaleValue(aValue: Integer): Integer;
 begin
@@ -94,7 +194,8 @@ begin
   Result := aControl.ClientToScreen(Point(aControl.Width div 2, aControl.Height div 2));
 end;
 
-procedure CreateGridFixture(out aForm: TForm; out aGrid: TStringGrid; aUseTms: Boolean = False);
+procedure CreateGridFixture(out aForm: TForm; out aGrid: TStringGrid; aUseTms: Boolean = False;
+  aGridClass: TStringGridFixtureClass = nil);
 begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
@@ -103,7 +204,11 @@ begin
   begin
     aGrid := TAdvStringGrid.Create(aForm);
   end else begin
-    aGrid := TStringGrid.Create(aForm);
+    if aGridClass = nil then
+    begin
+      aGridClass := TStringGrid;
+    end;
+    aGrid := aGridClass.Create(aForm);
   end;
   aGrid.Name := 'OrdersGrid';
   aGrid.Parent := aForm;
@@ -1118,6 +1223,194 @@ begin
   end;
 end;
 
+procedure TStringGridAccessibilityTests.SelectionItemRequestsOnlyTheTarget(const aScenario: string);
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TStringGrid; //PALOFF WARN46 form-owned fixture setup is intentional
+  lGridFragment: IRawElementProviderFragment;
+  lGridItem: IGridItemProvider;
+  lGridPattern: IGridProvider;
+  lInitialMoveCount: Integer;
+  lProbe: TGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HResult;
+  lRow: IRawElementProviderFragment;
+  lRowIndex: Integer;
+  lSelectionItem: ISelectionItemProvider;
+  lTargetCol: Integer;
+begin
+  CreateGridFixture(lForm, lGrid, False, TGridSelectionProbe);
+  try
+    Assert.IsTrue(lGrid is TGridSelectionProbe, 'The fixture must create a grid selection probe.');
+    lProbe := lGrid as TGridSelectionProbe;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    if aScenario = 'RowVeto' then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
+
+    lTargetCol := 2;
+    if aScenario = 'RowVeto' then
+    begin
+      lTargetCol := lGrid.Col;
+      lForm.Show;
+      lGrid.SetFocus;
+      Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+      lGrid.Row := 2;
+      Assert.AreEqual<HResult>(S_OK, FragmentRoot(lProvider).GetFocus(lRow));
+      lGrid.Row := 1;
+      Assert.IsTrue(Supports(lRow, IGridItemProvider, lGridItem));
+      Assert.AreEqual(S_OK, lGridItem.Get_Row(lRowIndex));
+      Assert.AreEqual(2, lRowIndex);
+      Assert.IsTrue(Supports(lRow, ISelectionItemProvider, lSelectionItem));
+    end else begin
+      Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+      Assert.AreEqual(S_OK, lGridPattern.GetItem(2, lTargetCol, lCell));
+      Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+    end;
+
+    lInitialMoveCount := lProbe.fMoveCount;
+    lProbe.fVeto := (aScenario = 'Veto') or (aScenario = 'Stale') or (aScenario = 'RowVeto');
+    lProbe.fHideTarget := aScenario = 'Stale';
+    lGrid.OnSelectCell := lProbe.ObserveSelection;
+    if aScenario = 'Add' then
+    begin
+      lResult := lSelectionItem.AddToSelection;
+    end else begin
+      lResult := lSelectionItem.Select;
+    end;
+
+    if aScenario = 'Stale' then
+    begin
+      Assert.AreEqual<HResult>(UIA_E_ELEMENTNOTAVAILABLE, lResult, 'The callback hid the grid');
+    end else if lProbe.fVeto then
+    begin
+      Assert.AreEqual<HResult>(E_FAIL, lResult, 'The application vetoed the selection');
+    end else begin
+      Assert.AreEqual<HResult>(S_OK, lResult);
+    end;
+    Assert.AreEqual(1, lProbe.fAttemptCount, 'OnSelectCell must only see the requested cell');
+    Assert.AreEqual(lTargetCol, lProbe.fLastAttempt.X, 'Requested column');
+    Assert.AreEqual(2, lProbe.fLastAttempt.Y, 'Requested row');
+    if lProbe.fVeto then
+    begin
+      Assert.AreEqual(1, lGrid.Col);
+      Assert.AreEqual(1, lGrid.Row);
+      Assert.AreEqual(0, lProbe.fMoveCount - lInitialMoveCount, 'A veto cannot move the selection');
+    end else begin
+      Assert.AreEqual(lTargetCol, lGrid.Col);
+      Assert.AreEqual(2, lGrid.Row);
+      Assert.AreEqual(1, lProbe.fMoveCount - lInitialMoveCount, 'SelectionMoved must run once');
+      Assert.AreEqual(lTargetCol, lProbe.fLastMove.X);
+      Assert.AreEqual(2, lProbe.fLastMove.Y);
+      Assert.AreEqual<HResult>(S_OK, lSelectionItem.Select, 'Selecting the current cell is a no-op');
+      Assert.AreEqual(1, lProbe.fAttemptCount, 'The no-op must not call OnSelectCell again');
+      Assert.AreEqual(1, lProbe.fMoveCount - lInitialMoveCount, 'The no-op must not call SelectionMoved again');
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.SelectionItemHonorsGridMode(aUseTms: Boolean; const aMode: string;
+  aRow, aCol, aFinalRow, aFinalCol: Integer; const aStatus: string; aAttempts: Integer);
+var
+  lCell: IRawElementProviderSimple;
+  lExpected: HResult;
+  lForm: TForm;
+  lGrid: TStringGrid; //PALOFF WARN46 form-owned fixture setup is intentional
+  lGridPattern: IGridProvider;
+  lProbe: TGridModeSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lResult: HResult;
+  lSelection: TGridRect;
+  lSelectionItem: ISelectionItemProvider;
+begin
+  CreateGridFixture(lForm, lGrid, aUseTms);
+  lProbe := TGridModeSelectionProbe.Create;
+  try
+    lGrid.Col := 1;
+    if (aMode = 'Row') or (aMode = 'Current row') then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end else if aMode = 'Row merge' then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      TAdvStringGrid(lGrid).MergeCells(1, 1, 1, 2);
+    end else if aMode = 'Range' then
+    begin
+      lGrid.Options := lGrid.Options + [goRangeSelect];
+      lSelection := TGridRect(Rect(2, 2, 1, 1));
+      lGrid.Selection := lSelection;
+    end else if aMode = 'Editor' then
+    begin
+      lGrid.Options := lGrid.Options + [goEditing, goAlwaysShowEditor];
+      lForm.Show;
+      lGrid.SetFocus;
+      if aUseTms then
+      begin
+        TAdvStringGrid(lGrid).ShowInplaceEdit;
+      end else begin
+        lGrid.EditorMode := True;
+      end;
+      Assert.IsTrue(lGrid.EditorMode, 'The editor must be open before UIA selects a cell');
+    end else if aMode = 'Merge' then
+    begin
+      lGrid.ColWidths[3] := lGrid.DefaultColWidth;
+      lGrid.RowHeights[3] := lGrid.DefaultRowHeight;
+      TAdvStringGrid(lGrid).MergeCells(2, 2, 2, 2);
+    end;
+
+    if aUseTms then
+    begin
+      lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+        TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+      TAdvStringGrid(lGrid).OnCellChanging := lProbe.TmsSelect;
+    end else begin
+      lGrid.OnSelectCell := lProbe.VclSelect;
+    end;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual<HResult>(S_OK, lGridPattern.GetItem(aRow, aCol, lCell));
+    if aStatus = 'S_OK' then
+    begin
+      lExpected := S_OK;
+    end else if aStatus = 'E_FAIL' then
+    begin
+      lExpected := E_FAIL;
+    end else begin
+      lExpected := UIA_E_ELEMENTNOTAVAILABLE;
+    end;
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem), 'Grid cell selection pattern');
+    lResult := lSelectionItem.Select;
+    Assert.AreEqual(aFinalRow, lGrid.Row, 'Final row');
+    Assert.AreEqual(aFinalCol, lGrid.Col, 'Final column');
+    Assert.AreEqual<HResult>(lExpected, lResult, 'Select result');
+    Assert.AreEqual(aAttempts, lProbe.Attempts, 'Navigation callback count');
+    if aMode = 'Range' then
+    begin
+      Assert.AreEqual(2, lGrid.Selection.Left);
+      Assert.AreEqual(2, lGrid.Selection.Top);
+      Assert.AreEqual(2, lGrid.Selection.Right);
+      Assert.AreEqual(2, lGrid.Selection.Bottom);
+    end;
+    if (aMode = 'Row') or (aMode = 'Current row') then
+    begin
+      Assert.AreEqual<HResult>(S_OK, lSelectionItem.Select, 'Current row is already selected');
+      Assert.AreEqual(aAttempts, lProbe.Attempts, 'Selecting the current row must not navigate again');
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.OffMainSelectionItemCallsCountOnceAndLogOnce;
 var
   lBefore, lAfterContainer, lAfterSelection: Int64;
@@ -1266,6 +1559,37 @@ begin
   end;
 end;
 
+procedure TStringGridAccessibilityTests.RetainedGridCanBeQueriedAfterDetachingAndReparenting;
+var
+  lCell: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lRoot: IAccessibilityProviderNode;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    Assert.IsNotNull(lGridFragment);
+    Assert.AreEqual(S_OK, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNotNull(lCell);
+
+    lGrid.Parent := nil;
+    Assert.IsFalse(lGrid.HandleAllocated);
+    Assert.AreEqual(E_UNEXPECTED, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNull(lCell);
+    Assert.IsFalse(lGrid.HandleAllocated);
+
+    lGrid.Parent := lForm;
+    lGrid.HandleNeeded;
+    Assert.AreEqual(S_OK, lGridFragment.Navigate(NavigateDirection_FirstChild, lCell));
+    Assert.IsNotNull(lCell);
+  finally
+    lForm.Free;
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.GridProviderFocusReturnsTheCurrentCell;
 var
   lFocus: IRawElementProviderFragment;
@@ -1276,7 +1600,9 @@ var
 begin
   CreateGridFixture(lForm, lGrid);
   try
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
 
@@ -1304,7 +1630,9 @@ begin
     lGrid.Options := lGrid.Options + [goRowSelect];
     lGrid.Col := 1;
     lGrid.Row := 2;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
 
@@ -1341,7 +1669,9 @@ begin
     lGrid.Options := lGrid.Options + [goRowSelect];
     lGrid.Col := 1;
     lGrid.Row := 2;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
     lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
@@ -1400,6 +1730,128 @@ begin
 
     Assert.AreEqual(S_OK, lRoot.GetFocus(lFocus));
     Assert.IsNull(lFocus);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.RetainedHostedGridLosesFocusWhenAnotherFormTakesFocus(aUseTms: Boolean);
+var
+  lCell: IRawElementProviderFragment;
+  lEdit: TEdit;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lOtherForm: TForm;
+  lProvider: IAccessibilityProviderNode;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid, aUseTms);
+  try
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aUseTms then
+    begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+
+    lOtherForm := TForm.Create(nil);
+    try
+      lEdit := TEdit.Create(lOtherForm);
+      lEdit.Parent := lOtherForm;
+      lOtherForm.Show;
+      lEdit.SetFocus;
+      Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+      Assert.IsTrue(lForm.ActiveControl = lGrid, 'The outgoing form must still remember the grid.');
+
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+      Assert.IsNull(lFocus, 'The retained grid must report no focused fragment.');
+      Assert.AreEqual<HRESULT>(S_OK,
+        (lCell as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+      Assert.IsFalse(Boolean(lValue), 'The retained cell must lose keyboard focus.');
+    finally
+      lOtherForm.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.HostedGridKeepsCurrentItemWhenInplaceEditorHasFocus;
+var
+  lCell: IRawElementProviderFragment;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+
+    lGrid.EditorMode := True;
+    Assert.IsTrue(IsChild(lGrid.Handle, GetFocus), 'The VCL in-place editor must own the focused HWND.');
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+    Assert.IsTrue(lCell = lFocus, 'The hosted grid should still resolve its current item.');
+    Assert.AreEqual<HRESULT>(S_OK,
+      (lCell as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+    Assert.IsTrue(Boolean(lValue));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.MaskedInplaceEditorProtectsTheFocusedCell;
+const
+  cCellText = 'masked-vcl-grid-value';
+var
+  lCell: IRawElementProviderFragment;
+  lEditor: HWND;
+  lExpected: string;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IRawElementProviderFragmentRoot;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cCellText;
+    lForm.Show;
+    lGrid.SetFocus;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    lGrid.EditorMode := True;
+    lEditor := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditor), 'The grid editor must own focus on the test thread.');
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual<LRESULT>(Ord('*'), SendMessage(lEditor, EM_GETPASSWORDCHAR, 0, 0));
+    Assert.AreEqual(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+    lExpected := '';
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      lExpected := cCellText;
+    end;
+    Assert.AreEqual(lExpected, ProviderStringProperty(lCell, UIA_NamePropertyId));
+    Assert.AreNotEqual(0, ProviderIntProperty(lCell, UIA_IsPasswordPropertyId));
   finally
     lForm.Free;
   end;

@@ -154,18 +154,23 @@ var
   lFlags: UINT;
   lMessage: PCWPRetStruct;
 begin
-  if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
-  begin
-    lMessage := PCWPRetStruct(aLParam);
-    case lMessage.message of
-      WM_DESTROY:
-        gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
-      WM_WINDOWPOSCHANGED:
-        begin
-          lFlags := PWindowPos(lMessage.lParam).flags;
-          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
-        end;
+  try
+    if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
+    begin
+      lMessage := PCWPRetStruct(aLParam);
+      case lMessage.message of
+        WM_DESTROY:
+          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
+        WM_WINDOWPOSCHANGED:
+          begin
+            lFlags := PWindowPos(lMessage.lParam).flags;
+            gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
+          end;
+      end;
     end;
+  except
+    // A failed notification cannot unwind into Windows or skip the remaining hooks.
+    TAccessibilityDiagnostics.LogBoundaryException('HintWindowHook', ExceptObject);
   end;
   Result := CallNextHookEx(0, aCode, aWParam, aLParam);
 end;
@@ -293,40 +298,69 @@ end;
 
 function TAccessibilityHintNotificationProvider.Get_ProviderOptions(out aRetVal: ProviderOptions): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ProviderOptions');
-  aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
-  Result := S_OK;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ProviderOptions');
+    aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_ProviderOptions', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityHintNotificationProvider.GetPatternProvider(aPatternId: PATTERNID;
   out aRetVal: IUnknown): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('GetPatternProvider');
-  aRetVal := nil;
-  Result := S_OK;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetPatternProvider');
+    aRetVal := nil;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPatternProvider', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityHintNotificationProvider.GetPropertyValue(aPropertyId: PROPERTYID;
   out aRetVal: OleVariant): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
-  aRetVal := Unassigned;
-  if aPropertyId = UIA_NativeWindowHandlePropertyId then
-  begin
-    aRetVal := LongInt(fHwnd);
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
+    aRetVal := Unassigned;
+    if aPropertyId = UIA_NativeWindowHandlePropertyId then
+    begin
+      aRetVal := LongInt(fHwnd);
+    end;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPropertyValue', ExceptObject);
+    aRetVal := Unassigned;
+    Result := E_UNEXPECTED;
   end;
-  Result := S_OK;
 end;
 
 function TAccessibilityHintNotificationProvider.Get_HostRawElementProvider(
   out aRetVal: IRawElementProviderSimple): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_HostRawElementProvider');
-  if fApi <> nil then
-  begin
-    Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_HostRawElementProvider');
+    aRetVal := nil;
+    if fApi <> nil then
+    begin
+      Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));
+    end;
+    Result := UiaHostProviderFromHwnd(fHwnd, aRetVal);
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_HostRawElementProvider', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
   end;
-  Result := UiaHostProviderFromHwnd(fHwnd, aRetVal);
 end;
 
 constructor TAccessibilityHintControlHook.Create(aObserver: TAccessibilityHintFormObserver; aControl: TWinControl);

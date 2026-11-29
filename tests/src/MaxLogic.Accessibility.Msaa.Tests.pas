@@ -75,6 +75,14 @@ type
     procedure ModalClickDispatchesNestedInvokeOnce;
     [Test]
     procedure MsaaGetChildReturnsFailureForProviderExceptions;
+    [TestCase('Value', 'False')]
+    [TestCase('Focus', 'True')]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure MsaaQueryFailuresClearOutputs(aFocus: Boolean);
+    [TestCase('Focus', 'True')]
+    [TestCase('Default action', 'False')]
+    [Category('ProviderBoundaryFailures,ProviderBridgeFailures')]
+    procedure MsaaBridgePreservesUnderlyingProviderFailure(aFocus: Boolean);
     [Test]
     procedure MsaaChildNavigationDoesNotAliasReceiverAndOutParameter;
     [Test]
@@ -83,6 +91,39 @@ type
     procedure MsaaFocusUsesDirectFocusedItemProvider;
     [Test]
     procedure MsaaFocusReturnsCurrentStringGridCell;
+    [Category('Msaa,A11Y195')]
+    [TestCase('Framework objects and active menus', 'Framework')]
+    [TestCase('Toolbar clicked then edit focused', 'Toolbar')]
+    [TestCase('Toolbar on inactive form', 'InactiveToolbar')]
+    [TestCase('Main menu with open submenu', 'Submenu')]
+    [TestCase('Closed main menu', 'ClosedMenu')]
+    [TestCase('Retained action root during destruction', 'Destroying')]
+    procedure MsaaFocusAgreesWithStateAcrossFrameworkObjects(const aScenario: string);
+    [Category('Msaa,A11Y218,A11Y218MenuEntry')]
+    [TestCase('Alt', 'Alt')]
+    [TestCase('F10', 'F10')]
+    [TestCase('Alt plus letter', 'Accelerator')]
+    [TestCase('Mouse click', 'Mouse')]
+    procedure MsaaMainMenuFocusEventMatchesImmediateState(const aInput: string);
+    [Test]
+    [Category('Msaa,A11Y218,WindowRoots')]
+    procedure MsaaMainMenuSelectionLosesFocusBehindForegroundWindow;
+    [Test]
+    [Category('A11Y195')]
+    procedure MsaaFocusDistinguishesUnfocusedLeafFromFocusedSelf;
+    [Test]
+    [Category('A11Y195')]
+    procedure MsaaFocusReturnsSelfForFocusedFormWindow;
+    [Category('A11Y195')]
+    [TestCase('Form edit', 'Edit')]
+    [TestCase('Form combo box', 'ComboBox')]
+    [TestCase('Panel button', 'Panel')]
+    [TestCase('Tab sheet button', 'TabSheet')]
+    [TestCase('Grid with no visible rows', 'NoRows')]
+    [TestCase('Grid with current row out of view', 'Scrolled')]
+    [TestCase('Unrelated subtree', 'Unrelated')]
+    [TestCase('Other form active', 'OtherForm')]
+    procedure MsaaFocusTracksFocusedDescendantWindow(const aCase: string);
     [Test]
     procedure MsaaCheckboxAndRadioExposePlatformRoleAndState;
     [Test]
@@ -111,18 +152,34 @@ type
 implementation
 
 uses
-  System.Classes, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
+  System.Actions, System.Classes, System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
-  Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
+  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  AdvGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.UiaClientHarness,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness,
   MaxLogic.Accessibility.VclAdapters;
 
 const
   cQueueModalInvoke = WM_APP + $42;
 
 type
+  TMsaaFocusMainMenu = class(TActionMainMenuBar)
+  public
+    procedure Start;
+    procedure Stop;
+  end;
+
+  TMsaaFocusPopup = class(TCustomActionPopupMenu)
+  public
+    procedure Start(aRoot: TCustomActionMenuBar = nil);
+    destructor Destroy; override;
+  end;
+
+  TMsaaToolbarButtonAccess = class(TCustomButtonControl);
+
   TQueuedInvokeProbe = class(TComponent)
   private
     fClickCount: Integer;
@@ -170,16 +227,31 @@ type
     constructor Create;
   end;
 
+  TFailingMsaaBridgeRoot = class(TAccessibilityProviderRoot)
+  private
+    fChild: IAccessibilityProviderNode;
+    fFail: Boolean;
+  protected
+    function DoGetFocus(out aProvider: IRawElementProviderFragment): HResult; override;
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+  public
+    constructor Create;
+    property Fail: Boolean read fFail write fFail;
+  end;
+
   TDirectFocusedMsaaRootProvider = class(TAccessibilityProviderRoot, IAccessibilityFocusedItemProvider)
   private
     fFocusedProvider: IAccessibilityProviderNode;
+    fRaiseOnQuery: Boolean;
     fRootGetFocusCount: Integer;
   protected
     function DoGetFocus(out aProvider: IRawElementProviderFragment): HResult; override;
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
   public
     constructor Create;
     function RootGetFocusCount: Integer;
     function TryGetFocusedItem(out aProvider: IRawElementProviderSimple; out aName: string): Boolean;
+    property RaiseOnQuery: Boolean read fRaiseOnQuery write fRaiseOnQuery;
   end;
 
   TCountingMsaaStateProvider = class(TAccessibilityProviderNode)
@@ -224,6 +296,32 @@ begin
   inherited CreateNode([1], 0, nil, nil);
 end;
 
+constructor TFailingMsaaBridgeRoot.Create;
+begin
+  inherited CreateNode([916], 0, nil, nil);
+  fChild := TAccessibilityProviderFactory.CreateFragment([917]);
+  AddChild(fChild);
+end;
+
+function TFailingMsaaBridgeRoot.DoGetFocus(out aProvider: IRawElementProviderFragment): HResult;
+begin
+  aProvider := fChild.FragmentProvider;
+  if fFail then
+  begin
+    raise EInvalidOperation.Create('Synthetic fragment focus failure.');
+  end;
+  Result := S_OK;
+end;
+
+function TFailingMsaaBridgeRoot.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if fFail then
+  begin
+    raise EInvalidOperation.Create('Synthetic default action pattern failure.');
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
 constructor TDirectFocusedMsaaRootProvider.Create;
 begin
   inherited CreateNode([914], 0, nil, nil);
@@ -239,6 +337,15 @@ begin
   Result := S_OK;
 end;
 
+function TDirectFocusedMsaaRootProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if fRaiseOnQuery then
+  begin
+    raise EInvalidOperation.Create('Synthetic MSAA value failure.');
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
 function TDirectFocusedMsaaRootProvider.RootGetFocusCount: Integer;
 begin
   Result := fRootGetFocusCount;
@@ -248,6 +355,10 @@ function TDirectFocusedMsaaRootProvider.TryGetFocusedItem(out aProvider: IRawEle
   out aName: string): Boolean;
 begin
   aProvider := fFocusedProvider.RawElementProvider;
+  if fRaiseOnQuery then
+  begin
+    raise EInvalidOperation.Create('Synthetic MSAA focus failure.');
+  end;
   aName := 'Focused child';
   Result := True;
 end;
@@ -1436,6 +1547,57 @@ begin
   Assert.IsNull(lDispatch);
 end;
 
+procedure TAccessibilityMsaaTests.MsaaQueryFailuresClearOutputs(aFocus: Boolean);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lProbe: TDirectFocusedMsaaRootProvider;
+  lValue: WideString;
+begin
+  lProbe := TDirectFocusedMsaaRootProvider.Create;
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProbe.RawElementProvider);
+  lProbe.RaiseOnQuery := True;
+  if aFocus then
+  begin
+    lChild := CHILDID_SELF;
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
+    Assert.IsTrue(VarIsEmpty(lChild));
+    lProbe.RaiseOnQuery := False;
+    Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
+    Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
+  end else begin
+    lValue := 'Stale value';
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+    Assert.AreEqual('', string(lValue));
+    lProbe.RaiseOnQuery := False;
+    Assert.AreEqual(S_FALSE, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaBridgePreservesUnderlyingProviderFailure(aFocus: Boolean);
+var
+  lAccessible: IAccessible;
+  lChild: OleVariant;
+  lRoot: TFailingMsaaBridgeRoot;
+begin
+  lRoot := TFailingMsaaBridgeRoot.Create;
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRoot.RawElementProvider);
+  lRoot.Fail := True;
+  if aFocus then
+  begin
+    lChild := CHILDID_SELF;
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
+    Assert.IsTrue(VarIsEmpty(lChild));
+    lRoot.Fail := False;
+    Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
+    Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
+  end else begin
+    Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    lRoot.Fail := False;
+    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+  end;
+end;
+
 procedure TAccessibilityMsaaTests.MsaaChildNavigationDoesNotAliasReceiverAndOutParameter;
 var
   lAccessible: IAccessible;
@@ -1547,6 +1709,896 @@ begin
     'MSAA focus should use direct focused-item access before generic root GetFocus traversal.');
 end;
 
+procedure TMsaaFocusMainMenu.Start;
+begin
+  RootMenu := Self;
+  AutoFocus := False;
+  InitMenuLoop;
+end;
+
+procedure TMsaaFocusMainMenu.Stop;
+begin
+  if PopupStack <> nil then
+  begin
+    InMenuLoop := False;
+    DoneMenuLoop;
+  end;
+end;
+
+procedure TMsaaFocusPopup.Start(aRoot: TCustomActionMenuBar);
+begin
+  AutoFocus := False;
+  if aRoot = nil then
+  begin
+    RootMenu := Self;
+    InitMenuLoop;
+  end else begin
+    RootMenu := aRoot;
+    InMenuLoop := True;
+    aRoot.PopupStack.Push(Self);
+  end;
+end;
+
+destructor TMsaaFocusPopup.Destroy;
+begin
+  if PopupStack <> nil then
+  begin
+    InMenuLoop := False;
+    DoneMenuLoop;
+  end;
+  inherited Destroy;
+end;
+
+function MsaaChildIsFocused(const aAccessible: IAccessible; aChildId: Integer; const aContext: string): Boolean;
+var
+  lState: OleVariant;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accState(aChildId, lState), aContext);
+  Result := (Integer(lState) and STATE_SYSTEM_FOCUSED) <> 0;
+end;
+
+procedure CheckMsaaFocus(const aAccessible: IAccessible; aWindow: HWND; const aContext: string;
+  aLogicalSelf: Boolean = False; aSimpleChildId: Integer = 0; const aLogicalChild: IAccessible = nil);
+var
+  lActual: OleVariant;
+  lExpectedWindow: THandle;
+  lFocus: IAccessible;
+  lFocusedWindow: HWND;
+  lSelfFocused: Boolean;
+begin
+  lActual := CHILDID_SELF;
+  lFocusedWindow := GetFocus;
+  lSelfFocused := aLogicalSelf or ((aWindow <> 0) and (lFocusedWindow = aWindow));
+  if aSimpleChildId > 0 then
+  begin
+    Assert.IsTrue(MsaaChildIsFocused(aAccessible, aSimpleChildId, aContext), aContext);
+    Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accFocus(lActual), aContext + ' simple child focus');
+    Assert.AreEqual(varInteger, VarType(lActual), aContext);
+    Assert.AreEqual(aSimpleChildId, Integer(lActual), aContext);
+  end else if aLogicalChild <> nil then
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accFocus(lActual), aContext + ' logical child focus');
+    Assert.AreEqual(varDispatch, VarType(lActual), aContext);
+    lFocus := AccessibleFromDispatch(IDispatch(lActual));
+    Assert.AreEqual(AccessibleRole(aLogicalChild), AccessibleRole(lFocus), aContext);
+    Assert.AreEqual(AccessibleName(aLogicalChild), AccessibleName(lFocus), aContext);
+    Assert.IsTrue(MsaaChildIsFocused(lFocus, CHILDID_SELF, aContext), aContext);
+  end else if lSelfFocused then
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accFocus(lActual), aContext + ' self focus');
+    Assert.AreEqual(varInteger, VarType(lActual), aContext);
+    Assert.AreEqual(CHILDID_SELF, Integer(lActual), aContext);
+  end else if (aWindow <> 0) and (lFocusedWindow <> 0) and IsChild(aWindow, lFocusedWindow) then
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accFocus(lActual), aContext + ' descendant focus');
+    Assert.AreEqual(varDispatch, VarType(lActual), aContext);
+    lFocus := AccessibleFromDispatch(IDispatch(lActual));
+    Assert.AreEqual(ROLE_SYSTEM_WINDOW, AccessibleRole(lFocus), aContext);
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lFocus, lExpectedWindow), aContext);
+    Assert.AreEqual<THandle>(lFocusedWindow, lExpectedWindow, aContext);
+  end else begin
+    Assert.AreEqual<HRESULT>(S_FALSE, aAccessible.Get_accFocus(lActual), aContext + ' empty focus');
+    Assert.AreEqual(varEmpty, VarType(lActual), aContext);
+  end;
+  Assert.AreEqual(lSelfFocused, MsaaChildIsFocused(aAccessible, CHILDID_SELF, aContext), aContext);
+end;
+
+procedure CheckActionToolbarFocusInvariant(const aScenario: string);
+var
+  lAccessible: IAccessible;
+  lAction: TAction;
+  lBar: TActionToolBar;
+  lBarItem: TActionBarItem;
+  lEdit: TEdit;
+  lForm: TForm;
+  lManager: TActionManager;
+  lOtherForm: TForm;
+begin
+  lForm := TForm.Create(nil);
+  lOtherForm := nil;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lBar := TActionToolBar.Create(lForm);
+    lBar.Parent := lForm;
+    lManager := TActionManager.Create(lForm);
+    lBarItem := lManager.ActionBars.Add;
+    lBarItem.ActionBar := lBar;
+    lAction := TAction.Create(lForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := 'Bold';
+    lAction.DisableIfNoHandler := False;
+    lBarItem.Items.Add.Action := lAction;
+    lBar.RecreateControls;
+    lForm.Show;
+
+    TAccessibilityManager.Install(Application);
+    TMsaaToolbarButtonAccess(lBar.ActionControls[0]).Click;
+    Application.ProcessMessages;
+    Winapi.Windows.SetFocus(lEdit.Handle);
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.IsTrue(lBar.ActionControls[0].Selected, 'The clicked toolbar button must retain its selection');
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lAccessible));
+    Assert.AreEqual('Bold', AccessibleName(lAccessible));
+    if aScenario = 'InactiveToolbar' then
+    begin
+      // Switch activation within this UI thread on a disconnected desktop.
+      lOtherForm := TForm.Create(nil);
+      lOtherForm.Show;
+      Winapi.Windows.SetFocus(lOtherForm.Handle);
+      Assert.AreEqual<HWND>(lOtherForm.Handle, GetActiveWindow, 'The toolbar form must lose activation');
+      Assert.AreEqual<HWND>(lOtherForm.Handle, GetFocus);
+    end;
+    CheckMsaaFocus(lAccessible, lBar.Handle, aScenario);
+    Assert.IsFalse(MsaaChildIsFocused(lAccessible, 1, aScenario));
+  finally
+    TAccessibilityManager.Uninstall;
+    lOtherForm.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure ConfigureMainMenuFixture(aForm: TForm; out aBar: TMsaaFocusMainMenu);
+var
+  lAction: TAction;
+  lManager: TActionManager;
+  lMenu: TActionClientItem;
+  lBarItem: TActionBarItem;
+begin
+  aBar := TMsaaFocusMainMenu.Create(aForm);
+  aBar.Parent := aForm;
+  lManager := TActionManager.Create(aForm);
+  lBarItem := lManager.ActionBars.Add;
+  lBarItem.ActionBar := aBar;
+  lAction := TAction.Create(aForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&File';
+  lAction.DisableIfNoHandler := False;
+  lMenu := lBarItem.Items.Add;
+  lMenu.Action := lAction;
+  lAction := TAction.Create(aForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&Open';
+  lAction.DisableIfNoHandler := False;
+  lMenu.Items.Add.Action := lAction;
+  aBar.RecreateControls;
+end;
+
+var
+  gMenuFocusWindow: HWND;
+  gMenuFocusEventCount: Integer;
+  gMenuEventState: HResult;
+  gMenuEventFocused: Boolean;
+  gMenuEventChild: Integer;
+
+procedure ObserveMainMenuFocus(aHook: THandle; aEvent: DWORD; aWindow: HWND; aObjectId, aChildId: Longint;
+  aThread, aEventTime: DWORD); stdcall;
+var
+  lAccessible: IAccessible;
+  lState: OleVariant;
+  lFocus: OleVariant;
+begin
+  if (aWindow <> gMenuFocusWindow) or (aObjectId <> Longint(OBJID_CLIENT)) or (aChildId <= 0) then
+  begin
+    Exit;
+  end;
+  Inc(gMenuFocusEventCount);
+  gMenuEventState := AccessibleObjectFromWindow(aWindow, OBJID_CLIENT, IID_IAccessible, lAccessible);
+  if gMenuEventState <> S_OK then
+  begin
+    Exit;
+  end;
+  gMenuEventState := lAccessible.Get_accState(aChildId, lState);
+  if gMenuEventState <> S_OK then
+  begin
+    Exit;
+  end;
+  gMenuEventFocused := (Integer(lState) and STATE_SYSTEM_FOCUSED) <> 0;
+  gMenuEventState := lAccessible.Get_accFocus(lFocus);
+  if (gMenuEventState = S_OK) and (VarType(lFocus) = varInteger) then
+  begin
+    gMenuEventChild := Integer(lFocus);
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaMainMenuFocusEventMatchesImmediateState(const aInput: string);
+var
+  lBar: TMsaaFocusMainMenu;
+  lEdit: TEdit;
+  lForm: TForm;
+  lHook: THandle;
+  lItem: TCustomActionControl;
+  lItemPoint: TPoint;
+  lMessage: TMsg;
+begin
+  lForm := TForm.Create(nil);
+  lHook := 0;
+  try
+    ConfigureMainMenuFixture(lForm, lBar);
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := 60;
+    lForm.Show;
+    lEdit.SetFocus;
+    Application.ProcessMessages;
+    TAccessibilityManager.Install(Application);
+    // Ensure this in-context test hook can query the adapter even if Windows invokes it first.
+    TAccessibilityManagerInternals.DispatchActionMenuFocus(lBar.Handle, 1);
+    gMenuFocusWindow := lBar.Handle;
+    gMenuFocusEventCount := 0;
+    gMenuEventState := E_UNEXPECTED;
+    gMenuEventFocused := False;
+    gMenuEventChild := 0;
+    lHook := SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, FindHInstance(@ObserveMainMenuFocus),
+      ObserveMainMenuFocus, GetCurrentProcessId, GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0);
+    if aInput = 'Mouse' then
+    begin
+      lItem := lBar.ActionControls[0];
+      lItemPoint := Point(lItem.Left + lItem.Width div 2, lItem.Top + lItem.Height div 2);
+      SendMessage(lBar.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(lItemPoint.X, lItemPoint.Y));
+      SendMessage(lBar.Handle, WM_LBUTTONUP, 0, MakeLParam(lItemPoint.X, lItemPoint.Y));
+    end else if aInput = 'Accelerator' then
+    begin
+      SendMessage(lForm.Handle, WM_SYSCOMMAND, SC_KEYMENU, Ord('f'));
+    end else if aInput = 'F10' then
+    begin
+      DefWindowProc(lForm.Handle, WM_KEYDOWN, VK_F10, 1);
+      DefWindowProc(lForm.Handle, WM_KEYUP, VK_F10, LPARAM(Cardinal($C0000001)));
+    end else begin
+      DefWindowProc(lForm.Handle, WM_SYSKEYDOWN, VK_MENU, $20000001);
+      DefWindowProc(lForm.Handle, WM_SYSKEYUP, VK_MENU, LPARAM(Cardinal($C0000001)));
+    end;
+    Assert.IsFalse(lBar.InMenuLoop, 'VCL has not dispatched the posted menu entry');
+    Assert.AreEqual(1, gMenuFocusEventCount, 'The main menu item emitted a synchronous focus event');
+    Assert.AreEqual<HResult>(S_OK, gMenuEventState, 'accFocus HRESULT read inside the focus event');
+    Assert.IsTrue(gMenuEventFocused, 'The event target already has STATE_SYSTEM_FOCUSED');
+    Assert.AreEqual(1, gMenuEventChild, 'accFocus identifies the event target');
+  finally
+    if lHook <> 0 then
+    begin
+      UnhookWinEvent(lHook);
+    end;
+    if gMenuFocusWindow <> 0 then
+    begin
+      PeekMessage(lMessage, gMenuFocusWindow, CM_ENTERMENULOOP, CM_ENTERMENULOOP, PM_REMOVE);
+      PeekMessage(lMessage, gMenuFocusWindow, CM_ITEMCLICKED, CM_ITEMKEYED, PM_REMOVE);
+      gMenuFocusWindow := 0;
+    end;
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaMainMenuSelectionLosesFocusBehindForegroundWindow;
+var
+  lAccessible: IAccessible;
+  lBar: TMsaaFocusMainMenu;
+  lFocus: OleVariant;
+  lForm: TForm;
+  lForeground: HWND;
+  lMessageResult: DWORD_PTR;
+  lReady: TEvent;
+  lStop: TEvent;
+  lWorker: TThread;
+begin
+  lForm := TForm.Create(nil);
+  lReady := TEvent.Create(nil, True, False, '');
+  lStop := TEvent.Create(nil, True, False, '');
+  lForeground := 0;
+  lWorker := nil;
+  try
+    ConfigureMainMenuFixture(lForm, lBar);
+    lForm.Show;
+    Assert.IsTrue(SetForegroundWindow(lForm.Handle), 'This test requires the interactive desktop');
+    Assert.AreEqual<HWND>(lForm.Handle, GetForegroundWindow);
+    TAccessibilityManager.Install(Application);
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lAccessible));
+    CheckMsaaFocus(lAccessible, lBar.Handle, 'Foreground main menu', True, 1);
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      var
+        lMsg: TMsg;
+        lStopHandle: THandle;
+      begin
+        lStopHandle := lStop.Handle;
+        lForeground := CreateWindowEx(WS_EX_TOOLWINDOW, 'STATIC', 'Foreground test window',
+          WS_OVERLAPPEDWINDOW, 0, 0, 180, 100, 0, 0, HInstance, nil);
+        if lForeground <> 0 then
+        begin
+          ShowWindow(lForeground, SW_SHOWNOACTIVATE);
+        end;
+        lReady.SetEvent;
+        if lForeground <> 0 then
+        begin
+          try
+            while MsgWaitForMultipleObjects(1, lStopHandle, False, INFINITE, QS_ALLINPUT) = WAIT_OBJECT_0 + 1 do
+            begin
+              while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+              begin
+                DispatchMessage(lMsg);
+              end;
+            end;
+          finally
+            DestroyWindow(lForeground);
+          end;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lWorker.Start;
+    Assert.AreEqual(wrSignaled, lReady.WaitFor(3000));
+    Assert.IsTrue(lForeground <> 0, 'Create the foreground window on a separate input queue');
+    Assert.IsTrue(SetForegroundWindow(lForeground), 'Activate the separate input queue');
+    Assert.IsTrue(SendMessageTimeout(lForeground, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, @lMessageResult) <> 0);
+    SetActiveWindow(lForm.Handle);
+    Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
+    Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The background input queue has a locally active form');
+    lBar.CloseMenu;
+    lBar.Stop;
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
+    Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow);
+    Assert.IsTrue(lBar.InMenuLoop and lBar.ActionControls[0].Selected,
+      'Menu-loop and selection checks alone would still report the menu item focused');
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accFocus(lFocus));
+    Assert.IsFalse(MsaaChildIsFocused(lAccessible, 1, 'Background main menu item'));
+  finally
+    if lWorker <> nil then
+    begin
+      lStop.SetEvent;
+      lWorker.WaitFor;
+      lWorker.Free;
+    end;
+    lStop.Free;
+    lReady.Free;
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure CheckActionMenuFocusInvariant(const aScenario: string);
+var
+  lAction: TAction;
+  lBar: TMsaaFocusMainMenu;
+  lBarItem: TActionBarItem;
+  lEdit: TEdit;
+  lForm: TForm;
+  lManager: TActionManager;
+  lMenu: TActionClientItem;
+  lMenuAccessible: IAccessible;
+  lPopup: TMsaaFocusPopup;
+  lPopupAccessible: IAccessible;
+begin
+  lForm := TForm.Create(nil);
+  lBar := nil;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lBar := TMsaaFocusMainMenu.Create(lForm);
+    lBar.Parent := lForm;
+    lManager := TActionManager.Create(lForm);
+    lBarItem := lManager.ActionBars.Add;
+    lBarItem.ActionBar := lBar;
+    lAction := TAction.Create(lForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := '&File';
+    lMenu := lBarItem.Items.Add;
+    lMenu.Action := lAction;
+    lAction := TAction.Create(lForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := '&Open';
+    lMenu.Items.Add.Action := lAction;
+    lAction := TAction.Create(lForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := '&Save';
+    lMenu.Items.Add.Action := lAction;
+    lBar.RecreateControls;
+
+    lForm.Show;
+    lEdit.SetFocus;
+    lPopup := TMsaaFocusPopup.Create(lBar);
+    lPopup.Parent := lBar;
+    lPopup.ActionClient := lMenu;
+    lPopup.HandleNeeded;
+    lPopup.Visible := False;
+    TAccessibilityManager.Install(Application);
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Application.ProcessMessages;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lMenuAccessible));
+    CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu with selected item', True, 1);
+    if aScenario = 'ClosedMenu' then
+    begin
+      lBar.CloseMenu;
+      Assert.IsFalse(lBar.ActionControls[0].Selected, 'VCL clears selection when it closes the menu');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Closed main menu');
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Closed main menu item'));
+      Exit;
+    end;
+    if aScenario = 'Destroying' then
+    begin
+      lBar.Stop;
+      lBar.Destroying;
+      Assert.IsTrue(IsWindow(lBar.Handle), 'The retained object must still have its HWND');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Main menu during destruction');
+      Exit;
+    end;
+
+    if aScenario = 'Submenu' then
+    begin
+      lPopup.Start(lBar);
+    end else begin
+      lBar.ActionControls[0].Selected := False;
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Deselected main menu item'));
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu after deselection');
+      lBar.Stop;
+      lPopup.Start;
+    end;
+    lPopup.ActionControls[0].Selected := True;
+    Application.ProcessMessages;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT, IID_IAccessible, lPopupAccessible));
+    CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup with first item selected', True, 1);
+    if aScenario = 'Submenu' then
+    begin
+      Assert.IsTrue(lBar.ActionControls[0].Selected, 'The parent item must remain selected');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Main menu while the submenu holds focus');
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Selected main menu item with open submenu'));
+      Exit;
+    end;
+    Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 2, 'Unselected second popup item'));
+    lPopup.ActionControls[1].Selected := True;
+    Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 1, 'Deselected first popup item'));
+    CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup with second item selected', True, 2);
+    lPopup.ActionControls[1].Selected := False;
+    Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 2, 'Deselected second popup item'));
+    CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup after deselection');
+
+    TAccessibilityManager.Uninstall;
+    CheckMsaaFocus(lPopupAccessible, 0, 'Disconnected retained action popup');
+    CheckMsaaFocus(lMenuAccessible, 0, 'Disconnected retained action main menu');
+  finally
+    TAccessibilityManager.Uninstall;
+    if lBar <> nil then
+    begin
+      lBar.Stop;
+    end;
+    lForm.Free;
+  end;
+end;
+
+function CheckMsaaProviderFocusTree(const aProvider: IRawElementProviderSimple; const aAccessible: IAccessible;
+  const aScenario, aFocusedName: string; const aKinds: TStrings): IAccessible;
+var
+  i: Integer;
+  lAccess: IAccessibilityProviderDirectAccess;
+  lChild: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lChildCount: Integer;
+  lChildDispatch: IDispatch;
+  lChildFocus: IAccessible;
+  lChildProvider: IRawElementProviderSimple;
+  lContext: string;
+  lKind: string;
+  lLogicalSelf: Boolean;
+  lName: WideString;
+  lNode: IAccessibilityProviderNodeInternal;
+  lRoot: IRawElementProviderFragmentRoot;
+  lWindow: HWND;
+begin
+  Result := nil;
+  Assert.IsTrue(Supports(aProvider, IAccessibilityProviderNodeInternal, lNode));
+  lKind := lNode.ProviderObject.ClassName;
+  aKinds.Add(lKind);
+  lContext := aScenario + ' / ' + lKind;
+
+  Assert.IsTrue(Supports(aProvider, IAccessibilityProviderDirectAccess, lAccess), lKind);
+  lWindow := 0;
+  if not lAccess.TryGetNativeWindowHandle(lWindow) then
+  begin
+    lWindow := 0;
+  end;
+  lLogicalSelf := (lWindow = 0) and (aFocusedName <> '') and
+    (aAccessible.Get_accName(CHILDID_SELF, lName) = S_OK) and (string(lName) = aFocusedName);
+
+  Assert.IsTrue(Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess), lKind);
+  Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChildCount(lChildCount), lContext + ' child count');
+  for i := 1 to lChildCount do
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(Pred(i), lChildProvider), lContext + ' provider child');
+    Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChild(i, lChildDispatch), lContext + ' accessible child');
+    lChild := AccessibleFromDispatch(lChildDispatch);
+    lChildFocus := CheckMsaaProviderFocusTree(lChildProvider, lChild, aScenario, aFocusedName, aKinds);
+    if lChildFocus <> nil then
+    begin
+      Result := lChildFocus;
+    end;
+  end;
+
+  if Supports(aProvider, IRawElementProviderFragmentRoot, lRoot) then
+  begin
+    CheckMsaaFocus(aAccessible, lWindow, lContext, lLogicalSelf, 0, Result);
+  end else begin
+    CheckMsaaFocus(aAccessible, lWindow, lContext, lLogicalSelf);
+  end;
+  if lLogicalSelf then
+  begin
+    Result := aAccessible;
+  end;
+end;
+
+procedure CheckStandaloneMsaaFocus(const aProvider: IAccessibilityProviderNode; aWindow: HWND;
+  const aContext: string);
+var
+  lAccessible: IAccessible;
+begin
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(aProvider.RawElementProvider);
+  CheckMsaaFocus(lAccessible, aWindow, aContext + ' before logical focus');
+  aProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, True);
+  CheckMsaaFocus(lAccessible, aWindow, aContext + ' with logical focus', True);
+  aProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, False);
+  CheckMsaaFocus(lAccessible, aWindow, aContext + ' after logical focus');
+  aProvider.Disconnect;
+  CheckMsaaFocus(lAccessible, 0, aContext + ' after disconnect');
+end;
+
+procedure TAccessibilityMsaaTests.MsaaFocusAgreesWithStateAcrossFrameworkObjects(const aScenario: string);
+var
+  lAdvGrid: TAdvStringGrid;
+  lButton: TButton;
+  lCellGrid: TStringGrid;
+  lCheckList: TCheckListBox;
+  lEdit: TEdit;
+  lForm: TForm;
+  lKind: string;
+  lKinds: TStringList;
+  lList: TListBox;
+  lMemo: TMemo;
+  lPage: TPageControl;
+  lPanel: TPanel;
+  lProvider: IAccessibilityProviderNode;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRowGrid: TStringGrid;
+  lSheet: TTabSheet;
+  lSpeedButton: TSpeedButton;
+  lStatus: TStatusBar;
+
+  procedure CheckTree(aFocusedWindow: TWinControl; const aFocusedName: string = '');
+  var
+    lFound: IAccessible;
+  begin
+    Winapi.Windows.SetFocus(aFocusedWindow.Handle);
+    Assert.AreEqual<HWND>(aFocusedWindow.Handle, GetFocus, aFocusedWindow.ClassName);
+    lFound := CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
+      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), aFocusedWindow.ClassName, aFocusedName, lKinds);
+    Assert.AreEqual(aFocusedName <> '', lFound <> nil, aFocusedName);
+  end;
+
+begin
+  if (aScenario = 'Toolbar') or (aScenario = 'InactiveToolbar') then
+  begin
+    CheckActionToolbarFocusInvariant(aScenario);
+    Exit;
+  end;
+  CheckActionMenuFocusInvariant(aScenario);
+  if aScenario <> 'Framework' then
+  begin
+    Exit;
+  end;
+  lForm := TForm.Create(nil);
+  lKinds := TStringList.Create;
+  try
+    lKinds.Sorted := True;
+    lKinds.Duplicates := dupIgnore;
+    lForm.SetBounds(80, 80, 750, 580);
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Text := 'Unrelated edit';
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.SetBounds(12, 40, 220, 170);
+    lPanel.Caption := 'Container';
+    lPage := TPageControl.Create(lForm);
+    lPage.Parent := lPanel;
+    lPage.Align := alClient;
+    lSheet := TTabSheet.Create(lForm);
+    lSheet.PageControl := lPage;
+    lSheet.Caption := 'Page';
+    lPage.ActivePage := lSheet;
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lSheet;
+    lButton.Caption := 'Windowed button';
+    lSpeedButton := TSpeedButton.Create(lForm);
+    lSpeedButton.Parent := lSheet;
+    lSpeedButton.SetBounds(12, 55, 70, 24);
+    lSpeedButton.Caption := 'Virtual button';
+    lMemo := TMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.SetBounds(250, 40, 180, 70);
+    lMemo.Lines.Add('First line');
+    lMemo.Lines.Add('Second line');
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.SetBounds(250, 120, 140, 60);
+    lList.Items.Add('First list item');
+    lList.Items.Add('Second list item');
+    lList.ItemIndex := 1;
+    lCheckList := TCheckListBox.Create(lForm);
+    lCheckList.Parent := lForm;
+    lCheckList.SetBounds(400, 120, 145, 60);
+    lCheckList.Items.Add('First checklist item');
+    lCheckList.Items.Add('Second checklist item');
+    lCheckList.ItemIndex := 0;
+    lStatus := TStatusBar.Create(lForm);
+    lStatus.Parent := lForm;
+    lStatus.SimplePanel := True;
+    lStatus.SimpleText := 'Status';
+    lCellGrid := TStringGrid.Create(lForm);
+    lCellGrid.Parent := lForm;
+    lCellGrid.SetBounds(12, 235, 200, 100);
+    lCellGrid.Options := lCellGrid.Options + [goEditing];
+    lCellGrid.Cells[1, 1] := 'VCL focus cell';
+    lRowGrid := TStringGrid.Create(lForm);
+    lRowGrid.Parent := lForm;
+    lRowGrid.SetBounds(225, 235, 200, 100);
+    lRowGrid.Options := lRowGrid.Options + [goRowSelect];
+    lRowGrid.Cells[1, 1] := 'VCL focus row';
+    lAdvGrid := TAdvStringGrid.Create(lForm);
+    lAdvGrid.Parent := lForm;
+    lAdvGrid.SetBounds(440, 235, 200, 100);
+    lAdvGrid.Cells[1, 1] := 'TMS focus cell';
+    lAdvGrid.Col := 1;
+    lAdvGrid.Row := 1;
+
+    lForm.Show;
+    lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    CheckTree(lEdit);
+    lForm.ActiveControl := nil;
+    CheckTree(lForm);
+    CheckTree(lPanel);
+    CheckTree(lPage);
+    CheckTree(lSheet);
+    CheckTree(lStatus);
+    CheckTree(lButton);
+    CheckTree(lMemo);
+    CheckTree(lList, 'Second list item');
+    CheckTree(lCheckList, 'First checklist item');
+    CheckTree(lCellGrid, 'VCL focus cell');
+    lCellGrid.EditorMode := True;
+    Assert.IsTrue(IsChild(lCellGrid.Handle, GetFocus), 'The in-place editor must have keyboard focus.');
+    Assert.IsNotNull(CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
+      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), 'Grid editor', 'VCL focus cell', lKinds));
+    lCellGrid.EditorMode := False;
+    CheckTree(lRowGrid, 'VCL focus row');
+    CheckTree(lAdvGrid, 'TMS focus cell');
+    CheckTree(lEdit);
+    for lKind in ['TAccessibilityVclFormProviderRoot', 'TAccessibilityVclControlProvider',
+      'TAccessibilityMemoProvider', 'TAccessibilityMemoLineProvider', 'TAccessibilityListBoxProvider',
+      'TAccessibilityListBoxItemProvider', 'TAccessibilityStatusBarProvider', 'TAccessibilityStringGridProvider',
+      'TAccessibilityStringGridRowProvider', 'TAccessibilityStringGridCellProvider',
+      'TAccessibilityAdvStringGridProvider', 'TAccessibilityAdvStringGridCellProvider'] do
+    begin
+      Assert.IsTrue(lKinds.IndexOf(lKind) >= 0, lKind);
+    end;
+
+    CheckStandaloneMsaaFocus(TAccessibilityProviderFactory.CreateFragment([960]), 0, 'Standalone virtual leaf');
+    CheckStandaloneMsaaFocus(TAccessibilityProviderFactory.CreateRoot([961], lPanel.Handle), lPanel.Handle,
+      'Standalone HWND root');
+  finally
+    lKinds.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaFocusDistinguishesUnfocusedLeafFromFocusedSelf;
+var
+  lAccessible: IAccessible;
+  lFocus: OleVariant;
+  lProvider: IAccessibilityProviderNode;
+begin
+  lProvider := TAccessibilityProviderFactory.CreateFragment([916]);
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider);
+  lFocus := CHILDID_SELF;
+  Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accFocus(lFocus));
+  Assert.AreEqual(varEmpty, VarType(lFocus));
+
+  lProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, True);
+  Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lFocus));
+  Assert.AreEqual(CHILDID_SELF, Integer(lFocus));
+end;
+
+procedure TAccessibilityMsaaTests.MsaaFocusReturnsSelfForFocusedFormWindow;
+var
+  lAccessible: IAccessible;
+  lFocus: OleVariant;
+  lForm: TForm;
+  lProvider: IAccessibilityProviderNode;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.Show;
+    Winapi.Windows.SetFocus(lForm.Handle);
+    Assert.AreEqual<HWND>(lForm.Handle, GetFocus, 'The form HWND must own keyboard focus.');
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider);
+
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lFocus));
+    Assert.AreEqual(CHILDID_SELF, Integer(lFocus));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaFocusTracksFocusedDescendantWindow(const aCase: string);
+var
+  lAccessible: IAccessible;
+  lContainer: TWinControl;
+  lFocus: OleVariant;
+  lFocusedControl: TWinControl;
+  lFocusedItem: IRawElementProviderFragment;
+  lFocusWindow: THandle;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lLookup: IAccessibilityVclProviderLookup;
+  lOtherForm: TForm;
+  lPageControl: TPageControl;
+  lPanel: TPanel;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderFragmentRoot;
+  lSheet: TTabSheet;
+  lStandard: IAccessible;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lContainer := lForm;
+    lOtherForm := nil;
+    lGrid := nil;
+    if (aCase = 'Panel') or (aCase = 'Unrelated') then
+    begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Parent := lForm;
+      lPanel.Caption := 'Focus container';
+      lContainer := lPanel;
+    end else if aCase = 'TabSheet' then
+    begin
+      lPageControl := TPageControl.Create(lForm);
+      lPageControl.Parent := lForm;
+      lSheet := TTabSheet.Create(lForm);
+      lSheet.PageControl := lPageControl;
+      lSheet.Caption := 'Focus page';
+      lPageControl.ActivePage := lSheet;
+      lContainer := lSheet;
+    end;
+
+    if (aCase = 'Panel') or (aCase = 'TabSheet') then
+    begin
+      lFocusedControl := TButton.Create(lForm);
+      lFocusedControl.Parent := lContainer;
+    end else if (aCase = 'NoRows') or (aCase = 'Scrolled') then
+    begin
+      lGrid := TStringGrid.Create(lForm);
+      lGrid.Parent := lForm;
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      lGrid.FixedRows := 0;
+      if aCase = 'NoRows' then
+      begin
+        // VCL clamps RowCount to one. Make its only row inaccessible through the viewport.
+        lGrid.RowCount := 1;
+        lGrid.RowHeights[0] := 0;
+      end else begin
+        lGrid.RowCount := 32;
+        lGrid.Row := 1;
+        lGrid.TopRow := 20;
+      end;
+      lFocusedControl := lGrid;
+    end else if aCase = 'ComboBox' then
+    begin
+      lFocusedControl := TComboBox.Create(lForm);
+      TComboBox(lFocusedControl).Style := csDropDownList;
+      lFocusedControl.Parent := lForm;
+    end else begin
+      if aCase = 'OtherForm' then
+      begin
+        lOtherForm := TForm.Create(lForm);
+        lFocusedControl := TEdit.Create(lOtherForm);
+        lFocusedControl.Parent := lOtherForm;
+      end else begin
+        lFocusedControl := TEdit.Create(lForm);
+        lFocusedControl.Parent := lForm;
+      end;
+    end;
+
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    if lOtherForm <> nil then
+    begin
+      lOtherForm.Show;
+    end;
+    Winapi.Windows.SetFocus(lFocusedControl.Handle);
+    Assert.AreEqual<HWND>(lFocusedControl.Handle, GetFocus);
+    if lOtherForm <> nil then
+    begin
+      Assert.AreEqual<HWND>(lOtherForm.Handle, GetActiveWindow);
+    end;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.IsTrue(Supports(lFormProvider, IAccessibilityVclProviderLookup, lLookup));
+    if lGrid <> nil then
+    begin
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lProvider));
+      Assert.IsTrue(Supports(lProvider, IRawElementProviderFragmentRoot, lRoot));
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocusedItem));
+      Assert.IsNull(lFocusedItem, 'The focused grid must have no accessible current item.');
+      Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGrid.Handle, OBJID_CLIENT,
+        IID_IAccessible, lAccessible));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lFocus));
+      Assert.AreEqual(CHILDID_SELF, Integer(lFocus));
+    end;
+    if lContainer = lForm then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, OBJID_CLIENT,
+        IID_IAccessible, lAccessible));
+    end else begin
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lContainer, lProvider),
+        'The semantic tree must expose the queried container.');
+      lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    end;
+
+    lFocus := CHILDID_SELF;
+    if (aCase = 'Unrelated') or (aCase = 'OtherForm') then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accFocus(lFocus));
+      Assert.AreEqual(varEmpty, VarType(lFocus));
+      Exit;
+    end;
+
+    Assert.IsTrue(IsChild(lContainer.Handle, lFocusedControl.Handle));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lFocusedControl.Handle, OBJID_WINDOW,
+      IID_IAccessible, lStandard));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accFocus(lFocus),
+      'MSAA must report the focused descendant window.');
+    Assert.AreEqual(varDispatch, VarType(lFocus));
+    Assert.AreEqual(AccessibleRole(lStandard), AccessibleRole(IDispatch(lFocus) as IAccessible));
+    lFocusWindow := 0;
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(IDispatch(lFocus) as IAccessible, lFocusWindow));
+    Assert.AreEqual<THandle>(lFocusedControl.Handle, lFocusWindow);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
 procedure TAccessibilityMsaaTests.MsaaFocusReturnsCurrentStringGridCell;
 var
   lAccessible: IAccessible;
@@ -1573,9 +2625,9 @@ begin
     lGrid.Cells[1, 2] := 'Contoso';
     lGrid.Col := 1;
     lGrid.Row := 2;
-    lForm.ActiveControl := lGrid;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lGridFragment := FirstChild(FragmentFromProvider(lProvider));

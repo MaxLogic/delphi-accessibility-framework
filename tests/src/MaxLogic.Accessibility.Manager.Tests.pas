@@ -26,6 +26,12 @@ type
     feTabControlChild, feFrameChild, feOwnedTabControl, feStockTabControl, fePageControl,
     feStringGrid, feAdvStringGrid, feStaticText, feActionToolBar, feDrawGrid);
 
+  TGridRecreationTrigger = (grGrid, grParent, grForm, grMouse, grKey, grEnter, grEditorOpen, grNested,
+    grRepeated);
+  TGridRecreationFocus = (gfGrid, gfEdit, gfNone);
+
+  TGridRecreationTarget = (gtGridA, gtGridB, gtPanelA, gtPanelB, gtForm, gtPopupOwner, gtNested, gtRepeated);
+
   [TestFixture]
   [Category('AccessibilityManager')]
   TAccessibilityManagerTests = class
@@ -385,6 +391,137 @@ type
     [Test]
     [Category('AccessibilityManager,WindowHandleRecreation,ControlWindowRecreationRetainsProviderBehaviorAndTeardownSafety')]
     procedure ControlWindowRecreationRetainsProviderBehaviorAndTeardownSafety;
+    [Test]
+    [Category('AccessibilityManager,WindowHandleRecreation,WindowRoots,HostedGridHandleGap')]
+    [TestCase('VCL cells', 'False,False,False')]
+    [TestCase('VCL rows', 'False,True,False')]
+    [TestCase('TMS cells', 'True,False,False')]
+    [TestCase('VCL cells during parent recreation', 'False,False,True')]
+    [TestCase('TMS cells during parent recreation', 'True,False,True')]
+    procedure HostedGridKeepsSemanticItemsBetweenWindowHandles(aUseTms, aRowSelect, aRecreateParent: Boolean);
+    [Test]
+    [Category('WindowRoots,WindowHandleRecreation,ManagerFocusRouting')]
+    [TestCase('VCL cell', 'False,False,False,False')]
+    [TestCase('VCL row', 'False,True,False,False')]
+    [TestCase('TMS cell', 'True,False,False,False')]
+    [TestCase('VCL editor open', 'False,False,True,False')]
+    [TestCase('TMS editor open', 'True,False,True,False')]
+    [TestCase('VCL mouse callback', 'False,False,False,True')]
+    [TestCase('TMS mouse callback', 'True,False,False,True')]
+    procedure HostedGridRecreationPublishesOneFocusedItem(aUseTms, aRowSelect, aEditorOpen,
+      aMouseCallback: Boolean);
+    [Test]
+    [Category('WindowHandleRecreation,HostedGridRecreationMatrix')]
+    [TestCase('VCL Grid from Grid', 'False,grGrid,gfGrid')]
+    [TestCase('VCL Grid from Edit', 'False,grGrid,gfEdit')]
+    [TestCase('VCL Grid from None', 'False,grGrid,gfNone')]
+    [TestCase('VCL Parent from Grid', 'False,grParent,gfGrid')]
+    [TestCase('VCL Parent from Edit', 'False,grParent,gfEdit')]
+    [TestCase('VCL Parent from None', 'False,grParent,gfNone')]
+    [TestCase('VCL Form from Grid', 'False,grForm,gfGrid')]
+    [TestCase('VCL Form from Edit', 'False,grForm,gfEdit')]
+    [TestCase('VCL Form from None', 'False,grForm,gfNone')]
+    [TestCase('VCL Mouse from Grid', 'False,grMouse,gfGrid')]
+    [TestCase('VCL Mouse from Edit', 'False,grMouse,gfEdit')]
+    [TestCase('VCL Mouse from None', 'False,grMouse,gfNone')]
+    [TestCase('VCL Key from Grid', 'False,grKey,gfGrid')]
+    [TestCase('VCL Key from Edit', 'False,grKey,gfEdit')]
+    [TestCase('VCL Key from None', 'False,grKey,gfNone')]
+    [TestCase('VCL Enter from Grid', 'False,grEnter,gfGrid')]
+    [TestCase('VCL Enter from Edit', 'False,grEnter,gfEdit')]
+    [TestCase('VCL Enter from None', 'False,grEnter,gfNone')]
+    [TestCase('VCL EditorOpen from Grid', 'False,grEditorOpen,gfGrid')]
+    [TestCase('VCL EditorOpen from Edit', 'False,grEditorOpen,gfEdit')]
+    [TestCase('VCL EditorOpen from None', 'False,grEditorOpen,gfNone')]
+    [TestCase('VCL Nested from Grid', 'False,grNested,gfGrid')]
+    [TestCase('VCL Nested from Edit', 'False,grNested,gfEdit')]
+    [TestCase('VCL Nested from None', 'False,grNested,gfNone')]
+    [TestCase('VCL Repeated from Grid', 'False,grRepeated,gfGrid')]
+    [TestCase('VCL Repeated from Edit', 'False,grRepeated,gfEdit')]
+    [TestCase('VCL Repeated from None', 'False,grRepeated,gfNone')]
+    [TestCase('TMS Grid from Grid', 'True,grGrid,gfGrid')]
+    [TestCase('TMS Grid from Edit', 'True,grGrid,gfEdit')]
+    [TestCase('TMS Grid from None', 'True,grGrid,gfNone')]
+    [TestCase('TMS Parent from Grid', 'True,grParent,gfGrid')]
+    [TestCase('TMS Parent from Edit', 'True,grParent,gfEdit')]
+    [TestCase('TMS Parent from None', 'True,grParent,gfNone')]
+    [TestCase('TMS Form from Grid', 'True,grForm,gfGrid')]
+    [TestCase('TMS Form from Edit', 'True,grForm,gfEdit')]
+    [TestCase('TMS Form from None', 'True,grForm,gfNone')]
+    [TestCase('TMS Mouse from Grid', 'True,grMouse,gfGrid')]
+    [TestCase('TMS Mouse from Edit', 'True,grMouse,gfEdit')]
+    [TestCase('TMS Mouse from None', 'True,grMouse,gfNone')]
+    [TestCase('TMS Key from Grid', 'True,grKey,gfGrid')]
+    [TestCase('TMS Key from Edit', 'True,grKey,gfEdit')]
+    [TestCase('TMS Key from None', 'True,grKey,gfNone')]
+    [TestCase('TMS Enter from Grid', 'True,grEnter,gfGrid')]
+    [TestCase('TMS Enter from Edit', 'True,grEnter,gfEdit')]
+    [TestCase('TMS Enter from None', 'True,grEnter,gfNone')]
+    [TestCase('TMS EditorOpen from Grid', 'True,grEditorOpen,gfGrid')]
+    [TestCase('TMS EditorOpen from Edit', 'True,grEditorOpen,gfEdit')]
+    [TestCase('TMS EditorOpen from None', 'True,grEditorOpen,gfNone')]
+    [TestCase('TMS Nested from Grid', 'True,grNested,gfGrid')]
+    [TestCase('TMS Nested from Edit', 'True,grNested,gfEdit')]
+    [TestCase('TMS Nested from None', 'True,grNested,gfNone')]
+    [TestCase('TMS Repeated from Grid', 'True,grRepeated,gfGrid')]
+    [TestCase('TMS Repeated from Edit', 'True,grRepeated,gfEdit')]
+    [TestCase('TMS Repeated from None', 'True,grRepeated,gfNone')]
+    procedure HostedGridRecreationSettlesOnCurrentItem(aUseTms: Boolean;
+      aTrigger: TGridRecreationTrigger; aFocus: TGridRecreationFocus);
+    [Test]
+    [Category('WindowHandleRecreation,HostedGridRecreationMatrix')]
+    [TestCase('VCL GridA', 'False,gtGridA')]
+    [TestCase('VCL GridB', 'False,gtGridB')]
+    [TestCase('VCL PanelA', 'False,gtPanelA')]
+    [TestCase('VCL PanelB', 'False,gtPanelB')]
+    [TestCase('VCL Form', 'False,gtForm')]
+    [TestCase('VCL PopupOwner', 'False,gtPopupOwner')]
+    [TestCase('VCL Nested', 'False,gtNested')]
+    [TestCase('VCL Repeated', 'False,gtRepeated')]
+    [TestCase('TMS GridA', 'True,gtGridA')]
+    [TestCase('TMS GridB', 'True,gtGridB')]
+    [TestCase('TMS PanelA', 'True,gtPanelA')]
+    [TestCase('TMS PanelB', 'True,gtPanelB')]
+    [TestCase('TMS Form', 'True,gtForm')]
+    [TestCase('TMS PopupOwner', 'True,gtPopupOwner')]
+    [TestCase('TMS Nested', 'True,gtNested')]
+    [TestCase('TMS Repeated', 'True,gtRepeated')]
+    procedure HostedGridRecreationTracksEachReplacedWindow(aUseTms: Boolean; aTarget: TGridRecreationTarget);
+    [Test]
+    [Category('WindowHandleRecreation,HostedGridDeferredFocus')]
+    [TestCase('VCL modal key', 'False,0')]
+    [TestCase('TMS modal key', 'True,0')]
+    [TestCase('VCL modal double click', 'False,1')]
+    [TestCase('TMS modal double click', 'True,1')]
+    [TestCase('VCL embedded form', 'False,2')]
+    [TestCase('TMS embedded form', 'True,2')]
+    [TestCase('VCL frame', 'False,3')]
+    [TestCase('TMS frame', 'True,3')]
+    [TestCase('VCL raising dispatch', 'False,4')]
+    [TestCase('TMS raising dispatch', 'True,4')]
+    [TestCase('VCL destroy grid', 'False,5')]
+    [TestCase('TMS destroy grid', 'True,5')]
+    [TestCase('VCL destroy form', 'False,6')]
+    [TestCase('TMS destroy form', 'True,6')]
+    [TestCase('VCL uninstall', 'False,7')]
+    [TestCase('TMS uninstall', 'True,7')]
+    [TestCase('VCL pump during recreation', 'False,8')]
+    [TestCase('TMS pump during recreation', 'True,8')]
+    [TestCase('VCL pump after replacement focus', 'False,9')]
+    [TestCase('TMS pump after replacement focus', 'True,9')]
+    [TestCase('VCL raising publication', 'False,10')]
+    [TestCase('TMS raising publication', 'True,10')]
+    [TestCase('VCL application message', 'False,11')]
+    [TestCase('TMS application message', 'True,11')]
+    [TestCase('VCL swallowed check then Right', 'False,12')]
+    [TestCase('TMS swallowed check then Right', 'True,12')]
+    [TestCase('VCL swallowed check then entry', 'False,13')]
+    [TestCase('TMS swallowed check then entry', 'True,13')]
+    [TestCase('VCL swallowed check then click', 'False,14')]
+    [TestCase('TMS swallowed check then click', 'True,14')]
+    [TestCase('VCL late check', 'False,15')]
+    [TestCase('TMS late check', 'True,15')]
+    procedure HostedGridDeferredFocusChecksReplacement(aUseTms: Boolean; aScenario: Integer);
     [Test]
     [Category('AccessibilityManager,WindowHandleRecreation')]
     procedure FormRecreationIsSafeWhenAChildIsDestroyedDuringTheTransaction;
@@ -948,6 +1085,7 @@ type
     function LastNotificationText: string;
     function PreviousNotificationText: string;
     procedure RecordNotificationTexts(aTexts: TList<string>);
+    procedure RecordFocusProviders(aProviders: TList<IRawElementProviderSimple>);
     procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
     function WatchedFocusCalls: Integer;
     function LastWParam: WPARAM;
@@ -991,6 +1129,7 @@ type
     fLastNotificationProvider: IRawElementProviderSimple;
     fLastNotificationText: string;
     fPreviousNotificationText: string;
+    fRecordedFocusProviders: TList<IRawElementProviderSimple>;
     fRecordedNotificationTexts: TList<string>;
     fWatchedFocusProvider: IRawElementProviderSimple;
     fWatchedFocusCalls: Integer;
@@ -1030,6 +1169,7 @@ type
     function LastNotificationText: string;
     function PreviousNotificationText: string;
     procedure RecordNotificationTexts(aTexts: TList<string>);
+    procedure RecordFocusProviders(aProviders: TList<IRawElementProviderSimple>);
     procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
     function WatchedFocusCalls: Integer;
     function LabeledByPropertyChangedCalls: Integer;
@@ -1045,7 +1185,7 @@ type
     function NotificationCalls: Integer;
     function PropertyChangedCalls: Integer;
     function ReturnedProvider: IRawElementProviderSimple;
-    function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
+    function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT; virtual;
     function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
       const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
     function RaiseNotification(const aProvider: IRawElementProviderSimple; aNotificationKind: NotificationKind;
@@ -1454,13 +1594,25 @@ type
 
   TRecreateHandleProbeStringGrid = class(TStringGrid)
   private
+    fAfterDestroyWnd: TProc;
     fObservedCreateHwnd: HWND;
     fProvider: IRawElementProviderSimple;
   protected
+    procedure DestroyWnd; override;
     procedure WndProc(var aMessage: TMessage); override;
   public
+    property AfterDestroyWnd: TProc read fAfterDestroyWnd write fAfterDestroyWnd;
     property ObservedCreateHwnd: HWND read fObservedCreateHwnd;
     property Provider: IRawElementProviderSimple read fProvider write fProvider;
+  end;
+
+  TRecreateHandleProbeAdvStringGrid = class(TAdvStringGrid)
+  private
+    fAfterDestroyWnd: TProc;
+  protected
+    procedure DestroyWnd; override;
+  public
+    property AfterDestroyWnd: TProc read fAfterDestroyWnd write fAfterDestroyWnd;
   end;
 
   TNativeAccessibleProbeControl = class(TCustomControl)
@@ -1573,7 +1725,70 @@ type
     fCalls: Integer;
   public
     procedure MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
+    procedure RecreateOnMouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
     procedure RejectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+  end;
+
+  TGridRecreationProbe = class
+  private
+    fGrid: TStringGrid;
+    fPrior: TWndMethod;
+    fRecreations: Integer;
+    procedure RecreateGrid;
+  public
+    procedure Enter(aSender: TObject);
+    procedure MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
+    procedure SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+    procedure WindowProc(var aMessage: TMessage);
+  end;
+
+  TGridRecreationMatrixProbe = class
+  public
+    Target: TWinControl;
+    GridWithScrollBars: TStringGrid;
+    NestedGrid: TStringGrid;
+    Prior: TWndMethod;
+    AfterRun: TProc;
+    Runs: Integer;
+    procedure Run;
+    procedure SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+    procedure Enter(aSender: TObject);
+    procedure KeyDown(aSender: TObject; var aKey: Word; aShift: TShiftState);
+    procedure MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState; aX, aY: Integer);
+    procedure WindowProc(var aMessage: TMessage);
+  end;
+
+  IDeferredGridTestApi = interface(IManagerTestUiaApi)
+    ['{DA3F994B-86C6-4BAE-A60A-AC30412A198D}']
+    procedure FailNextFocus;
+  end;
+
+  TDeferredGridTestApi = class(TManagerTestUiaApi, IDeferredGridTestApi)
+  private
+    fFailNextFocus: Boolean;
+  public
+    procedure FailNextFocus;
+    function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT; override;
+  end;
+
+  TDeferredGridFocusProbe = class
+  public
+    Dialog: TForm;
+    Timer: TTimer;
+    ModalBody: TProc;
+    AfterCreate: TProc;
+    AfterFocus: TProc;
+    Prior: TWndMethod;
+    Failure: string;
+    SwallowedMessage: UINT;
+    SwallowedCount: Integer;
+    procedure FilterMessage(var aMessage: TMsg; var aHandled: Boolean);
+    procedure CaptureDeliveryException(aSender: TObject; aError: Exception);
+    procedure GridWindowProc(var aMessage: TMessage);
+    procedure ModalTimer(aSender: TObject);
+    procedure OpenModal(aSender: TObject);
+    procedure OpenModalOnKey(aSender: TObject; var aKey: Word; aShift: TShiftState);
+    procedure RaiseAfterRecreation(var aMessage: TMessage);
   end;
 
   TFocusTransitionProbe = class
@@ -2481,6 +2696,24 @@ begin
   if Assigned(fPrior) then
   begin
     fPrior(aMessage);
+  end;
+end;
+
+procedure TRecreateHandleProbeAdvStringGrid.DestroyWnd;
+begin
+  inherited DestroyWnd;
+  if Assigned(fAfterDestroyWnd) then
+  begin
+    fAfterDestroyWnd;
+  end;
+end;
+
+procedure TRecreateHandleProbeStringGrid.DestroyWnd;
+begin
+  inherited DestroyWnd;
+  if Assigned(fAfterDestroyWnd) then
+  begin
+    fAfterDestroyWnd;
   end;
 end;
 
@@ -3671,12 +3904,21 @@ begin
   Result := fReturnedProvider;
 end;
 
+procedure TManagerTestUiaApi.RecordFocusProviders(aProviders: TList<IRawElementProviderSimple>);
+begin
+  fRecordedFocusProviders := aProviders;
+end;
+
 function TManagerTestUiaApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
   Inc(fEventCalls);
   fLastEventProvider := aProvider;
   fLastEventId := aEventId;
+  if (fRecordedFocusProviders <> nil) and (aEventId = UIA_AutomationFocusChangedEventId) then
+  begin
+    fRecordedFocusProviders.Add(aProvider);
+  end;
   if (fWatchedFocusProvider <> nil) and (aProvider = fWatchedFocusProvider) and
     (aEventId = UIA_AutomationFocusChangedEventId) then
   begin
@@ -8372,6 +8614,1522 @@ begin
   end;
 end;
 
+procedure TAccessibilityManagerTests.HostedGridKeepsSemanticItemsBetweenWindowHandles(aUseTms, aRowSelect,
+  aRecreateParent: Boolean);
+var
+  i: Integer;
+  lAccessible: IAccessible;
+  lAfter: IAccessible;
+  lApi: IManagerTestUiaApi;
+  lBounds: UiaRect;
+  lChild: IDispatch;
+  lChildCount: Integer;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lEdit: TEdit;
+  lEvents: Integer;
+  lGap: TProc;
+  lGapCalls: Integer;
+  lHost: IRawElementProviderSimple;
+  lHostCalls: Integer;
+  lGrid: TStringGrid;
+  lHit: IRawElementProviderFragment;
+  lItemDirection: NavigateDirection;
+  lSiblingDirection: NavigateDirection;
+  lGridPattern: IGridProvider;
+  lGridFragment: IRawElementProviderFragment;
+  lGridProvider: IRawElementProviderSimple;
+  lHwnd: HWND;
+  lItem: IRawElementProviderFragment;
+  lLookup: IAccessibilityVclProviderLookup;
+  lSecondItem: IRawElementProviderFragment;
+  lCell: IRawElementProviderSimple;
+  lOleWindow: IOleWindow;
+  lPanel: TPanel;
+  lPanelProvider: IRawElementProviderSimple;
+  lOldHwnd: HWND;
+  lRecreateTarget: TWinControl;
+  lReturnCalls: Integer;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRuntimeId: PSafeArray;
+  lSemanticParent: IRawElementProviderFragment;
+  lValue: OleVariant;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    if aUseTms then
+    begin
+      lGrid := TRecreateHandleProbeAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TRecreateHandleProbeStringGrid.Create(lForm);
+    end;
+    lRecreateTarget := lGrid;
+    if aRecreateParent then
+    begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Caption := 'Grid container';
+      lPanel.Parent := lForm;
+      lPanel.SetBounds(0, 0, 260, 110);
+      lGrid.Parent := lPanel;
+      lRecreateTarget := lPanel;
+    end else begin
+      lGrid.Parent := lForm;
+    end;
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := 120;
+    lForm.ActiveControl := lEdit;
+    lGrid.SetBounds(0, 0, 250, 100);
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 0;
+    lGrid.Cells[0, 0] := 'First cell';
+    lGrid.Cells[0, 1] := 'Next row';
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.Show;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.IsTrue(lGrid.HandleAllocated);
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.AreEqual<LRESULT>(2468, SendMessage(lGrid.Handle, WM_GETOBJECT, 0, UiaRootObjectId));
+    lGridProvider := lApi.ReturnedProvider;
+    lGridFragment := FragmentFromSimple(lGridProvider);
+    lSemanticParent := FragmentFromSimple(lFormProvider);
+    if aRecreateParent then
+    begin
+      Assert.IsTrue(Supports(lFormProvider, IAccessibilityVclProviderLookup, lLookup));
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lRecreateTarget, lPanelProvider));
+      lSemanticParent := FragmentFromSimple(lPanelProvider);
+    end;
+    lItemDirection := NavigateDirection_FirstChild;
+    lSiblingDirection := NavigateDirection_NextSibling;
+    if aRowSelect then
+    begin
+      lItemDirection := NavigateDirection_LastChild;
+      lSiblingDirection := NavigateDirection_PreviousSibling;
+    end;
+    lItem := NavigateFragment(lGridFragment, lItemDirection);
+    Assert.IsNotNull(lItem);
+    if aRowSelect then
+    begin
+      Assert.AreEqual('TStringGridRow', ProviderStringProperty(lItem, UIA_ClassNamePropertyId));
+    end;
+    lSecondItem := NavigateFragment(lItem, lSiblingDirection);
+    Assert.IsNotNull(lSecondItem);
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    lAccessible := RepeatedMsaaAccessibleFromControl(lGrid);
+    Assert.IsTrue(Supports(lAccessible, IOleWindow, lOleWindow));
+    lEvents := lApi.EventCalls;
+    lGapCalls := 0;
+    lGap :=
+      procedure
+      begin
+        Inc(lGapCalls);
+        Assert.IsFalse(lGrid.HandleAllocated);
+        Assert.IsFalse(IsWindow(lOldHwnd));
+        Assert.AreEqual<LRESULT>(0, SendMessage(lOldHwnd, WM_GETOBJECT, 0, UiaRootObjectId));
+        Assert.AreEqual<LRESULT>(0, SendMessage(lOldHwnd, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+        Assert.IsNull(lApi.ReturnedProvider, 'The old UIA HWND mapping must already have been released.');
+        Assert.AreEqual(lReturnCalls + 1, lApi.ReturnCalls);
+        Assert.AreEqual(S_FALSE, lGridProvider.Get_HostRawElementProvider(lHost));
+        Assert.IsNull(lHost);
+        Assert.AreEqual(lHostCalls, lApi.HostCalls, 'Host lookup must not query the old HWND.');
+
+        Assert.AreEqual(S_OK, lGridFragment.GetRuntimeId(lRuntimeId));
+        try
+          Assert.IsTrue(lRuntimeId <> nil, 'A grid without an HWND needs a semantic runtime ID.');
+        finally
+          if lRuntimeId <> nil then
+          begin
+            SafeArrayDestroy(lRuntimeId);
+          end;
+        end;
+        Assert.IsTrue(NavigateFragment(lGridFragment, NavigateDirection_Parent) =
+          lSemanticParent, 'A grid without an HWND needs its semantic parent.');
+        Assert.AreEqual(S_OK, lItem.Get_FragmentRoot(lRoot));
+        Assert.IsTrue(Supports(lRoot, IRawElementProviderSimple) and
+          (lRoot as IRawElementProviderSimple = lFormProvider));
+
+        Assert.IsTrue(NavigateFragment(lGridFragment, lItemDirection) = lItem);
+        Assert.IsTrue(NavigateFragment(lItem, lSiblingDirection) = lSecondItem);
+        Assert.IsFalse(lGrid.HandleAllocated, 'Sibling navigation must not recreate the HWND.');
+        Assert.AreEqual(S_OK, lGridPattern.GetItem(0, 0, lCell));
+        Assert.IsNotNull(lCell);
+        Assert.IsFalse(lGrid.HandleAllocated, 'Grid.GetItem must not recreate the HWND.');
+        Assert.AreEqual(S_OK, lCell.GetPropertyValue(UIA_IsOffscreenPropertyId, lValue));
+        Assert.IsFalse(lGrid.HandleAllocated, 'IsOffscreen must not recreate the HWND.');
+        Assert.IsTrue(Boolean(lValue), 'A cell without a window is offscreen.');
+        Assert.AreEqual(S_OK, lCell.GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+        Assert.IsFalse(lGrid.HandleAllocated, 'HasKeyboardFocus must not recreate the HWND.');
+        Assert.IsFalse(Boolean(lValue), 'A cell without a window has no keyboard focus.');
+        Assert.AreEqual(S_OK, lItem.Get_BoundingRectangle(lBounds));
+        Assert.AreEqual<Double>(0, lBounds.Width);
+        Assert.AreEqual(S_OK, lGridFragment.Get_BoundingRectangle(lBounds));
+        Assert.AreEqual<Double>(0, lBounds.Width);
+        Assert.AreEqual(S_OK, (lGridProvider as IRawElementProviderFragmentRoot)
+          .ElementProviderFromPoint(0, 0, lHit));
+        Assert.IsNull(lHit);
+        Assert.IsFalse(lGrid.HandleAllocated, 'Geometry and hit testing must not recreate the HWND.');
+        Assert.AreEqual(S_OK, lAccessible.Get_accChildCount(lChildCount));
+        Assert.IsTrue(lChildCount > 0);
+        if aRowSelect then
+        begin
+          Assert.AreEqual(S_OK, lAccessible.Get_accChild(lChildCount, lChild));
+        end else begin
+          Assert.AreEqual(S_OK, lAccessible.Get_accChild(1, lChild));
+        end;
+        Assert.IsNotNull(lChild);
+        Assert.AreEqual(E_FAIL, lOleWindow.GetWindow(lHwnd));
+        Assert.AreEqual<HWND>(0, lHwnd, 'A retained wrapper must never identify the destroyed window.');
+        Assert.IsFalse(lGrid.HandleAllocated, 'Accessibility queries must not recreate the HWND.');
+      end;
+    for i := 1 to 2 do
+    begin
+      lOldHwnd := lGrid.Handle;
+      Assert.AreEqual(S_FALSE, lGridProvider.Get_HostRawElementProvider(lHost));
+      Assert.AreEqual<HWND>(lOldHwnd, lApi.LastHostHwnd);
+      lHostCalls := lApi.HostCalls;
+      lReturnCalls := lApi.ReturnCalls;
+      if aUseTms then
+      begin
+        TRecreateHandleProbeAdvStringGrid(lGrid).AfterDestroyWnd := lGap;
+      end else begin
+        TRecreateHandleProbeStringGrid(lGrid).AfterDestroyWnd := lGap;
+      end;
+      try
+        TWinControlAccess(lRecreateTarget).RecreateWnd;
+      finally
+        if aUseTms then
+        begin
+          TRecreateHandleProbeAdvStringGrid(lGrid).AfterDestroyWnd := nil;
+        end else begin
+          TRecreateHandleProbeStringGrid(lGrid).AfterDestroyWnd := nil;
+        end;
+      end;
+
+      Assert.AreEqual(i, lGapCalls);
+      Assert.AreEqual(lEvents, lApi.EventCalls, 'Recreating an unfocused grid must not publish focus.');
+      Assert.IsTrue(lGrid.HandleAllocated);
+      Assert.AreNotEqual<HWND>(lOldHwnd, lGrid.Handle);
+      Assert.IsFalse(IsWindow(lOldHwnd));
+      Assert.AreEqual<LRESULT>(0, SendMessage(lOldHwnd, WM_GETOBJECT, 0, UiaRootObjectId));
+      Assert.AreEqual<LRESULT>(0, SendMessage(lOldHwnd, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+
+      Assert.AreEqual<LRESULT>(2468, SendMessage(lGrid.Handle, WM_GETOBJECT, 0, UiaRootObjectId));
+      Assert.IsTrue(lApi.ReturnedProvider = lGridProvider);
+      Assert.AreEqual(S_FALSE, lGridProvider.Get_HostRawElementProvider(lHost));
+      Assert.AreEqual(lHostCalls + 1, lApi.HostCalls);
+      Assert.AreEqual<HWND>(lGrid.Handle, lApi.LastHostHwnd);
+      Assert.AreEqual(S_OK, lGridFragment.GetRuntimeId(lRuntimeId));
+      Assert.IsTrue(lRuntimeId = nil, 'The replacement HWND supplies the hosted runtime ID again.');
+      Assert.IsNull(NavigateFragment(lGridFragment, NavigateDirection_Parent));
+      Assert.AreEqual(S_OK, lItem.Get_FragmentRoot(lRoot));
+      Assert.IsTrue(Supports(lRoot, IRawElementProviderSimple) and
+        (lRoot as IRawElementProviderSimple = lGridProvider));
+      Assert.IsTrue(NavigateFragment(lGridFragment, lItemDirection) = lItem);
+
+      lAfter := RepeatedMsaaAccessibleFromControl(lGrid);
+      Assert.IsTrue(SameAccessibleIdentity(lAfter, lAccessible));
+      Assert.AreEqual(S_OK, lOleWindow.GetWindow(lHwnd));
+      Assert.AreEqual<HWND>(lGrid.Handle, lHwnd);
+      Assert.AreEqual(S_OK, lAfter.Get_accChildCount(lChildCount));
+      if aRowSelect then
+      begin
+        Assert.AreEqual(S_OK, lAfter.Get_accChild(lChildCount, lChild));
+      end else begin
+        Assert.AreEqual(S_OK, lAfter.Get_accChild(1, lChild));
+      end;
+      Assert.IsNotNull(lChild);
+    end;
+
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lGridFragment.Get_FragmentRoot(lRoot));
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lItem.Get_FragmentRoot(lRoot));
+    Assert.AreEqual(E_FAIL, lOleWindow.GetWindow(lHwnd));
+    Assert.AreEqual<HWND>(0, lHwnd);
+  finally
+    ResetManager;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridRecreationPublishesOneFocusedItem(aUseTms, aRowSelect,
+  aEditorOpen, aMouseCallback: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lEventCount: Integer;
+  lFocus: IRawElementProviderFragment;
+  lGridRoot: IRawElementProviderFragmentRoot;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lItemClass: string;
+  lNotificationCount: Integer;
+  lOldHwnd: HWND;
+  lPoint: LPARAM;
+  lProbe: TGridClickProbe;
+  lRect: TRect;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lProbe := nil;
+  try
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+      lItemClass := 'TAdvStringGridCell';
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+      lItemClass := 'TStringGridCell';
+    end;
+    lGrid.Parent := lForm;
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 0;
+    lGrid.Cells[0, 0] := 'Current item';
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      lItemClass := 'TStringGridRow';
+    end;
+    if aEditorOpen then
+    begin
+      lGrid.Options := lGrid.Options + [goEditing];
+    end;
+    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    lGrid.SetFocus;
+    lOldHwnd := lGrid.Handle;
+    Assert.AreEqual<HWND>(lOldHwnd, GetFocus);
+    if aEditorOpen then
+    begin
+      lGrid.EditorMode := True;
+      Assert.IsTrue(lGrid.EditorMode);
+      Assert.IsTrue(IsChild(lOldHwnd, GetFocus), 'The editor must have native keyboard focus before recreation.');
+    end;
+    lEventCount := lApi.EventCalls;
+    lNotificationCount := lApi.NotificationCalls;
+
+    if aMouseCallback then
+    begin
+      lProbe := TGridClickProbe.Create;
+      lGrid.OnMouseDown := lProbe.RecreateOnMouseDown;
+      lRect := lGrid.CellRect(lGrid.Col, lGrid.Row);
+      lPoint := MakeLParam((lRect.Left + lRect.Right) div 2, (lRect.Top + lRect.Bottom) div 2);
+      try
+        lGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+      finally
+        lGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+      end;
+    end else begin
+      TWinControlAccess(lGrid).RecreateWnd;
+    end;
+
+    Application.ProcessMessages;
+    Assert.IsTrue(lGrid.HandleAllocated);
+    Assert.AreNotEqual<HWND>(lOldHwnd, lGrid.Handle);
+    if aEditorOpen then
+    begin
+      Assert.AreEqual<HWND>(0, GetFocus);
+      Assert.AreEqual(lEventCount, lApi.EventCalls);
+    end else begin
+      Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+      Assert.AreEqual(lEventCount + 1, lApi.EventCalls);
+      Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+      Assert.AreEqual(lItemClass, ProviderStringProperty(FragmentFromSimple(lApi.LastEventProvider),
+        UIA_ClassNamePropertyId));
+      Assert.AreEqual<LRESULT>(2468, SendMessage(lGrid.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+      Assert.IsTrue(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lGridRoot));
+      Assert.AreEqual(S_OK, lGridRoot.GetFocus(lFocus));
+      Assert.IsTrue(lFocus = FragmentFromSimple(lApi.LastEventProvider));
+    end;
+    Assert.AreEqual(lNotificationCount, lApi.NotificationCalls);
+  finally
+    ResetManager;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TGridRecreationProbe.RecreateGrid;
+begin
+  if fRecreations = 0 then
+  begin
+    Inc(fRecreations);
+    TWinControlAccess(fGrid).RecreateWnd;
+  end;
+end;
+
+procedure TGridRecreationProbe.Enter(aSender: TObject);
+begin
+  RecreateGrid;
+end;
+
+procedure TGridRecreationProbe.MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState;
+  aX, aY: Integer);
+begin
+  RecreateGrid;
+end;
+
+procedure TGridRecreationProbe.SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  RecreateGrid;
+end;
+
+procedure TGridRecreationProbe.WindowProc(var aMessage: TMessage);
+var
+  lOldHwnd: HWND;
+begin
+  fPrior(aMessage);
+  if aMessage.Msg = CM_RECREATEWND then
+  begin
+    Assert.IsTrue(fGrid.HandleAllocated);
+    lOldHwnd := fGrid.Handle;
+    RecreateGrid;
+    Assert.AreNotEqual<HWND>(lOldHwnd, fGrid.Handle, 'The nested call must replace the grid window again.');
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridRecreationSettlesOnCurrentItem(aUseTms: Boolean;
+  aTrigger: TGridRecreationTrigger; aFocus: TGridRecreationFocus);
+const
+  cGridClass: array[Boolean] of string = ('TStringGrid', 'TAdvStringGrid');
+var
+  lApi: IManagerTestUiaApi;
+  lEdit: TEdit;
+  lEditorWindow: HWND;
+  lEvents: TList<IRawElementProviderSimple>;
+  lFocusBefore: HWND;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lOldHwnd: HWND;
+  lPanel: TPanel;
+  lPoint: LPARAM;
+  lProbe: TGridRecreationProbe;
+  lRect: TRect;
+
+  procedure CheckCycle;
+  var
+    lCount: Integer;
+    lExpectedCount: Integer;
+    lFocus: IRawElementProviderFragment;
+    lGridRoot: IRawElementProviderFragmentRoot;
+    lItem: IRawElementProviderFragment;
+    lProvider: IRawElementProviderSimple;
+  begin
+    Application.ProcessMessages;
+    Assert.IsTrue(lGrid.HandleAllocated);
+    Assert.AreNotEqual<HWND>(lOldHwnd, lGrid.Handle, 'This case must replace the grid window.');
+    lExpectedCount := Ord(GetFocus = lGrid.Handle);
+    lCount := 0;
+    for lProvider in lEvents do
+    begin
+      lFocus := FragmentFromSimple(lProvider);
+      if ProviderStringProperty(lFocus, UIA_ClassNamePropertyId).StartsWith(cGridClass[aUseTms]) then
+      begin
+        Inc(lCount);
+        lItem := lFocus;
+      end;
+    end;
+    Assert.AreEqual(lExpectedCount, lCount, 'Grid item focus event count');
+    if lExpectedCount = 1 then
+    begin
+      Assert.AreEqual(cGridClass[aUseTms] + 'Cell', ProviderStringProperty(lItem, UIA_ClassNamePropertyId));
+      Assert.AreEqual(lGrid.Cells[lGrid.Col, lGrid.Row], ProviderStringProperty(lItem, UIA_NamePropertyId));
+      Assert.AreEqual<LRESULT>(2468, SendMessage(lGrid.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+      Assert.IsTrue(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lGridRoot));
+      Assert.AreEqual(S_OK, lGridRoot.GetFocus(lFocus));
+      Assert.IsTrue(lFocus = lItem, 'The event must target the final focused item.');
+    end;
+    lEvents.Clear;
+    lOldHwnd := lGrid.Handle;
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lEvents := TList<IRawElementProviderSimple>.Create;
+  lProbe := TGridRecreationProbe.Create;
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Align := alClient;
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lPanel;
+    lEdit.Align := alBottom;
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    if aTrigger = grParent then
+    begin
+      lGrid.Parent := lPanel;
+    end else begin
+      lGrid.Parent := lForm;
+    end;
+    lGrid.BringToFront;
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 0;
+    lGrid.Cells[0, 0] := 'First cell';
+    lGrid.Cells[1, 0] := 'Second cell';
+    lProbe.fGrid := lGrid;
+    if aTrigger = grEditorOpen then
+    begin
+      lGrid.Options := lGrid.Options + [goEditing];
+    end;
+    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    if aTrigger = grNested then
+    begin
+      lProbe.fPrior := lForm.WindowProc;
+      lForm.WindowProc := lProbe.WindowProc;
+    end;
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+
+    lGrid.SetFocus;
+    lEditorWindow := 0;
+    if aTrigger = grEditorOpen then
+    begin
+      lGrid.EditorMode := True;
+      Assert.IsTrue(lGrid.EditorMode);
+      lEditorWindow := GetFocus;
+      Assert.IsTrue(IsChild(lGrid.Handle, lEditorWindow), 'The editor must be open and own focus.');
+    end;
+    case aFocus of
+      gfGrid:
+        if aTrigger <> grEditorOpen then
+        begin
+          Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+        end;
+      gfEdit:
+        begin
+          lEdit.SetFocus;
+          Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+        end;
+      gfNone:
+        begin
+          Winapi.Windows.SetFocus(0);
+          Assert.AreEqual<HWND>(0, GetFocus);
+        end;
+    end;
+    if lEditorWindow <> 0 then
+    begin
+      // A focus transfer can hide the editor. Keep the same editor HWND visible for this case.
+      lFocusBefore := GetFocus;
+      ShowWindow(lEditorWindow, SW_SHOWNOACTIVATE);
+      Assert.IsTrue(IsWindowVisible(lEditorWindow), 'The editor must still be open at recreation.');
+      Assert.AreEqual<HWND>(lFocusBefore, GetFocus, 'Showing the editor must preserve the case focus.');
+    end;
+    lOldHwnd := lGrid.Handle;
+    lApi.RecordFocusProviders(lEvents);
+    case aTrigger of
+      grGrid, grEditorOpen, grRepeated:
+        TWinControlAccess(lGrid).RecreateWnd;
+      grParent:
+        TWinControlAccess(lPanel).RecreateWnd;
+      grForm, grNested:
+        TWinControlAccess(lForm).RecreateWnd;
+      grMouse:
+        begin
+          lGrid.OnMouseDown := lProbe.MouseDown;
+          lRect := lGrid.CellRect(1, 0);
+          lPoint := MakeLParam((lRect.Left + lRect.Right) div 2, (lRect.Top + lRect.Bottom) div 2);
+          try
+            lGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+          finally
+            lGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+          end;
+        end;
+      grKey:
+        begin
+          lGrid.OnSelectCell := lProbe.SelectCell;
+          lGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+          Assert.AreEqual(1, lGrid.Col, 'Navigation must reach the second cell.');
+        end;
+      grEnter:
+        begin
+          lGrid.OnEnter := lProbe.Enter;
+          if aFocus in [gfGrid, gfNone] then
+          begin
+            lGrid.Perform(CM_ENTER, 0, 0);
+          end else begin
+            lGrid.SetFocus;
+          end;
+        end;
+    end;
+    if aTrigger in [grMouse, grKey, grEnter, grNested] then
+    begin
+      Assert.AreEqual(1, lProbe.fRecreations, 'The trigger must reach its recreation callback.');
+    end;
+    CheckCycle;
+    if aTrigger = grRepeated then
+    begin
+      TWinControlAccess(lGrid).RecreateWnd;
+      CheckCycle;
+    end;
+  finally
+    lApi.RecordFocusProviders(nil);
+    ResetManager;
+    lForm.Free;
+    lProbe.Free;
+    lEvents.Free;
+  end;
+end;
+
+procedure TGridRecreationMatrixProbe.Run;
+begin
+  if Runs = 0 then
+  begin
+    Inc(Runs);
+    if GridWithScrollBars <> nil then
+    begin
+      GridWithScrollBars.ScrollBars := ssNone;
+    end else begin
+      TWinControlAccess(Target).RecreateWnd;
+    end;
+    if Assigned(AfterRun) then
+    begin
+      AfterRun;
+    end;
+  end;
+end;
+
+procedure TGridRecreationMatrixProbe.SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  Run;
+end;
+
+procedure TGridRecreationMatrixProbe.Enter(aSender: TObject);
+begin
+  Run;
+end;
+
+procedure TGridRecreationMatrixProbe.KeyDown(aSender: TObject; var aKey: Word; aShift: TShiftState);
+begin
+  if aKey = VK_F2 then
+  begin
+    Run;
+  end;
+end;
+
+procedure TGridRecreationMatrixProbe.MouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState;
+  aX, aY: Integer);
+begin
+  Run;
+end;
+
+procedure TGridRecreationMatrixProbe.WindowProc(var aMessage: TMessage);
+var
+  lOldHwnd: HWND;
+begin
+  Prior(aMessage);
+  if aMessage.Msg = CM_RECREATEWND then
+  begin
+    lOldHwnd := NestedGrid.Handle;
+    TWinControlAccess(NestedGrid).RecreateWnd;
+    Assert.AreNotEqual<HWND>(lOldHwnd, NestedGrid.Handle, 'The inner call must replace the grid again.');
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridRecreationTracksEachReplacedWindow(aUseTms: Boolean;
+  aTarget: TGridRecreationTarget);
+type
+  TGridSlot = (gsA, gsB, gsPopup);
+  TInitialFocus = (ifGridA, ifGridB, ifEdit, ifOtherForm, ifNone, ifPopup);
+  TTrigger = (trDirect, trMouse, trKey, trEnter, trOpenEditor, trSelect);
+const
+  cGridClass: array[Boolean] of string = ('TStringGrid', 'TAdvStringGrid');
+  cReplaced: array[TGridRecreationTarget] of set of TGridSlot = (
+    [gsA], [gsB], [gsA], [gsB], [gsA, gsB], [gsA, gsB, gsPopup], [gsA, gsB], [gsA]);
+var
+  lFailures: TStringList;
+  lInitial: TInitialFocus;
+  lTrigger: TTrigger;
+
+  procedure RunCase(aInitial: TInitialFocus; aTrigger: TTrigger; aInput: TGridSlot = gsA;
+    aRestorePopup: Boolean = False);
+  var
+    lApi: IManagerTestUiaApi;
+    lEditorHwnd: HWND;
+    lEdit, lOtherEdit: TEdit;
+    lEvents: TList<IRawElementProviderSimple>;
+    lFocusHwnd: HWND;
+    lForeign, lMain: TForm;
+    lGrids: array[TGridSlot] of TStringGrid;
+    lInputGrid: TStringGrid;
+    lOld: array[TGridSlot] of HWND;
+    lPanels: array[gsA..gsB] of TPanel;
+    lPoint: LPARAM;
+    lProbe: TGridRecreationMatrixProbe;
+    lRect: TRect;
+    lSlot: TGridSlot;
+
+    procedure InstallForm(aForm: TForm);
+    begin
+      if aUseTms then
+      begin
+        TAccessibilityManager.Install(aForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+      end else begin
+        TAccessibilityManager.Install(aForm);
+      end;
+    end;
+
+    procedure NewGrid(aSlot: TGridSlot; aForm: TForm; aParent: TWinControl);
+    var
+      lGrid: TStringGrid;
+    begin
+      if aUseTms then
+      begin
+        lGrid := TAdvStringGrid.Create(aForm);
+      end else begin
+        lGrid := TStringGrid.Create(aForm);
+      end;
+      lGrids[aSlot] := lGrid;
+      lGrid.Parent := aParent;
+      lGrid.Align := alClient;
+      lGrid.FixedCols := 0;
+      lGrid.FixedRows := 0;
+      lGrid.Cells[0, 0] := 'Grid ' + IntToStr(Ord(aSlot)) + ' first cell';
+      lGrid.Cells[1, 0] := 'Grid ' + IntToStr(Ord(aSlot)) + ' second cell';
+    end;
+
+    procedure CheckCycle;
+    var
+      lCount: Integer;
+      lExpectedGrid: TStringGrid;
+      lFocus: HWND;
+      lGrid: TStringGrid;
+      lItem: IRawElementProviderFragment;
+      lProvider: IRawElementProviderSimple;
+      lSlot: TGridSlot;
+    begin
+      Application.ProcessMessages;
+      lFocus := GetFocus;
+      lExpectedGrid := nil;
+      for lSlot := Low(TGridSlot) to High(TGridSlot) do
+      begin
+        lGrid := lGrids[lSlot];
+        if lGrid = nil then
+        begin
+          Continue;
+        end;
+        Assert.IsTrue(lGrid.HandleAllocated, 'The visible grid must have a live HWND.');
+        Assert.AreEqual(lSlot in cReplaced[aTarget], lOld[lSlot] <> lGrid.Handle,
+          'HWND replacement for grid ' + IntToStr(Ord(lSlot)));
+        if (lFocus = lGrid.Handle) and (lOld[lSlot] <> lGrid.Handle) then
+        begin
+          lExpectedGrid := lGrid;
+        end;
+        lOld[lSlot] := lGrid.Handle;
+      end;
+      if (aInitial = ifGridA) and (((aTarget = gtGridB) and (aTrigger in [trDirect, trKey])) or
+        ((aTarget = gtPanelB) and (aTrigger = trDirect))) then
+      begin
+        Assert.AreEqual<HWND>(lGrids[gsA].Handle, lFocus, 'The three bystander cases must leave focus on A.');
+        Assert.IsNull(lExpectedGrid, 'The bystander cases must publish zero grid-item events.');
+      end;
+      if (aTarget = gtPopupOwner) and (aInitial = ifPopup) then
+      begin
+        if aRestorePopup then
+        begin
+          Assert.IsTrue(lExpectedGrid = lGrids[gsPopup], 'Focus must finish on the replaced popup grid.');
+        end else begin
+          Assert.AreEqual<HWND>(lEdit.Handle, lFocus, 'Owner recreation must leave focus on the main edit.');
+          Assert.IsNull(lExpectedGrid, 'The owner/popup case must publish zero grid-item events.');
+        end;
+      end;
+      if (lExpectedGrid = nil) and (lFocus = lInputGrid.Handle) and
+        ((aTrigger = trSelect) or ((aTrigger = trMouse) and (lFocusHwnd <> lFocus))) then
+      begin
+        // An unchanged grid still publishes ordinary navigation or mouse entry.
+        lExpectedGrid := lInputGrid;
+      end;
+
+      lCount := 0;
+      for lProvider in lEvents do
+      begin
+        lItem := FragmentFromSimple(lProvider);
+        if not ProviderStringProperty(lItem, UIA_ClassNamePropertyId).StartsWith(cGridClass[aUseTms]) then
+        begin
+          Continue;
+        end;
+        Inc(lCount);
+        Assert.IsNotNull(lExpectedGrid, 'Unexpected grid item focus event: ' +
+          ProviderStringProperty(lItem, UIA_NamePropertyId));
+        Assert.AreEqual(cGridClass[aUseTms] + 'Cell', ProviderStringProperty(lItem, UIA_ClassNamePropertyId));
+        Assert.AreEqual(lExpectedGrid.Cells[lExpectedGrid.Col, lExpectedGrid.Row],
+          ProviderStringProperty(lItem, UIA_NamePropertyId));
+      end;
+      Assert.AreEqual<Integer>(Ord(lExpectedGrid <> nil), lCount, 'Grid item focus event count');
+      lEvents.Clear;
+    end;
+
+  begin
+    ResetManager;
+    lApi := TManagerTestUiaApi.Create;
+    lApi.SetClientsAreListening(True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lEvents := TList<IRawElementProviderSimple>.Create;
+    lProbe := TGridRecreationMatrixProbe.Create;
+    lMain := TForm.Create(nil);
+    lForeign := TForm.Create(nil);
+    try
+      lGrids[gsPopup] := nil;
+      for lSlot := gsA to gsB do
+      begin
+        lPanels[lSlot] := TPanel.Create(lMain);
+        lPanels[lSlot].Parent := lMain;
+        lPanels[lSlot].Align := alTop;
+        lPanels[lSlot].Height := 80;
+        NewGrid(lSlot, lMain, lPanels[lSlot]);
+      end;
+      lEdit := TEdit.Create(lMain);
+      lEdit.Parent := lMain;
+      lEdit.Align := alBottom;
+      lMain.ActiveControl := lEdit;
+      lOtherEdit := TEdit.Create(lForeign);
+      lOtherEdit.Parent := lForeign;
+      lOtherEdit.Align := alBottom;
+      lForeign.ActiveControl := lOtherEdit;
+      lMain.Show;
+      if aTarget = gtPopupOwner then
+      begin
+        lForeign.PopupMode := pmExplicit;
+        lForeign.PopupParent := lMain;
+        NewGrid(gsPopup, lForeign, lForeign);
+        lForeign.ActiveControl := lGrids[gsPopup];
+      end;
+      lForeign.Show;
+      lInputGrid := lGrids[aInput];
+      if aRestorePopup then
+      begin
+        lProbe.AfterRun := procedure begin lGrids[gsPopup].SetFocus; end;
+      end;
+      case aTarget of
+        gtGridA, gtRepeated: lProbe.Target := lGrids[gsA];
+        gtGridB: lProbe.GridWithScrollBars := lGrids[gsB];
+        gtPanelA: lProbe.Target := lPanels[gsA];
+        gtPanelB: lProbe.Target := lPanels[gsB];
+        gtForm, gtPopupOwner, gtNested: lProbe.Target := lMain;
+      end;
+      if aTarget = gtNested then
+      begin
+        lProbe.NestedGrid := lGrids[gsA];
+        lProbe.Prior := lMain.WindowProc;
+        lMain.WindowProc := lProbe.WindowProc;
+      end;
+      InstallForm(lMain);
+      InstallForm(lForeign);
+      lEditorHwnd := 0;
+      if aTrigger = trOpenEditor then
+      begin
+        lGrids[gsA].Options := lGrids[gsA].Options + [goEditing];
+        lGrids[gsA].SetFocus;
+        lGrids[gsA].EditorMode := True;
+        lEditorHwnd := GetFocus;
+        Assert.IsTrue(IsChild(lGrids[gsA].Handle, lEditorHwnd), 'The native grid editor must open.');
+      end;
+      case aInitial of
+        ifGridA:
+          if lEditorHwnd = 0 then
+          begin
+            lGrids[gsA].SetFocus;
+          end;
+        ifGridB: lGrids[gsB].SetFocus;
+        ifEdit: lEdit.SetFocus;
+        ifOtherForm: lOtherEdit.SetFocus;
+        ifNone: Winapi.Windows.SetFocus(0);
+        ifPopup: lGrids[gsPopup].SetFocus;
+      end;
+      lFocusHwnd := GetFocus;
+      case aInitial of
+        ifGridA:
+          if lEditorHwnd = 0 then
+          begin
+            Assert.AreEqual<HWND>(lGrids[gsA].Handle, lFocusHwnd);
+          end else begin
+            Assert.AreEqual<HWND>(lEditorHwnd, lFocusHwnd);
+          end;
+        ifGridB: Assert.AreEqual<HWND>(lGrids[gsB].Handle, lFocusHwnd);
+        ifEdit: Assert.AreEqual<HWND>(lEdit.Handle, lFocusHwnd);
+        ifOtherForm: Assert.AreEqual<HWND>(lOtherEdit.Handle, lFocusHwnd);
+        ifNone: Assert.AreEqual<HWND>(0, lFocusHwnd);
+        ifPopup: Assert.AreEqual<HWND>(lGrids[gsPopup].Handle, lFocusHwnd);
+      end;
+      if lEditorHwnd <> 0 then
+      begin
+        ShowWindow(lEditorHwnd, SW_SHOWNOACTIVATE);
+        Assert.IsTrue(IsWindowVisible(lEditorHwnd));
+        Assert.AreEqual<HWND>(lFocusHwnd, GetFocus);
+      end;
+      for lSlot := Low(TGridSlot) to High(TGridSlot) do
+      begin
+        if lGrids[lSlot] <> nil then
+        begin
+          lOld[lSlot] := lGrids[lSlot].Handle;
+        end;
+      end;
+      lApi.RecordFocusProviders(lEvents);
+      case aTrigger of
+        trDirect, trOpenEditor:
+          lProbe.Run;
+        trMouse:
+          begin
+            lInputGrid.OnMouseDown := lProbe.MouseDown;
+            lRect := lInputGrid.CellRect(0, 0);
+            lPoint := MakeLParam((lRect.Left + lRect.Right) div 2, (lRect.Top + lRect.Bottom) div 2);
+            try
+              lInputGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+            finally
+              lInputGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+            end;
+          end;
+        trKey:
+          begin
+            lInputGrid.OnKeyDown := lProbe.KeyDown;
+            lInputGrid.Perform(WM_KEYDOWN, VK_F2, 0);
+          end;
+        trEnter:
+          begin
+            lInputGrid.OnEnter := lProbe.Enter;
+            lInputGrid.Perform(CM_ENTER, 0, 0);
+          end;
+        trSelect:
+          begin
+            lInputGrid.OnSelectCell := lProbe.SelectCell;
+            lInputGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+            Assert.AreEqual(1, lInputGrid.Col, 'The arrow move must select the second cell.');
+          end;
+      end;
+      Assert.AreEqual(1, lProbe.Runs, 'The selected trigger must recreate its target.');
+      CheckCycle;
+      if aTarget = gtRepeated then
+      begin
+        lProbe.Runs := 0;
+        lProbe.Run;
+        CheckCycle;
+      end;
+    finally
+      lApi.RecordFocusProviders(nil);
+      ResetManager;
+      lForeign.Free;
+      lMain.Free;
+      lProbe.Free;
+      lEvents.Free;
+    end;
+  end;
+
+begin
+  lFailures := TStringList.Create;
+  try
+    for lTrigger := Low(TTrigger) to trOpenEditor do
+    begin
+      for lInitial := ifGridA to ifNone do
+      begin
+        try
+          RunCase(lInitial, lTrigger);
+        except
+          on E: Exception do
+          begin
+            lFailures.Add(Format('%s from %s: %s', [GetEnumName(TypeInfo(TTrigger), Ord(lTrigger)),
+              GetEnumName(TypeInfo(TInitialFocus), Ord(lInitial)), E.Message]));
+          end;
+        end;
+      end;
+    end;
+    if aTarget = gtPopupOwner then
+    begin
+      RunCase(ifPopup, trDirect);
+      RunCase(ifPopup, trKey, gsPopup, True);
+      RunCase(ifPopup, trSelect, gsPopup, True);
+    end;
+    if aTarget in [gtGridA, gtGridB] then
+    begin
+      RunCase(ifGridA, trSelect);
+      RunCase(ifGridB, trSelect, gsB);
+      RunCase(ifGridB, trKey, gsB);
+    end;
+    Assert.IsTrue(lFailures.Count = 0, lFailures.Text);
+  finally
+    lFailures.Free;
+  end;
+end;
+
+procedure TDeferredGridTestApi.FailNextFocus;
+begin
+  fFailNextFocus := True;
+end;
+
+function TDeferredGridTestApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
+begin
+  if fFailNextFocus and (aEventId = UIA_AutomationFocusChangedEventId) then
+  begin
+    fFailNextFocus := False;
+    raise EInvalidOperation.Create('Intentional focus publication failure');
+  end;
+  Result := inherited RaiseAutomationEvent(aProvider, aEventId);
+end;
+
+procedure TDeferredGridFocusProbe.CaptureDeliveryException(aSender: TObject; aError: Exception);
+begin
+  Failure := aError.Message;
+end;
+
+procedure TDeferredGridFocusProbe.FilterMessage(var aMessage: TMsg; var aHandled: Boolean);
+begin
+  if aMessage.message = SwallowedMessage then
+  begin
+    Inc(SwallowedCount);
+    aHandled := True;
+  end;
+end;
+
+procedure TDeferredGridFocusProbe.GridWindowProc(var aMessage: TMessage);
+begin
+  Prior(aMessage);
+  if (aMessage.Msg = WM_CREATE) and Assigned(AfterCreate) then
+  begin
+    AfterCreate;
+  end else if (aMessage.Msg = WM_SETFOCUS) and Assigned(AfterFocus) then
+  begin
+    AfterFocus;
+  end;
+end;
+
+procedure TDeferredGridFocusProbe.ModalTimer(aSender: TObject);
+begin
+  Timer.Enabled := False;
+  try
+    try
+      ModalBody;
+    except
+      on E: Exception do
+      begin
+        Failure := E.ClassName + ': ' + E.Message;
+      end;
+    end;
+  finally
+    Dialog.ModalResult := mrOk;
+  end;
+end;
+
+procedure TDeferredGridFocusProbe.OpenModal(aSender: TObject);
+begin
+  Dialog.ShowModal;
+end;
+
+procedure TDeferredGridFocusProbe.OpenModalOnKey(aSender: TObject; var aKey: Word; aShift: TShiftState);
+begin
+  if aKey = VK_F4 then
+  begin
+    OpenModal(aSender);
+  end;
+end;
+
+procedure TDeferredGridFocusProbe.RaiseAfterRecreation(var aMessage: TMessage);
+begin
+  Prior(aMessage);
+  if aMessage.Msg = CM_RECREATEWND then
+  begin
+    raise EInvalidOperation.Create('Intentional recreation failure');
+  end;
+end;
+
+procedure InstallDeferredGridTestForm(aForm: TForm; aUseTms: Boolean);
+begin
+  if aUseTms then
+  begin
+    TAccessibilityManager.Install(aForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+  end else begin
+    TAccessibilityManager.Install(aForm);
+  end;
+end;
+
+function DeferredGridEventCount(const aEvents: TList<IRawElementProviderSimple>): Integer;
+var
+  lClass: string;
+  lProvider: IRawElementProviderSimple;
+begin
+  Result := 0;
+  for lProvider in aEvents do
+  begin
+    lClass := ProviderStringProperty(FragmentFromSimple(lProvider), UIA_ClassNamePropertyId);
+    if (lClass = 'TStringGridCell') or (lClass = 'TAdvStringGridCell') then
+    begin
+      Inc(Result);
+    end;
+  end;
+end;
+
+procedure ClickDeferredGridTestCell(aGrid: TStringGrid; aCol, aRow: Integer; aDoubleClick: Boolean = False);
+var
+  lPoint: LPARAM;
+  lRect: TRect;
+begin
+  lRect := aGrid.CellRect(aCol, aRow);
+  lPoint := MakeLParam((lRect.Left + lRect.Right) div 2, (lRect.Top + lRect.Bottom) div 2);
+  aGrid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lPoint);
+  aGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+  if aDoubleClick then
+  begin
+    aGrid.Perform(WM_LBUTTONDBLCLK, MK_LBUTTON, lPoint);
+    aGrid.Perform(WM_LBUTTONUP, 0, lPoint);
+  end;
+end;
+
+procedure RecreateDeferredTestGrid(aGrid: TStringGrid; aRecreate: TWinControl);
+var
+  lOld: HWND;
+begin
+  lOld := aGrid.Handle;
+  Assert.AreEqual<HWND>(lOld, GetFocus, 'Setup must give the grid native keyboard focus.');
+  TWinControlAccess(aRecreate).RecreateWnd;
+  Assert.AreNotEqual<HWND>(lOld, aGrid.Handle, 'The native grid window must be replaced.');
+  Assert.AreEqual<HWND>(aGrid.Handle, GetFocus, 'The replacement must own native keyboard focus.');
+end;
+
+function ReadQueuedDeferredGridCheck(aCheckMessageId: UINT; out aMessage: TMsg; aRemove: UINT): Boolean;
+begin
+  Result := PeekMessage(aMessage, 0, aCheckMessageId, aCheckMessageId, aRemove) or
+    PeekMessage(aMessage, 0, WM_APP + 1, WM_APP + 1, aRemove);
+end;
+
+procedure TAccessibilityManagerTests.HostedGridDeferredFocusChecksReplacement(aUseTms: Boolean; aScenario: Integer);
+const
+  cModalKey = 0;
+  cModalDoubleClick = 1;
+  cEmbeddedForm = 2;
+  cFrame = 3;
+  cRaise = 4;
+  cDestroyGrid = 5;
+  cDestroyForm = 6;
+  cUninstall = 7;
+  cPump = 8;
+  cPumpAfterFocus = 9;
+  cRaiseDelivery = 10;
+  cApplicationMessage = 11;
+  cLostRight = 12;
+  cLostEntry = 13;
+  cLostClick = 14;
+  cLateCheck = 15;
+  cApplicationMessageId = WM_APP + 1;
+var
+  lCheckMessageId: UINT;
+  lQueuedCheck: TMsg;
+  lTimerMessage: TMsg;
+  lPriorMessageFilter: TMessageEvent;
+  lApi: IDeferredGridTestApi;
+  lDeadline: UInt64;
+  lEdit: TEdit;
+  lEvents: TList<IRawElementProviderSimple>;
+  lFocusBeforeDispatch: HWND;
+  lFocusMessagesAfterPump: Integer;
+  lGrid, lDialogGrid: TStringGrid;
+  lOldGrid: HWND;
+  lHost, lEmbedded: TForm;
+  lParent: TWinControl;
+  lPostFocusEdit: TEdit;
+  lPriorException: TExceptionEvent;
+  lProbe: TDeferredGridFocusProbe;
+  lPumped: Boolean;
+  lRaised: Boolean;
+
+  procedure CheckRecoveredFocus(const aCellName: string);
+  begin
+    Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'One item focus event when the next action settles the check.');
+    Assert.AreEqual(aCellName, ProviderStringProperty(FragmentFromSimple(lEvents.Last), UIA_NamePropertyId));
+    Application.ProcessMessages;
+    Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'A later pump must not publish the item again.');
+    lEvents.Clear;
+  end;
+
+  procedure ExerciseCheckDelivery;
+  begin
+    if aScenario in [cLostEntry, cLostClick] then
+    begin
+      lPostFocusEdit.SetFocus;
+      lEvents.Clear;
+    end;
+    Assert.IsTrue(ReadQueuedDeferredGridCheck(lCheckMessageId, lQueuedCheck, PM_NOREMOVE), 'A deferred check must be queued.');
+    lPriorMessageFilter := Application.OnMessage;
+    try
+      Application.OnMessage := lProbe.FilterMessage;
+      if aScenario = cApplicationMessage then
+      begin
+        lProbe.SwallowedMessage := cApplicationMessageId;
+        Assert.IsTrue(PostMessage(lHost.Handle, cApplicationMessageId, 0, 0));
+        Application.ProcessMessages;
+        Assert.AreEqual(1, lProbe.SwallowedCount, 'The filter must receive only the application message.');
+        CheckRecoveredFocus('First cell');
+        Exit;
+      end;
+      if aScenario <> cLateCheck then
+      begin
+        lProbe.SwallowedMessage := lQueuedCheck.message;
+        Application.ProcessMessages;
+        Assert.AreEqual(1, lProbe.SwallowedCount, 'The application filter must consume the deferred check.');
+        Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'The discarded check must not publish.');
+      end;
+    finally
+      Application.OnMessage := lPriorMessageFilter;
+    end;
+    case aScenario of
+      cLostEntry:
+        begin
+          lGrid.SetFocus;
+          CheckRecoveredFocus('First cell');
+        end;
+      cLostClick:
+        begin
+          ClickDeferredGridTestCell(lGrid, 0, 1);
+          CheckRecoveredFocus('Click target');
+        end;
+    else
+      if aScenario = cLateCheck then
+      begin
+        Assert.IsTrue(ReadQueuedDeferredGridCheck(lCheckMessageId, lQueuedCheck, PM_REMOVE), 'Save the original check for late delivery.');
+      end;
+      lGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+      CheckRecoveredFocus('Second cell');
+      if aScenario = cLateCheck then
+      begin
+        DispatchMessage(lQueuedCheck);
+        Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'Late delivery must not publish the item again.');
+      end;
+      lPostFocusEdit.SetFocus;
+      lEvents.Clear;
+      lGrid.SetFocus;
+      CheckRecoveredFocus('Second cell');
+      ClickDeferredGridTestCell(lGrid, 0, 1);
+      CheckRecoveredFocus('Click target');
+    end;
+  end;
+
+  function NewGrid(aParent: TWinControl): TStringGrid;
+  begin
+    if aUseTms then
+    begin
+      Result := TAdvStringGrid.Create(aParent);
+    end else begin
+      Result := TStringGrid.Create(aParent);
+    end;
+    Result.Parent := aParent;
+    Result.Align := alTop;
+    Result.FixedRows := 0;
+    Result.FixedCols := 0;
+    Result.Cells[0, 0] := 'First cell';
+    Result.Cells[1, 0] := 'Second cell';
+    Result.Cells[2, 0] := 'Third cell';
+    Result.Cells[0, 1] := 'Click target';
+  end;
+
+  procedure RunModal;
+  begin
+    lProbe.Dialog := TForm.Create(lHost);
+    lEdit := TEdit.Create(lProbe.Dialog);
+    lEdit.Parent := lProbe.Dialog;
+    lEdit.Align := alBottom;
+    lProbe.Dialog.ActiveControl := lEdit;
+    lDialogGrid := NewGrid(lProbe.Dialog);
+    lProbe.Timer := TTimer.Create(lProbe.Dialog);
+    lProbe.Timer.Interval := 50;
+    lProbe.ModalBody := procedure
+      begin
+        InstallDeferredGridTestForm(lProbe.Dialog, aUseTms);
+        lEvents.Clear;
+        lDialogGrid.SetFocus;
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Ordinary entry into the modal grid');
+        lEvents.Clear;
+        lDialogGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Ordinary Right before recreation');
+        lEvents.Clear;
+        RecreateDeferredTestGrid(lDialogGrid, lDialogGrid);
+        Application.ProcessMessages;
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Replacement focus must publish inside the modal loop.');
+        lEvents.Clear;
+        lDialogGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Right after recreation');
+        lEvents.Clear;
+        ClickDeferredGridTestCell(lDialogGrid, 0, 1);
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Click after recreation');
+        lEdit.SetFocus;
+        lEvents.Clear;
+        lDialogGrid.SetFocus;
+        Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Keyboard re-entry after recreation');
+      end;
+    lProbe.Timer.OnTimer := lProbe.ModalTimer;
+    if aScenario = cModalDoubleClick then
+    begin
+      lGrid.OnDblClick := lProbe.OpenModal;
+      ClickDeferredGridTestCell(lGrid, 0, 0, True);
+    end else begin
+      lGrid.OnKeyDown := lProbe.OpenModalOnKey;
+      lGrid.Perform(WM_KEYDOWN, VK_F4, 0);
+    end;
+    Assert.IsFalse(lProbe.Timer.Enabled, 'The modal body must run.');
+    Assert.AreEqual('', lProbe.Failure);
+  end;
+
+begin
+  ResetManager;
+  lApi := TDeferredGridTestApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lEvents := TList<IRawElementProviderSimple>.Create;
+  lHost := TForm.Create(nil);
+  lProbe := TDeferredGridFocusProbe.Create;
+  lPostFocusEdit := nil;
+  try
+    lCheckMessageId := RegisterWindowMessage('MaxLogic.Accessibility.HostedGridFocusCheck');
+    Assert.IsTrue(lCheckMessageId >= $C000);
+    lParent := lHost;
+    if aScenario = cEmbeddedForm then
+    begin
+      lEmbedded := TForm.Create(lHost);
+      lEmbedded.BorderStyle := bsNone;
+      lEmbedded.Parent := lHost;
+      lEmbedded.Align := alClient;
+      lEmbedded.Visible := True;
+      lParent := lEmbedded;
+    end else if aScenario = cFrame then
+    begin
+      lParent := TFrame.Create(lHost);
+      lParent.Parent := lHost;
+      lParent.Align := alClient;
+    end;
+    lGrid := NewGrid(lParent);
+    if (aUseTms and (aScenario in [cDestroyGrid, cDestroyForm])) or
+      (aScenario in [cLostRight, cLostEntry, cLostClick, cLateCheck]) then
+    begin
+      lPostFocusEdit := TEdit.Create(lHost);
+      lPostFocusEdit.Parent := lHost;
+      lPostFocusEdit.Align := alBottom;
+    end;
+    lHost.Show;
+    InstallDeferredGridTestForm(lHost, aUseTms);
+    lGrid.SetFocus;
+    Application.ProcessMessages;
+    lApi.RecordFocusProviders(lEvents);
+    if aScenario in [cModalKey, cModalDoubleClick] then
+    begin
+      RunModal;
+      Exit;
+    end;
+
+    if aScenario = cRaise then
+    begin
+      lProbe.Prior := lHost.WindowProc;
+      lHost.WindowProc := lProbe.RaiseAfterRecreation;
+      lRaised := False;
+      try
+        try
+          TWinControlAccess(lHost).RecreateWnd;
+        except
+          on E: EInvalidOperation do
+          begin
+            lRaised := E.Message = 'Intentional recreation failure';
+          end;
+        end;
+      finally
+        lHost.WindowProc := lProbe.Prior;
+      end;
+      Assert.IsTrue(lRaised, 'The recreation dispatch must raise.');
+    end else if aScenario = cPump then
+    begin
+      lPumped := False;
+      lProbe.Prior := lGrid.WindowProc;
+      lProbe.AfterCreate := procedure
+        begin
+          if csRecreating in lGrid.ControlState then
+          begin
+            lPumped := True;
+            Application.ProcessMessages;
+            Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'A nested pump must not publish during native recreation.');
+          end;
+        end;
+      lGrid.WindowProc := lProbe.GridWindowProc;
+      try
+        RecreateDeferredTestGrid(lGrid, lGrid);
+      finally
+        lGrid.WindowProc := lProbe.Prior;
+      end;
+      Assert.IsTrue(lPumped, 'The nested pump must run while the grid is recreating.');
+    end else if aScenario = cPumpAfterFocus then
+    begin
+      lPumped := False;
+      lFocusMessagesAfterPump := 0;
+      lOldGrid := lGrid.Handle;
+      lProbe.Prior := lGrid.WindowProc;
+      lProbe.AfterFocus := procedure
+        begin
+          if lPumped then
+          begin
+            Inc(lFocusMessagesAfterPump);
+          end else if csRecreating in lGrid.ControlState then
+          begin
+            if (lGrid.Handle <> lOldGrid) and (GetFocus = lGrid.Handle) then
+            begin
+              lPumped := True;
+              Application.ProcessMessages;
+              Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'The replacement already owns focus during the pump.');
+            end;
+          end;
+        end;
+      lGrid.WindowProc := lProbe.GridWindowProc;
+      try
+        RecreateDeferredTestGrid(lGrid, lHost);
+      finally
+        lGrid.WindowProc := lProbe.Prior;
+      end;
+      Assert.IsTrue(lPumped, 'Pump after focus reaches the replacement, while the form is still recreating.');
+      Assert.AreEqual(0, lFocusMessagesAfterPump, 'The timer case must have no later focus message to re-arm it.');
+    end else if aScenario in [cDestroyGrid, cDestroyForm, cUninstall] then
+    begin
+      RecreateDeferredTestGrid(lGrid, lGrid);
+      Application.ProcessMessages;
+      Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Control recreation must publish when dispatch is allowed.');
+      lEvents.Clear;
+      lProbe.Prior := lGrid.WindowProc;
+      lProbe.AfterCreate := procedure
+        begin
+          Assert.IsTrue(ReadQueuedDeferredGridCheck(lCheckMessageId, lQueuedCheck, PM_REMOVE), 'The check must be posted during recreation.');
+          DispatchMessage(lQueuedCheck);
+          Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'Dispatch during recreation must park the check.');
+        end;
+      lGrid.WindowProc := lProbe.GridWindowProc;
+      try
+        RecreateDeferredTestGrid(lGrid, lGrid);
+      finally
+        lGrid.WindowProc := lProbe.Prior;
+      end;
+    end else begin
+      RecreateDeferredTestGrid(lGrid, lGrid);
+    end;
+
+    lFocusBeforeDispatch := GetFocus;
+    Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'Replacement must wait for the posted check.');
+    if aScenario in [cApplicationMessage, cLostRight, cLostEntry, cLostClick, cLateCheck] then
+    begin
+      ExerciseCheckDelivery;
+      Exit;
+    end;
+    if lPostFocusEdit <> nil then
+    begin
+      // TMS native focus loss reads cell storage that may already be freed during grid destruction.
+      // Transfer HWND focus synchronously, leaving the manager check queued until after teardown.
+      lPostFocusEdit.SetFocus;
+      Assert.AreEqual<HWND>(lPostFocusEdit.Handle, GetFocus);
+    end;
+    if aScenario = cRaiseDelivery then
+    begin
+      lPriorException := Application.OnException;
+      Application.OnException := lProbe.CaptureDeliveryException;
+      try
+        lApi.FailNextFocus;
+        Application.ProcessMessages;
+      finally
+        Application.OnException := lPriorException;
+      end;
+      Assert.AreEqual('Intentional focus publication failure', lProbe.Failure);
+      Assert.AreEqual(0, DeferredGridEventCount(lEvents));
+      lGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+      Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'The failed dispatch must release the pending token.');
+      Exit;
+    end;
+    if aScenario in [cDestroyGrid, cDestroyForm, cUninstall] then
+    begin
+      Assert.IsTrue(ReadQueuedDeferredGridCheck(lCheckMessageId, lQueuedCheck, PM_NOREMOVE), 'A real check must be queued at teardown.');
+      lDeadline := GetTickCount64 + 1000;
+      while not PeekMessage(lTimerMessage, lQueuedCheck.hwnd, WM_TIMER, WM_TIMER, PM_REMOVE) do
+      begin
+        Assert.IsTrue(GetTickCount64 < lDeadline, 'The parked check must have armed the retry timer.');
+        Sleep(10);
+      end;
+      case aScenario of
+        cDestroyGrid: FreeAndNil(lGrid);
+        cDestroyForm: FreeAndNil(lHost);
+        cUninstall:
+          begin
+            // Keep a covering application hook so uninstall must passivate the grid hook.
+            lProbe.AfterCreate := nil;
+            lProbe.Prior := lGrid.WindowProc;
+            lGrid.WindowProc := lProbe.GridWindowProc;
+            TAccessibilityManager.Uninstall;
+          end;
+      end;
+      Assert.IsFalse(PeekMessage(lTimerMessage, 0, lQueuedCheck.message, lQueuedCheck.message, PM_NOREMOVE),
+        'Teardown must remove the queued check.');
+      // A recipient may have already taken the check out of the queue before teardown.
+      lPriorException := Application.OnException;
+      Application.OnException := lProbe.CaptureDeliveryException;
+      try
+        DispatchMessage(lQueuedCheck);
+      finally
+        Application.OnException := lPriorException;
+      end;
+      Assert.AreEqual('', lProbe.Failure, 'A stale check must not access the torn-down grid.');
+      // Pumping first would allow an abandoned timer to turn itself off.
+      Sleep(60);
+      Assert.IsFalse(PeekMessage(lTimerMessage, lQueuedCheck.hwnd, WM_TIMER, WM_TIMER, PM_NOREMOVE),
+        'The dispatcher retry timer must be disarmed at teardown.');
+    end;
+    Application.ProcessMessages;
+    if aScenario = cPumpAfterFocus then
+    begin
+      lDeadline := GetTickCount64 + 1000;
+      while (DeferredGridEventCount(lEvents) = 0) and (GetTickCount64 < lDeadline) do
+      begin
+        Sleep(10);
+        Application.ProcessMessages;
+      end;
+    end;
+    if aScenario in [cDestroyGrid, cDestroyForm, cUninstall] then
+    begin
+      Assert.AreEqual(0, DeferredGridEventCount(lEvents), 'Torn-down installs must discard pending checks.');
+    end else begin
+      Assert.AreEqual<HWND>(lGrid.Handle, lFocusBeforeDispatch);
+      Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'One focus event after the replacement settles');
+      lEvents.Clear;
+      lGrid.Perform(WM_KEYDOWN, VK_RIGHT, 0);
+      Assert.AreEqual(1, DeferredGridEventCount(lEvents), 'Subsequent navigation must publish synchronously.');
+    end;
+  finally
+    lApi.RecordFocusProviders(nil);
+    ResetManager;
+    lHost.Free;
+    lProbe.Free;
+    lEvents.Free;
+  end;
+end;
+
 procedure TAccessibilityManagerTests.FormRecreationIsSafeWhenAChildIsDestroyedDuringTheTransaction;
 var
   lApi: IManagerTestUiaApi;
@@ -11912,6 +13670,12 @@ begin
   Inc(fCalls);
   // Run the same nested notification an application can send during a mouse handler.
   TStringGrid(aSender).Perform(CM_CHANGED, 0, 0);
+end;
+
+procedure TGridClickProbe.RecreateOnMouseDown(aSender: TObject; aButton: TMouseButton; aShift: TShiftState;
+  aX, aY: Integer);
+begin
+  (aSender as TWinControl).Perform(CM_RECREATEWND, 0, 0);
 end;
 
 procedure TGridClickProbe.RejectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);

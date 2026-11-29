@@ -14,7 +14,7 @@ Supported scenarios:
 
 - `BasicVclControls`: verifies `TLabel`, `TButton`, `TSpeedButton`, `TCheckBox`, `TPanel`, generic `TGraphicControl`, nested fragments, Invoke/Toggle patterns, exact explicit/`TLabeledEdit`/inferred `LabeledBy` providers, current label captions, ambiguous and unlabeled rejection, and decorative-control omission.
 - `Hints` checks UIA `HelpText`, the manager's tooltip notification text and suppression of timer refreshes, and the balloon notification after the VCL popup shows.
-- `MemoListStatus`: checks manager-installed memo line resolution and hover notification publication through the framework's test API. It also checks list item hover, native listbox focus routing, and statusbar hover.
+- `MemoListStatus`: checks manager-installed memo line resolution and hover notification publication through the framework's test API. It also checks list item hover, native-HWND listbox focus speech routing, and statusbar hover.
 - `TStringGridCells`: verifies the VCL `TStringGrid` DataGrid provider, visible cell providers, `ElementProviderFromPoint` returning only the hovered cell, current-cell focus, hidden-cell omission, and cell-only names.
 - `TAdvStringGridCells`: verifies opt-in manager-installed TMS `TAdvStringGrid` DataGrid support, stripped HTML cell text, wide text fallback, hidden-base merged-cell text and visible spans, GridItem coordinates, focus and hit testing, fully hidden merge omission, hidden row/column remapping, hidden-cell omission, and scrolled-cell pruning.
 

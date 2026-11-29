@@ -1111,6 +1111,17 @@ begin
     end;
 
     lRootNode := FragmentRootNodeCachedOrComputed;
+    // The cached root describes the hosted hierarchy when its HWND is live.
+    // During recreation, the semantic parent supplies a temporary fragment root.
+    while (lRootNode <> nil) and (lRootNode.fHwnd = 0) and lRootNode.IsHostedFragmentRoot do
+    begin
+      if lRootNode.fParent = nil then
+      begin
+        lRootNode := nil;
+      end else begin
+        lRootNode := lRootNode.fParent.FragmentRootNodeCachedOrComputed;
+      end;
+    end;
     if (lRootNode <> nil) and Supports(lRootNode, IRawElementProviderFragmentRoot, aRetVal) then
     begin
       Result := S_OK;
@@ -1257,8 +1268,8 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
-    // UI Automation supplies the HWND's runtime ID for a hosted root.
-    if IsHostedFragmentRoot then
+    // UI Automation supplies the runtime ID while the hosted root has an HWND.
+    if (fHwnd <> 0) and IsHostedFragmentRoot then
     begin
       Exit(S_OK);
     end;
@@ -1302,7 +1313,7 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
-    if IsHostedFragmentRoot and
+    if (fHwnd <> 0) and IsHostedFragmentRoot and
       (aDirection in [NavigateDirection_Parent, NavigateDirection_PreviousSibling, NavigateDirection_NextSibling]) then
     begin
       Exit(S_OK);

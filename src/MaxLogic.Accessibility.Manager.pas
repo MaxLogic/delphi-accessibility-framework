@@ -75,6 +75,9 @@ const
   cInstallDuringOperationMessage = 'TAccessibilityManager.Install cannot run while an accessibility install or ' +
     'uninstall is in progress; call it after the current call returns.';
   cMaxHoverMissChildCount = 128;
+  cHostedGridFocusCheckMessageName = 'MaxLogic.Accessibility.HostedGridFocusCheck';
+  cRetryHostedGridFocusTimer = 1;
+  cHostedGridFocusRetryIntervalMs = 30;
   // Bounds for install work that callouts can keep adding: forms activated during an install, and scan passes
   // repeated because a callout created, destroyed or reordered forms.
   cMaxPendingActiveFormInstalls = 8;
@@ -214,6 +217,28 @@ type
     procedure WindowProc(var aMessage: TMessage);
   end;
 
+  THostedGridRecreation = class
+  private
+    fPending: TDictionary<WPARAM, TAccessibilityControlWindowHook>;
+    fCheckMessage: UINT;
+    fCheckPosted: Boolean;
+    fRetryTimer: UINT_PTR;
+    fSequence: WPARAM;
+    fWindow: HWND;
+    function ArmRetryTimer: Boolean;
+    function PostCheck: Boolean;
+    procedure RetryChecks;
+    procedure StopRetryTimer;
+    procedure StopWakeups;
+    procedure WindowProc(var aMessage: TMessage);
+  public
+    destructor Destroy; override;
+    procedure Cancel(aHook: TAccessibilityControlWindowHook);
+    procedure CheckFocus(aToken: WPARAM);
+    procedure Clear;
+    procedure Request(aHook: TAccessibilityControlWindowHook);
+  end;
+
   TAccessibilityFormWindowHook = class(TComponent)
   private
     fApi: IAccessibilityUiaApi;
@@ -311,6 +336,8 @@ type
     fProviderIsGrid: Boolean;
     fProviderIsHostedGrid: Boolean;
     fHostedGridClickInProgress: Boolean;
+    fHostedGridFocusToken: WPARAM;
+    fHostedGridHadWindow: Boolean;
     fProviderTracksControlWindow: Boolean;
     fProviderNativeWindowHandleCheckHwnd: HWND;
     fProviderNativeWindowHandleCheckValid: Boolean;
@@ -323,6 +350,12 @@ type
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
     procedure HandleHostedGridClick(var aMessage: TMessage);
+    procedure CancelHostedGridFocusCheck;
+    function HostedGridFormMarker: TAccessibilityInstalledFormMarker;
+    function HostedGridIsRecreating(aIncludeWindowOwners: Boolean): Boolean;
+    procedure ObserveHostedGridFocusMessage(const aMessage: TMessage);
+    procedure RequestHostedGridFocusCheck;
+    procedure PublishRecreatedHostedGridFocus;
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -377,6 +410,7 @@ type
     fApplicationUsesAdapterRegistrars: Boolean;
     fHintController: TAccessibilityHintController;
     fHintControllerAppWide: Boolean;
+    fHostedGridRecreation: THostedGridRecreation;
     fIdleHookInstalled: Boolean;
     fFormInstaller: IAccessibilityFormInstaller;
     fOperation: TManagerOperation;
@@ -2951,10 +2985,12 @@ var
   lControl: TControl;
   lDirectChildCount: Integer;
   lFragment: IRawElementProviderFragment;
+  lGridHook: TAccessibilityControlWindowHook;
   lInfo: IAccessibilityVclControlProviderInfo;
   lNextChild: IRawElementProviderFragment;
   lPreserveNativeAccessibility: Boolean;
   lWindowProvider: IRawElementProviderSimple;
+  lWindowControl: TWinControl;
 begin
   if not Supports(aProvider, IRawElementProviderFragment, lFragment) then
   begin
@@ -2971,16 +3007,28 @@ begin
     end;
     if (lControl is TWinControl) and (lControl <> fForm) then
     begin
-      lPreserveNativeAccessibility := ShouldPreserveNativeWindowAccessibility(TWinControl(lControl));
+      lWindowControl := TWinControl(lControl);
+      lPreserveNativeAccessibility := ShouldPreserveNativeWindowAccessibility(lWindowControl);
       lWindowProvider := aProvider;
       if (not lPreserveNativeAccessibility) and not ProviderIsGrid(aProvider) and ProviderHasChildren(aProvider) and
         not (lControl is TCustomGroupBox) and (fProvider <> nil) and
-        ((lControl is TPageControl) or not TWinControl(lControl).TabStop) then
+        ((lControl is TPageControl) or not lWindowControl.TabStop) then
       begin
         lWindowProvider := fProvider.RawElementProvider;
       end;
 
-      HookControlWindow(TWinControl(lControl), lWindowProvider, lPreserveNativeAccessibility);
+      HookControlWindow(lWindowControl, lWindowProvider, lPreserveNativeAccessibility);
+      if (lWindowControl is TCustomGrid) and fChildHooksByControl.TryGetValue(lWindowControl, lGridHook) and
+        lGridHook.fProviderIsHostedGrid then
+      begin
+        for i := 0 to Pred(lWindowControl.ControlCount) do
+        begin
+          if lWindowControl.Controls[i] is TInplaceEdit then
+          begin
+            HookControlWindow(TInplaceEdit(lWindowControl.Controls[i]), nil, True);
+          end;
+        end;
+      end;
     end;
   end;
 
@@ -3896,6 +3944,7 @@ begin
   fProviderIsGrid := ProviderIsGrid(fProvider);
   fProviderIsHostedGrid := fProviderIsGrid and Supports(fProvider, IAccessibilityProviderNodeInternal, lProviderNode) and
     (lProviderNode.ProviderObject is TAccessibilityHostedFragmentRoot);
+  fHostedGridHadWindow := fProviderIsHostedGrid and aControl.HandleAllocated;
   fProviderTracksControlWindow := aControl.HandleAllocated and
     (ProviderNativeWindowHandle(aProvider) = aControl.Handle);
   fRootProvider := aRootProvider;
@@ -3938,6 +3987,7 @@ end;
 
 procedure TAccessibilityControlWindowHook.Detach;
 begin
+  CancelHostedGridFocusCheck;
   fMsaaAccessible := nil;
   fHoverCache.Clear;
   if fControl <> nil then
@@ -4296,6 +4346,7 @@ begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent = fControl) then
   begin
+    CancelHostedGridFocusCheck;
     fMsaaAccessible := nil;
     fHoverCache.Clear;
     if SameWndMethod(fControl.WindowProc, WindowProc) then
@@ -4326,6 +4377,7 @@ end;
 
 function TAccessibilityControlWindowHook.Passivate: Boolean;
 begin
+  CancelHostedGridFocusCheck;
   fUiaProviderReturned := False;
   fMsaaAccessible := nil;
   fHoverCache.Clear;
@@ -4557,17 +4609,34 @@ begin
 end;
 
 procedure TAccessibilityControlWindowHook.WindowProc(var aMessage: TMessage);
+var
+  lPendingFocus: WPARAM;
 begin
   Inc(fDispatchDepth);
   try
     if fPassive then
     begin
       fOriginalWindowProc(aMessage);
-    end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
+      Exit;
+    end;
+
+    lPendingFocus := 0;
+    // Recover a check that was pending before this action. Recreation started by this action still defers.
+    if (fDispatchDepth = 1) and (fHostedGridFocusToken <> 0) and
+      ((aMessage.Msg = WM_SETFOCUS) or (aMessage.Msg = WM_LBUTTONDOWN) or (aMessage.Msg = CM_CHANGED) or
+      ((aMessage.Msg = WM_KEYDOWN) and IsGridNavigationKey(aMessage.WParam))) and not HostedGridIsRecreating(True) then
+    begin
+      lPendingFocus := fHostedGridFocusToken;
+    end;
+    if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
     begin
       HandleHostedGridClick(aMessage);
     end else begin
       HandleActiveWindowMessage(aMessage);
+    end;
+    if (lPendingFocus <> 0) and (fHostedGridFocusToken = lPendingFocus) and (gManagerState <> nil) then
+    begin
+      gManagerState.fHostedGridRecreation.CheckFocus(lPendingFocus);
     end;
   finally
     Dec(fDispatchDepth);
@@ -4595,7 +4664,11 @@ begin
   finally
     fHostedGridClickInProgress := False;
     try
-      if not fPassive and fProviderIsHostedGrid and OwnsFocusWindow(GetFocus) then
+      if fProviderIsHostedGrid and HostedGridIsRecreating(False) then
+      begin
+        RequestHostedGridFocusCheck;
+      end;
+      if not fPassive and fProviderIsHostedGrid and (fHostedGridFocusToken = 0) and OwnsFocusWindow(GetFocus) then
       begin
         TAccessibilityProviderEvents.BeginEventBatch;
         try
@@ -4621,6 +4694,162 @@ begin
   end;
 end;
 
+procedure TAccessibilityControlWindowHook.CancelHostedGridFocusCheck;
+begin
+  if (fHostedGridFocusToken <> 0) and (gManagerState <> nil) then
+  begin
+    gManagerState.fHostedGridRecreation.Cancel(Self);
+  end;
+end;
+
+function TAccessibilityControlWindowHook.HostedGridFormMarker: TAccessibilityInstalledFormMarker;
+var
+  lControl: TWinControl;
+begin
+  Result := nil;
+  lControl := fControl;
+  while (lControl <> nil) and not (csDestroying in lControl.ComponentState) do
+  begin
+    if lControl is TCustomForm then
+    begin
+      Result := TAccessibilityInstalledFormMarker.FindOn(TCustomForm(lControl));
+      if Result <> nil then
+      begin
+        Exit;
+      end;
+    end;
+    lControl := lControl.Parent;
+  end;
+end;
+
+function TAccessibilityControlWindowHook.HostedGridIsRecreating(aIncludeWindowOwners: Boolean): Boolean;
+var
+  lControl: TWinControl;
+  lOwnerForm: TCustomForm;
+  lOwnerWindow: HWND;
+begin
+  Result := False;
+  if fFormHook = nil then
+  begin
+    Exit;
+  end;
+
+  lControl := fControl;
+  while lControl <> nil do
+  begin
+    if csRecreating in lControl.ControlState then
+    begin
+      Exit(True);
+    end;
+    if lControl = fFormHook.fForm then
+    begin
+      Break;
+    end;
+    lControl := lControl.Parent;
+  end;
+
+  // Delphi clears the popup's flags after destruction and recreates it from its owner's CreateWnd.
+  if aIncludeWindowOwners and (lControl <> nil) and lControl.HandleAllocated then
+  begin
+    lOwnerWindow := GetWindow(lControl.Handle, GW_OWNER);
+    while lOwnerWindow <> 0 do
+    begin
+      // FindControl can send a synchronous message when the VCL control atom is unavailable.
+      for var i := 0 to Pred(Screen.CustomFormCount) do
+      begin
+        lOwnerForm := Screen.CustomForms[i];
+        if (csRecreating in lOwnerForm.ControlState) and lOwnerForm.HandleAllocated and
+          (lOwnerForm.Handle = lOwnerWindow) then
+        begin
+          Exit(True);
+        end;
+      end;
+      lOwnerWindow := GetWindow(lOwnerWindow, GW_OWNER);
+    end;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.ObserveHostedGridFocusMessage(const aMessage: TMessage);
+var
+  lChild: TControl;
+  lGridHook: TAccessibilityControlWindowHook;
+begin
+  if fProviderIsHostedGrid then
+  begin
+    case aMessage.Msg of
+      WM_NCDESTROY:
+        RequestHostedGridFocusCheck;
+      WM_CREATE:
+        begin
+          if fHostedGridHadWindow or HostedGridIsRecreating(False) then
+          begin
+            RequestHostedGridFocusCheck;
+          end;
+          fHostedGridHadWindow := True;
+        end;
+      WM_SETFOCUS:
+        if (fHostedGridFocusToken <> 0) or HostedGridIsRecreating(False) then
+        begin
+          RequestHostedGridFocusCheck;
+        end;
+      CM_CONTROLCHANGE:
+        if (fFormHook <> nil) and TCMControlChange(aMessage).Inserting then
+        begin
+          lChild := TCMControlChange(aMessage).Control;
+          if lChild is TInplaceEdit then
+          begin
+            fFormHook.HookControlWindow(TInplaceEdit(lChild), nil, True);
+          end;
+        end;
+    end;
+  end else if (aMessage.Msg = WM_SETFOCUS) and (fControl is TInplaceEdit) and (fFormHook <> nil) and
+    fFormHook.fChildHooksByControl.TryGetValue(fControl.Parent, lGridHook) and lGridHook.fProviderIsHostedGrid and
+    lGridHook.HostedGridIsRecreating(False) then
+  begin
+    lGridHook.RequestHostedGridFocusCheck;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.RequestHostedGridFocusCheck;
+begin
+  if (gManagerState <> nil) and (gManagerState.fOperation <> TManagerOperation.moUninstall) and (fControl <> nil) and
+    not (csDestroying in fControl.ComponentState) then
+  begin
+    gManagerState.fHostedGridRecreation.Request(Self);
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.PublishRecreatedHostedGridFocus;
+var
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  if fPassive or (fControl = nil) or not fControl.HandleAllocated or (GetFocus <> fControl.Handle) then
+  begin
+    Exit;
+  end;
+
+  lMarker := HostedGridFormMarker;
+  if (lMarker = nil) or (lMarker.fHook <> fFormHook) then
+  begin
+    Exit;
+  end;
+
+  Inc(fDispatchDepth);
+  try
+    fFocusPublished := True;
+    InitializeGridCellTracking;
+    TAccessibilityProviderEvents.BeginEventBatch;
+    try
+      RaiseGridFocusChanged(False);
+    finally
+      TAccessibilityProviderEvents.EndEventBatch;
+    end;
+  finally
+    Dec(fDispatchDepth);
+    ReleaseIfUnchained;
+  end;
+end;
+
 procedure TAccessibilityControlWindowHook.HandleActiveWindowMessage(var aMessage: TMessage);
 var
   lDestroyedHwnd: HWND;
@@ -4628,7 +4857,6 @@ var
   lFocusTarget: TWinControl;
   lHasOldProviderState: Boolean;
   lHasNonHoverPostMessageWork: Boolean;
-  lHasPostMessageWork: Boolean;
   lHoverClientsKnown: Boolean;
   lHoverClientsListening: Boolean;
   lIsBlurMessage: Boolean;
@@ -4655,6 +4883,10 @@ var
   lPublishGroupEntry: Boolean;
   lResult: Winapi.Windows.LRESULT;
 begin
+  if fProviderIsHostedGrid or ((aMessage.Msg = WM_SETFOCUS) and (fControl is TInplaceEdit)) then
+  begin
+    ObserveHostedGridFocusMessage(aMessage);
+  end;
   lDestroyedHwnd := 0;
   if (aMessage.Msg = WM_DESTROY) and fUiaProviderReturned and (fControl <> nil) and fControl.HandleAllocated then
   begin
@@ -4753,7 +4985,8 @@ begin
     (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_SETFOCUS) and OwnsFocusWindow(GetFocus));
   lFocusBefore := 0;
   lPublishFocus := lIsFocusMessage and (not fProviderIsGrid or
-    (fProviderIsHostedGrid and not fHostedGridClickInProgress and (aMessage.Msg = WM_SETFOCUS)));
+    (fProviderIsHostedGrid and (aMessage.Msg = WM_SETFOCUS) and not fHostedGridClickInProgress and
+    (fHostedGridFocusToken = 0)));
   lPublishGroupEntry := False;
   if lIsFocusMessage then
   begin
@@ -4791,7 +5024,12 @@ begin
     InitializeGridCellTracking;
   end;
   lIsGridFocusChangeMessage := not fHostedGridClickInProgress and
-    (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)));
+    (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED))) and (fHostedGridFocusToken = 0);
+  if lIsGridFocusChangeMessage and fProviderIsHostedGrid and HostedGridIsRecreating(False) then
+  begin
+    RequestHostedGridFocusCheck;
+    lIsGridFocusChangeMessage := False;
+  end;
   lListBoxSelectionMayChange := (fControl is TCustomListBox) and
     ListBoxMessageMayChangeSelection(aMessage);
   lIsListBoxSelectionMessage := (fControl is TCustomListBox) and
@@ -4823,9 +5061,6 @@ begin
   begin
     lOldSelectedRadio := nil;
   end;
-  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
-    lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage;
-  lHasPostMessageWork := lHasNonHoverPostMessageWork or lIsMouseMoveMessage;
   lHoverClientsKnown := False;
   lHoverClientsListening := False;
   if lIsProviderStateMessage then
@@ -4873,7 +5108,16 @@ begin
   begin
     fHoverCache.Clear;
   end;
-  if (not fPassive) and (fControl <> nil) and (fProvider <> nil) and lHasPostMessageWork then
+  // A callback can recreate a grid during a message that normally publishes focus.
+  if (lPublishFocus or lIsGridFocusChangeMessage) and (fHostedGridFocusToken <> 0) then
+  begin
+    lPublishFocus := False;
+    lIsGridFocusChangeMessage := False;
+  end;
+  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
+    lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage;
+  if not fPassive and (fControl <> nil) and (fProvider <> nil) and
+    (lHasNonHoverPostMessageWork or lIsMouseMoveMessage) then
   begin
     if lPublishGroupEntry then
     begin
@@ -5012,10 +5256,182 @@ begin
   end;
 end;
 
+destructor THostedGridRecreation.Destroy;
+begin
+  Clear;
+  fPending.Free;
+  inherited Destroy;
+end;
+
+function THostedGridRecreation.ArmRetryTimer: Boolean;
+begin
+  if fRetryTimer = 0 then
+  begin
+    fRetryTimer := SetTimer(fWindow, cRetryHostedGridFocusTimer, cHostedGridFocusRetryIntervalMs, nil);
+  end;
+  Result := fRetryTimer <> 0;
+end;
+
+procedure THostedGridRecreation.Cancel(aHook: TAccessibilityControlWindowHook);
+begin
+  fPending.Remove(aHook.fHostedGridFocusToken);
+  aHook.fHostedGridFocusToken := 0;
+  if fPending.Count = 0 then
+  begin
+    StopWakeups;
+  end;
+end;
+
+procedure THostedGridRecreation.CheckFocus(aToken: WPARAM);
+var
+  lHook: TAccessibilityControlWindowHook;
+begin
+  if not fPending.TryGetValue(aToken, lHook) then
+  begin
+    Exit;
+  end;
+  if lHook.HostedGridIsRecreating(True) then
+  begin
+    // A nested pump can consume the wake-up before VCL silently clears csRecreating.
+    if not ArmRetryTimer then
+    begin
+      Cancel(lHook);
+    end;
+    Exit;
+  end;
+
+  Cancel(lHook);
+  lHook.PublishRecreatedHostedGridFocus;
+end;
+
+procedure THostedGridRecreation.Clear;
+begin
+  if fPending <> nil then
+  begin
+    for var lHook in fPending.Values do
+    begin
+      lHook.fHostedGridFocusToken := 0;
+    end;
+    fPending.Clear;
+  end;
+  StopWakeups;
+end;
+
+function THostedGridRecreation.PostCheck: Boolean;
+begin
+  // This wake-up carries no grid identity. Cancellation only needs to remove the grid from fPending.
+  if not fCheckPosted then
+  begin
+    fCheckPosted := PostMessage(fWindow, fCheckMessage, 0, 0);
+  end;
+  Result := fCheckPosted;
+end;
+
+procedure THostedGridRecreation.Request(aHook: TAccessibilityControlWindowHook);
+begin
+  if aHook.fHostedGridFocusToken = 0 then
+  begin
+    if fSequence = High(WPARAM) then
+    begin
+      Exit;
+    end;
+    if fCheckMessage = 0 then
+    begin
+      fCheckMessage := RegisterWindowMessage(cHostedGridFocusCheckMessageName);
+      if fCheckMessage = 0 then
+      begin
+        Exit;
+      end;
+    end;
+    if fPending = nil then
+    begin
+      fPending := TDictionary<WPARAM, TAccessibilityControlWindowHook>.Create;
+    end;
+    if fWindow = 0 then
+    begin
+      fWindow := AllocateHWnd(WindowProc);
+      if fWindow = 0 then
+      begin
+        Exit;
+      end;
+    end;
+    Inc(fSequence);
+    fPending.Add(fSequence, aHook);
+    aHook.fHostedGridFocusToken := fSequence;
+  end;
+  if not PostCheck and not ArmRetryTimer then
+  begin
+    Cancel(aHook);
+  end;
+end;
+
+procedure THostedGridRecreation.RetryChecks;
+begin
+  for var lHook in fPending.Values do
+  begin
+    if not lHook.HostedGridIsRecreating(True) then
+    begin
+      if PostCheck then
+      begin
+        StopRetryTimer;
+      end;
+      Exit;
+    end;
+  end;
+end;
+
+procedure THostedGridRecreation.StopRetryTimer;
+begin
+  if fRetryTimer <> 0 then
+  begin
+    KillTimer(fWindow, fRetryTimer);
+    fRetryTimer := 0;
+  end;
+end;
+
+procedure THostedGridRecreation.StopWakeups;
+begin
+  if fWindow <> 0 then
+  begin
+    fCheckPosted := False;
+    fRetryTimer := 0;
+    // Destroying the private window discards its queued wake-up and cancels its timer without pumping.
+    DeallocateHWnd(fWindow);
+    fWindow := 0;
+  end;
+end;
+
+procedure THostedGridRecreation.WindowProc(var aMessage: TMessage);
+begin
+  aMessage.Result := 0;
+  if aMessage.Msg = fCheckMessage then
+  begin
+    if fCheckPosted then
+    begin
+      fCheckPosted := False;
+      // A provider callback can cancel checks or request more. Resolve each snapshotted token when it is used.
+      for var lToken in fPending.Keys.ToArray do
+      begin
+        try
+          CheckFocus(lToken);
+        except
+          Application.HandleException(Self);
+        end;
+      end;
+    end;
+  end else if (aMessage.Msg = WM_TIMER) and (fRetryTimer <> 0) and (aMessage.WParam = fRetryTimer) then
+  begin
+    RetryChecks;
+  end else begin
+    aMessage.Result := DefWindowProc(fWindow, aMessage.Msg, aMessage.WParam, aMessage.LParam);
+  end;
+end;
+
 constructor TAccessibilityManagerState.Create;
 begin
   inherited Create;
   fActionMenuHooks := TObjectList<TAccessibilityActionMenuWindowHook>.Create(True);
+  fHostedGridRecreation := THostedGridRecreation.Create;
 end;
 
 destructor TAccessibilityManagerState.Destroy;
@@ -5026,6 +5442,7 @@ begin
   begin
     Uninstall;
   end;
+  fHostedGridRecreation.Free;
   fActionMenuHooks.Free;
   inherited Destroy;
 end;
@@ -5968,6 +6385,7 @@ end;
 
 procedure TAccessibilityManagerState.DoUninstall;
 begin
+  fHostedGridRecreation.Clear;
   Inc(fActionMenuGeneration);
   fAppInstalled := False;
   RestoreActionMenuWinEventHook;

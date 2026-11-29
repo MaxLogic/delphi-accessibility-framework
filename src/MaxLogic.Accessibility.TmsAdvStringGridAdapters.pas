@@ -313,7 +313,7 @@ begin
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
       begin
-        if fGridProvider = nil then
+        if (fGrid = nil) or not fGrid.HandleAllocated or (fGridProvider = nil) then
         begin
           aValue := False;
         end else begin
@@ -549,7 +549,8 @@ end;
 function TAccessibilityAdvStringGridProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := False;
-  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not fGrid.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -650,7 +651,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -739,12 +740,13 @@ begin
   end;
 
   lPoint := Point(Integer(Round(aX)), Integer(Round(aY)));
-  lClientPoint := fGrid.ScreenToClient(lPoint);
-  if not ControlIsInActiveVisibleTree(fGrid) or not WindowUnderPointMatchesControl(fGrid, lPoint) then
+  if not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
+    not WindowUnderPointMatchesControl(fGrid, lPoint) then
   begin
     Exit(S_OK);
   end;
 
+  lClientPoint := fGrid.ScreenToClient(lPoint);
   if not PtInRect(Rect(0, 0, fGrid.ClientWidth, fGrid.ClientHeight), lClientPoint) then
   begin
     Exit(S_OK);
@@ -1322,7 +1324,8 @@ var
 begin
   aRect := TRect.Empty;
   Result := False;
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if (fGrid = nil) or not fGrid.HandleAllocated or (aCol < 0) or (aCol >= fGrid.ColCount) or
+    (aRow < 0) or (aRow >= fGrid.RowCount) then
   begin
     Exit;
   end;
@@ -1450,6 +1453,11 @@ end;
 
 procedure TAccessibilityAdvStringGridProvider.PrepareChildrenForNavigation;
 begin
+  // Keep the prepared semantic items until VCL creates the replacement HWND.
+  if (fGrid <> nil) and not fGrid.HandleAllocated then
+  begin
+    Exit;
+  end;
   inherited PrepareChildrenForNavigation;
   if ChildrenPreparationIsCurrent then
   begin
@@ -1482,7 +1490,7 @@ var
   lStopwatch: TStopwatch;
 begin
   fResolvedCurrentValid := False;
-  if (fGrid = nil) or IsDisconnected then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated then
   begin
     Exit;
   end;

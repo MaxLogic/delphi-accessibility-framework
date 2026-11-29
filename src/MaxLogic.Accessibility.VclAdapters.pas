@@ -1490,7 +1490,8 @@ var
   lLastScrollableCol: Integer;
 begin
   Result := False;
-  if (aGrid = nil) or not ControlIsInActiveVisibleTree(aGrid) or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if (aGrid = nil) or not aGrid.HandleAllocated or not ControlIsInActiveVisibleTree(aGrid) or
+    (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -5054,7 +5055,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated then
   begin
     Exit;
   end;
@@ -5222,8 +5223,8 @@ var
   lCellRect: TRect;
 begin
   Result := False;
-  if (fGrid = nil) or not ControlIsInActiveVisibleTree(fGrid) or (fCol < 0) or (fCol >= fGrid.ColCount) or
-    (fRow < 0) or (fRow >= fGrid.RowCount) then
+  if (fGrid = nil) or not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
+    (fCol < 0) or (fCol >= fGrid.ColCount) or (fRow < 0) or (fRow >= fGrid.RowCount) then
   begin
     Exit;
   end;
@@ -5297,7 +5298,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) or
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
     (fRow < 0) or (fRow >= fGrid.RowCount) then
   begin
     Exit;
@@ -5536,7 +5537,8 @@ end;
 function TAccessibilityStringGridProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := False;
-  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not fGrid.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -5709,7 +5711,7 @@ var
   lCell: IAccessibilityProviderNode;
   lStopwatch: TStopwatch;
 begin
-  if (fGrid = nil) or IsDisconnected then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated then
   begin
     Exit;
   end;
@@ -5826,6 +5828,11 @@ var
   lRowProvider: IAccessibilityProviderNode;
   lStopwatch: TStopwatch;
 begin
+  if (fGrid <> nil) and not fGrid.HandleAllocated then
+  begin
+    Exit;
+  end;
+
   if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) or not GridUsesRowSelection(fGrid) then
   begin
     ClearRowProviders;
@@ -6008,7 +6015,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated then
   begin
     Exit;
   end;
@@ -6098,13 +6105,13 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  lClientPoint := fGrid.ScreenToClient(Point(Integer(Round(aX)), Integer(Round(aY))));
-  if not ControlIsInActiveVisibleTree(fGrid) or
+  if not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
     not WindowUnderPointMatchesControl(fGrid, Point(Integer(Round(aX)), Integer(Round(aY)))) then
   begin
     Exit(S_OK);
   end;
 
+  lClientPoint := fGrid.ScreenToClient(Point(Integer(Round(aX)), Integer(Round(aY))));
   if not PtInRect(Rect(0, 0, fGrid.ClientWidth, fGrid.ClientHeight), lClientPoint) then
   begin
     Exit(S_OK);
@@ -6341,6 +6348,11 @@ end;
 
 procedure TAccessibilityStringGridProvider.PrepareChildrenForNavigation;
 begin
+  // Keep the prepared semantic items until VCL creates the replacement HWND.
+  if (fGrid <> nil) and not fGrid.HandleAllocated then
+  begin
+    Exit;
+  end;
   inherited PrepareChildrenForNavigation;
   if ChildrenPreparationIsCurrent then
   begin

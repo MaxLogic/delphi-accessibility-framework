@@ -7,6 +7,8 @@
 ### Fixed
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
 - UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook.
+- During grid detachment or window recreation, UI Automation can still hit-test sibling controls and sees no visible grid children until the grid has a window again. Nested provider failures keep the original exception details in diagnostics.
+- Destroying a tracked control retires its scanner hook, including when a new control reuses the same address.
 
 ## 2026-11-24
 ### Fixed

@@ -193,14 +193,13 @@ type
     class procedure ReleaseRetainedHooks; static;
     constructor Create(aObservedScan: TAccessibilityObservedFormScan; aControl: TWinControl); reintroduce;
     destructor Destroy; override;
-    function IsDetached: Boolean;
     procedure WindowProc(var aMessage: TMessage);
   end;
 
   TAccessibilityObservedFormScan = class(TInterfacedObject, IAccessibilityObservedFormScan)
   private
     fForm: TCustomForm;
-    fHooks: TObjectDictionary<TWinControl, TAccessibilityControlHook>;
+    fHooks: TDictionary<Pointer, TAccessibilityControlHook>;
     fLabelRelationshipState: TArray<TScannerLabelRelationshipState>;
     fRegistry: IAccessibilityAdapterRegistry;
     fRefreshPending: Boolean;
@@ -210,6 +209,7 @@ type
     procedure HookWinControls(aControl: TWinControl);
     procedure Rebuild;
     procedure RefreshLabelRelationshipState;
+    procedure RemoveControlHook(aControl: TWinControl; aHook: TAccessibilityControlHook);
   public
     constructor Create(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry);
     destructor Destroy; override;
@@ -1159,16 +1159,18 @@ begin
   end;
 end;
 
-function TAccessibilityControlHook.IsDetached: Boolean;
-begin
-  Result := fControl = nil;
-end;
-
 procedure TAccessibilityControlHook.Notification(aComponent: TComponent; aOperation: TOperation);
 begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent = fControl) then
   begin
+    if fObservedScan <> nil then
+    begin
+      fObservedScan.RemoveControlHook(fControl, Self);
+      fObservedScan := nil;
+    end;
+    fPassive := True;
+
     if SameWndMethod(fControl.WindowProc, WindowProc) then
     begin
       fControl.WindowProc := fOriginalWindowProc;
@@ -1234,16 +1236,9 @@ end;
 
 procedure TAccessibilityControlHook.WindowProc(var aMessage: TMessage);
 begin
-  // Ordinary active messages, including native list navigation, only forward.
-  // There is no access to the hook after the predecessor returns on that path.
-  if not fPassive and (aMessage.Msg <> CM_CONTROLCHANGE) and (aMessage.Msg <> CM_CONTROLLISTCHANGE) then
-  begin
-    fOriginalWindowProc(aMessage);
-    Exit;
-  end;
-
   Inc(fDispatchDepth);
   try
+    // The predecessor can destroy the control on any message, including native input.
     fOriginalWindowProc(aMessage);
     if (not fPassive) and (fObservedScan <> nil) and
       (((aMessage.Msg = CM_CONTROLCHANGE) and (aMessage.LParam <> 0)) or
@@ -1253,7 +1248,10 @@ begin
     end;
   finally
     Dec(fDispatchDepth);
-    ReleaseIfUnchained;
+    if fPassive then
+    begin
+      ReleaseIfUnchained;
+    end;
   end;
 end;
 
@@ -1267,23 +1265,34 @@ begin
 
   fForm := aForm;
   fRegistry := aRegistry;
-  fHooks := TObjectDictionary<TWinControl, TAccessibilityControlHook>.Create;
+  fHooks := TDictionary<Pointer, TAccessibilityControlHook>.Create;
   Refresh;
 end;
 
 destructor TAccessibilityObservedFormScan.Destroy;
 var
+  lControlAddress: Pointer;
   lHook: TAccessibilityControlHook;
 begin
-  for lHook in fHooks.Values do
+  if fHooks <> nil then
   begin
-    if not lHook.Passivate then
+    // Releasing one hook can destroy another tracked control. Compare snapshot addresses without dereferencing them.
+    for lControlAddress in fHooks.Keys.ToArray do
     begin
-      lHook.Free;
+      if not fHooks.TryGetValue(lControlAddress, lHook) then
+      begin
+        Continue;
+      end;
+
+      fHooks.Remove(lControlAddress);
+      if not lHook.Passivate then
+      begin
+        lHook.Free;
+      end;
     end;
+    fHooks.Free;
   end;
 
-  fHooks.Free;
   inherited Destroy;
 end;
 
@@ -1308,16 +1317,15 @@ procedure TAccessibilityObservedFormScan.HookWinControls(aControl: TWinControl);
 var
   i: Integer;
   lChildren: TArray<TControl>;
-  lHook: TAccessibilityControlHook;
 begin
-  if fHooks.TryGetValue(aControl, lHook) and lHook.IsDetached then
+  if csDestroying in aControl.ComponentState then
   begin
-    fHooks.Remove(aControl);
+    Exit;
   end;
 
-  if not fHooks.ContainsKey(aControl) then
+  if not fHooks.ContainsKey(Pointer(aControl)) then
   begin
-    fHooks.Add(aControl, TAccessibilityControlHook.Create(Self, aControl));
+    fHooks.Add(Pointer(aControl), TAccessibilityControlHook.Create(Self, aControl));
   end;
 
   lChildren := SortedChildren(aControl);
@@ -1348,6 +1356,18 @@ begin
   fRefreshPending := False;
   HookWinControls(fForm);
   Rebuild;
+end;
+
+procedure TAccessibilityObservedFormScan.RemoveControlHook(aControl: TWinControl;
+  aHook: TAccessibilityControlHook);
+var
+  lHook: TAccessibilityControlHook;
+begin
+  if fHooks.TryGetValue(Pointer(aControl), lHook) and (lHook = aHook) then
+  begin
+    fHooks.Remove(Pointer(aControl));
+    ControlChanged;
+  end;
 end;
 
 function TAccessibilityObservedFormScan.Revision: Integer;

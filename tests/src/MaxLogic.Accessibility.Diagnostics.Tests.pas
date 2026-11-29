@@ -11,6 +11,7 @@ type
   TAccessibilityDiagnosticsStartupTests = class
   public
     [Test]
+    [Category('Diagnostics,DiagnosticsStartupChild')]
     procedure DisabledDiagnosticsDoesNotStartWriterThread;
   end;
 
@@ -1441,10 +1442,44 @@ begin
 end;
 
 procedure TAccessibilityDiagnosticsStartupTests.DisabledDiagnosticsDoesNotStartWriterThread;
+const
+  cStartupChild = '--include:DiagnosticsStartupChild';
+var
+  lCommandLine: string;
+  lExitCode: DWORD;
+  lExe: string;
+  lProcess: TProcessInformation;
+  lStartup: TStartupInfo;
 begin
-  TAccessibilityDiagnostics.Disable;
-  Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted,
-    'Disabled diagnostics must not create a polling background thread.');
+  if ParamStr(1) = cStartupChild then
+  begin
+    Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted, 'The child must start with no diagnostics writer.');
+    TAccessibilityDiagnostics.Disable;
+    Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted,
+      'Disabled diagnostics must not create a polling background thread.');
+    Exit;
+  end;
+
+  // Disable drains and closes the log, while the process retains its idle writer for reuse.
+  lExe := ParamStr(0);
+  lCommandLine := '"' + lExe + '" ' + cStartupChild;
+  lStartup := Default(TStartupInfo);
+  lStartup.cb := SizeOf(lStartup);
+  Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
+    nil, nil, lStartup, lProcess), 'Could not start the diagnostics startup probe.');
+  try
+    if WaitForSingleObject(lProcess.hProcess, 30000) <> WAIT_OBJECT_0 then
+    begin
+      TerminateProcess(lProcess.hProcess, 1);
+      WaitForSingleObject(lProcess.hProcess, 5000);
+      Assert.Fail('The diagnostics startup probe did not exit in 30 seconds.');
+    end;
+    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode), 'Could not read the diagnostics probe exit code.');
+    Assert.AreEqual<DWORD>(0, lExitCode, 'The diagnostics startup assertion failed in a fresh process.');
+  finally
+    CloseHandle(lProcess.hThread);
+    CloseHandle(lProcess.hProcess);
+  end;
 end;
 
 procedure TAccessibilityDiagnosticsTests.LogFileIsBoundedAndReportsDroppedRecords;
@@ -2682,39 +2717,43 @@ begin
   Application.OnIdle(Application, lDone);
 end;
 
-function TakeListMaintenanceTimer(aWindow: HWND = 0): TMsg;
+function TakeListMaintenanceTimer: TMsg;
 const
   cWatchdogMs = 5000;
-  cMwmoInputAvailable = $0004;
+  cWatchdogId = $A194;
 var
-  lUnusedHandle: THandle;
+  lWatchdog: UIntPtr;
+  lWindow: HWND;
 begin
-  Result := Default(TMsg);
-  if not PeekMessage(Result, aWindow, WM_TIMER, WM_TIMER, PM_REMOVE) then
-  begin
-    lUnusedHandle := 0;
-    Assert.AreEqual<DWORD>(WAIT_OBJECT_0, MsgWaitForMultipleObjectsEx(0, lUnusedHandle, cWatchdogMs, QS_TIMER,
-      cMwmoInputAvailable), 'The list maintenance timer was never queued.');
-    Assert.IsTrue(PeekMessage(Result, aWindow, WM_TIMER, WM_TIMER, PM_REMOVE),
-      'The list maintenance timer did not target the expected window.');
+  lWindow := TAccessibilityManagerInternals.ListMaintenanceWindow;
+  Assert.IsTrue(lWindow <> 0, 'Installation must create the maintenance window.');
+  // Bound an HWND-filtered wait without consuming timers belonging to any other window.
+  lWatchdog := SetTimer(lWindow, cWatchdogId, cWatchdogMs, nil);
+  Assert.IsTrue(lWatchdog <> 0, 'Could not arm the list maintenance watchdog.');
+  try
+    Result := Default(TMsg);
+    Assert.IsTrue(Integer(GetMessage(Result, lWindow, WM_TIMER, WM_TIMER)) > 0,
+      'List maintenance did not receive a timer message.');
+    Assert.IsTrue(Result.wParam <> lWatchdog, 'Native list navigation did not arm maintenance.');
+  finally
+    KillTimer(lWindow, lWatchdog); //PALOFF WARN44 the test watchdog is no longer needed
   end;
 end;
 
 function TakePostedListMaintenance(aList: TListBox; const aTimer: TMsg): TMsg;
+const
+  cMaintenanceMessage = WM_APP + 1;
 var
-  lTimer: TMsg;
+  lSecondTimer: TMsg;
 begin
-  Result := Default(TMsg);
+  // Hold both timer messages to simulate starvation. A full additional interval puts the native selection
+  // past the GetTickCount64 deadline even if the first timer became ready on an early clock tick.
+  lSecondTimer := TakeListMaintenanceTimer;
+  Assert.AreEqual<HWND>(aTimer.hwnd, lSecondTimer.hwnd);
   aList.Perform(WM_KEYDOWN, VK_UP, 0);
-  if not PeekMessage(Result, aTimer.hwnd, WM_APP, $BFFF, PM_REMOVE) then
-  begin
-    // WM_TIMER can become available just before the coarse GetTickCount64 deadline. Wait for the next tick
-    // without dispatching either timer, then send another selection message to exercise the posted fallback.
-    lTimer := TakeListMaintenanceTimer(aTimer.hwnd);
-    aList.Perform(WM_KEYDOWN, VK_DOWN, 0);
-    Assert.IsTrue(PeekMessage(Result, lTimer.hwnd, WM_APP, $BFFF, PM_REMOVE),
-      'An overdue selection must queue maintenance even while WM_TIMER is starved.');
-  end;
+  Result := Default(TMsg);
+  Assert.IsTrue(PeekMessage(Result, aTimer.hwnd, cMaintenanceMessage, cMaintenanceMessage, PM_REMOVE),
+    'An overdue selection must queue maintenance even while WM_TIMER is starved.');
 end;
 
 function AddMaintenanceTestList(aForm: TForm): TListBox;
@@ -2934,6 +2973,8 @@ begin
 end;
 
 procedure TAccessibilityListBoxPerformanceTests.ListBoxEarlyReconciliationRearmsAfterProtectedIdle(aPosted: Boolean);
+const
+  cUnrelatedTimerId = $A193;
 var
   lApi: IListBoxPerformanceTestUiaApi;
   lEdit: TEdit;
@@ -2943,15 +2984,23 @@ var
   lList: TListBox;
   lMessage: TMsg;
   lTimer: TMsg;
+  lUnrelatedTimer: TMsg;
+  lUnrelatedWindow: HWND;
 begin
   ResetManager;
   lApi := TListBoxPerformanceTestUiaApi.Create;
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
+  lUnrelatedWindow := 0;
   try
     AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
     lList := AddMaintenanceTestList(lForm);
     TAccessibilityManager.Install(lForm);
+
+    lUnrelatedWindow := CreateWindowEx(0, 'STATIC', nil, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, HInstance, nil);
+    Assert.IsTrue(lUnrelatedWindow <> 0, 'Could not allocate the unrelated timer window.');
+    Assert.IsTrue(PostMessage(lUnrelatedWindow, WM_TIMER, cUnrelatedTimerId, 0),
+      'Could not queue the unrelated timer.');
 
     lLabel.Hint := 'Changed before early reconciliation';
     lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
@@ -2968,11 +3017,19 @@ begin
     lLabel.Hint := 'Changed after early reconciliation';
     RunListMaintenanceIdle;
     Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId), 'The following idle must still be protected.');
-    lMessage := TakeListMaintenanceTimer(lTimer.hwnd);
+    lMessage := TakeListMaintenanceTimer;
     DispatchMessage(lMessage);
     Assert.AreEqual(2, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId),
       'Follow-up maintenance must publish without any further input or ordinary idle.');
+    lUnrelatedTimer := Default(TMsg);
+    Assert.IsTrue(PeekMessage(lUnrelatedTimer, lUnrelatedWindow, WM_TIMER, WM_TIMER, PM_REMOVE),
+      'Maintenance must leave the unrelated timer queued.');
+    Assert.AreEqual<NativeUInt>(cUnrelatedTimerId, lUnrelatedTimer.wParam);
   finally
+    if lUnrelatedWindow <> 0 then
+    begin
+      DestroyWindow(lUnrelatedWindow);
+    end;
     lForm.Free;
     ResetManager;
   end;

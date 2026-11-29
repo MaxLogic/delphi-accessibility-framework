@@ -86,7 +86,6 @@ type
   TAccessibilityControlWindowHook = class;
   TAccessibilityFormWindowHook = class;
   TAccessibilityProviderNodeAccess = class(TAccessibilityProviderNode);
-  TLabelFocusAccess = class(TCustomLabel);
 
   TNativeLabelNameEntry = record
     Control: TWinControl;
@@ -274,7 +273,8 @@ type
     procedure SynchronizeProviderProperties(const aProvider: IRawElementProviderSimple; aIsRoot: Boolean;
       aPublishChanges: Boolean; aRecurseChildren: Boolean);
     procedure SynchronizeRuntimeProperties;
-    function TryGetNativeLabelName(const aNode: IAccessibilityScanNode; out aEntry: TNativeLabelNameEntry): Boolean;
+    function TryGetNativeLabelName(const aAssociation: TAccessibilityNativeLabelAssociation;
+      out aEntry: TNativeLabelNameEntry): Boolean;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
@@ -2499,35 +2499,18 @@ begin
   Result := (aObject is TCustomMemo) and not (aObject is TCustomRichEdit);
 end;
 
-function TAccessibilityFormWindowHook.TryGetNativeLabelName(const aNode: IAccessibilityScanNode;
+function TAccessibilityFormWindowHook.TryGetNativeLabelName(const aAssociation: TAccessibilityNativeLabelAssociation;
   out aEntry: TNativeLabelNameEntry): Boolean;
 var
-  lControl: TControl;
   lHook: TAccessibilityControlWindowHook;
-  lLabel: TControl;
-  lRelationship: IAccessibilityScanNodeLabelRelationship;
 begin
   aEntry := Default(TNativeLabelNameEntry);
-  lControl := aNode.Control;
-  if (not (lControl is TCustomEdit) and not (lControl is TCustomComboBox)) or (lControl is TCustomRichEdit) then
-  begin
-    Exit(False);
-  end;
-  if not Supports(aNode, IAccessibilityScanNodeLabelRelationship, lRelationship) then
-  begin
-    Exit(False);
-  end;
-  lLabel := lRelationship.AssociatedLabelControl;
-  if not (lLabel is TCustomLabel) or (TLabelFocusAccess(lLabel).FocusControl <> lControl) then
-  begin
-    Exit(False);
-  end;
-  aEntry.Control := lControl as TWinControl;
+  aEntry.Control := aAssociation.Control;
   if csDestroying in aEntry.Control.ComponentState then
   begin
     Exit(False);
   end;
-  if fChildHooksByControl.TryGetValue(lControl, lHook) and not lHook.fPreserveNativeWindowAccessibility and
+  if fChildHooksByControl.TryGetValue(aEntry.Control, lHook) and not lHook.fPreserveNativeWindowAccessibility and
     lHook.FrameworkOwnsControlWindow then
   begin
     Exit(False);
@@ -2536,7 +2519,7 @@ begin
   begin
     aEntry.Hwnd := aEntry.Control.Handle;
   end;
-  aEntry.Text := TAccessibilityTextExtractor.Extract(lLabel).Name;
+  aEntry.Text := TAccessibilityTextExtractor.Extract(aAssociation.LabelControl).Name;
   Result := aEntry.Text <> '';
 end;
 
@@ -2681,10 +2664,11 @@ var
   lChanges: TList<TNativeLabelNameChange>;
   lDesired: TDictionary<Pointer, TNativeLabelNameEntry>;
   lEntry: TNativeLabelNameEntry;
+  lNativeLabels: IAccessibilityScanTreeNativeLabels;
   lOld: TNativeLabelNameEntry;
 begin
   TAccessibilityDiagnosticsInternals.RecordNativeLabelNameSynchronization;
-  if not fNativeLabelNamesEnabled then
+  if not fNativeLabelNamesEnabled or not Supports(aTree, IAccessibilityScanTreeNativeLabels, lNativeLabels) then
   begin
     Exit;
   end;
@@ -2693,9 +2677,9 @@ begin
   try
     lChanges := TList<TNativeLabelNameChange>.Create;
     try
-      for var lNode in aTree.FlattenedNodes do
+      for var lAssociation in lNativeLabels.NativeLabels do
       begin
-        if TryGetNativeLabelName(lNode, lEntry) then
+        if TryGetNativeLabelName(lAssociation, lEntry) then
         begin
           if fNativeLabelNames.TryGetValue(lEntry.Control, lOld) and (lOld.Hwnd = lEntry.Hwnd) then
           begin

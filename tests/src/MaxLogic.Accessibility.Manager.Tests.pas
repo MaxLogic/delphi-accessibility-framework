@@ -40,7 +40,33 @@ type
     procedure NativeLabelNamesExposeExplicitNamesAndClearOnUninstall(aInput: TNativeLabelInput);
     [Test]
     [Category('NativeLabelNames')]
-    procedure NativeLabelNamesLeaveUnqualifiedInputsAlone;
+    procedure NativeLabelNamesAnnotateInferredEditAndPreserveUnqualifiedInputs;
+    [Test]
+    [TestCase('Edit with label on the left', 'False')]
+    [TestCase('Memo with label above', 'True')]
+    [Category('NativeLabelNames,AdjacentNativeLabelNames')]
+    procedure NativeLabelNamesFollowAdjacentLabel(aMemo: Boolean);
+    [Test]
+    [Category('NativeLabelNames,AdjacentNativeLabelNames')]
+    procedure NativeLabelNamesSelectUnambiguousUnlinkedLabel;
+    [Test]
+    [TestCase('Hidden explicit label on edit', 'False,0')]
+    [TestCase('Empty explicit label on edit', 'False,1')]
+    [TestCase('Cross-container explicit label on edit', 'False,2')]
+    [TestCase('Hidden explicit label on memo', 'True,0')]
+    [TestCase('Empty explicit label on memo', 'True,1')]
+    [TestCase('Cross-container explicit label on memo', 'True,2')]
+    [Category('NativeLabelNames,NativeExplicitLabelBlocksInference,LabeledBy')]
+    procedure NativeLabelNamesDoNotInferWithUnusableExplicitLabel(aMemo: Boolean; aScenario: Integer);
+    [Test]
+    [TestCase('Edit', '0')]
+    [TestCase('Memo', '1')]
+    [TestCase('Rich edit', '2')]
+    [TestCase('Labeled edit', '3')]
+    [TestCase('Editable combo box', '4')]
+    [TestCase('List combo box', '5')]
+    [Category('LabeledBy,ScannerLabelCompatibility')]
+    procedure ScannerLabelCompatibilityPreservesFrameworkAndAgentNames(aInput: Integer);
     [Test]
     [Category('NativeLabelNames,MemoNativeRouting')]
     procedure NativeLabelNamesOptOutLeavesMemoNativeAndRichEditUnannotated;
@@ -92,8 +118,10 @@ type
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesFollowFirstTabActivation;
     [Test]
-    [Category('NativeLabelNames')]
-    procedure NativeLabelNamesStayIdleDuringNativeInput;
+    [TestCase('Bound edit', 'False')]
+    [TestCase('Adjacent label', 'True')]
+    [Category('NativeLabelNames,NativeLabelListIdle')]
+    procedure NativeLabelNamesStayIdleDuringNativeInput(aInferred: Boolean);
     [Test]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesAllowReentrantIdle;
@@ -767,14 +795,15 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.Math,
+  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Math,
   System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   System.Win.ComObj,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
   AdvGrid,
-  AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
+  AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
+  MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
@@ -16951,9 +16980,8 @@ type
 const
   cNativeLabelExpected: array[TNativeLabelInput.nliLabeledEdit..TNativeLabelInput.nliMemo] of string =
     ('Reference', 'Customer', 'Queue edit', 'Queue edit', 'Queue list', 'Declared name', 'Notes');
-  cNativeLabelUnqualified: array[0..3] of TNativeLabelInput =
-    (TNativeLabelInput.nliStatic, TNativeLabelInput.nliInferred, TNativeLabelInput.nliUnlabeled,
-     TNativeLabelInput.nliListBox);
+  cNativeLabelUnqualified: array[0..2] of TNativeLabelInput =
+    (TNativeLabelInput.nliStatic, TNativeLabelInput.nliUnlabeled, TNativeLabelInput.nliListBox);
   cNativeLabelChildSwitch = '--include:NativeLabelNamesCrossProcessChild';
   cNativeLabelChildRequest = 'MAXLOGIC_NATIVE_LABEL_NAMES_TEST';
 
@@ -17209,7 +17237,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.NativeLabelNamesLeaveUnqualifiedInputsAlone;
+procedure TAccessibilityManagerTests.NativeLabelNamesAnnotateInferredEditAndPreserveUnqualifiedInputs;
 var
   lAccNames: array[TNativeLabelInput.nliStatic..TNativeLabelInput.nliListBox] of string;
   lForm: TForm;
@@ -17242,6 +17270,8 @@ begin
         Assert.AreEqual(lAccNames[lInput], ReadNativeAccName(lWindows[lInput]), 'Unqualified MSAA accName');
         Assert.AreEqual(lUiaNames[lInput], ReadNativeUiaName(lWindows[lInput]), 'Unqualified UIA Name');
       end;
+      Assert.AreEqual(lInferredNode.Name, ReadNativeAccName(lWindows[TNativeLabelInput.nliInferred]));
+      Assert.AreEqual(lInferredNode.Name, ReadNativeUiaName(lWindows[TNativeLabelInput.nliInferred]));
     finally
       TAccessibilityManager.Uninstall;
       lForm.Free;
@@ -17305,7 +17335,7 @@ begin
       Assert.AreEqual(lRichEditUiaName, ReadNativeUiaName(lRichEdit));
       Assert.AreEqual(1, lRecorder.fBeginCalls, 'All install annotations use one batch');
       Assert.AreEqual(1, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(6, Length(lRecorder.fSetWindows), 'Only the six eligible outer HWNDs may be annotated');
+      Assert.AreEqual<NativeInt>(7, Length(lRecorder.fSetWindows), 'Only the seven eligible outer HWNDs may be annotated');
       for lWindow in lRecorder.fSetWindows do
       begin
         Assert.AreNotEqual<HWND>(lRichEdit, lWindow, 'Rich edit was passed to the annotator');
@@ -17315,7 +17345,7 @@ begin
       TAccessibilityManager.Uninstall;
       Assert.AreEqual(2, lRecorder.fBeginCalls, 'All uninstall clears use one batch');
       Assert.AreEqual(2, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(6, Length(lRecorder.fClearWindows));
+      Assert.AreEqual<NativeInt>(7, Length(lRecorder.fClearWindows));
     finally
       TAccessibilityManager.Uninstall;
       TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
@@ -17481,6 +17511,377 @@ begin
         gNativeLabelEventName := E.ClassName + ': ' + E.Message;
       end;
     end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesFollowAdjacentLabel(aMemo: Boolean);
+var
+  lFixture: TNativeLabelRuntimeFixture;
+  lHook: THandle;
+  lInput: TCustomEdit;
+  lLabel: TLabel;
+  lLabelLeft: Integer;
+  lNativeAccName: string;
+  lNativeUiaName: string;
+  lOldWindow: HWND;
+  lWindow: HWND;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    if aMemo then
+    begin
+      lInput := TMemo.Create(lFixture.Form);
+    end else begin
+      lInput := TEdit.Create(lFixture.Form);
+    end;
+    lInput.Parent := lFixture.Form;
+    lInput.SetBounds(160, 80, 120, 24);
+    lInput.Text := 'Input value';
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.AutoSize := False;
+    lLabel.Caption := '&Name';
+    if aMemo then
+    begin
+      lLabel.SetBounds(160, 58, 60, 16);
+    end else begin
+      lLabel.SetBounds(94, 84, 60, 16);
+    end;
+    lLabelLeft := lLabel.Left;
+
+    lWindow := lInput.Handle;
+    lNativeAccName := ReadNativeAccName(lWindow);
+    lNativeUiaName := ReadNativeUiaName(lWindow);
+    TAccessibilityManager.SetNativeLabelNames(False);
+    lFixture.Install(False);
+    lFixture.CheckCalls([], []);
+    Assert.AreEqual(lNativeAccName, ReadNativeAccName(lWindow), 'Opted-out native name');
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManager.SetNativeLabelNames(True);
+
+    lFixture.Install(False);
+    AssertNativeLabelWindowRoutes(lWindow);
+    Assert.AreEqual('Name', ReadNativeAccName(lWindow), 'Installed adjacent label MSAA name');
+    Assert.AreEqual('Name', ReadNativeUiaName(lWindow), 'Installed adjacent label UIA name');
+    lFixture.CheckCalls([lWindow], []);
+
+    gNativeLabelEventWindow := lWindow;
+    gNativeLabelEventCount := 0;
+    gNativeLabelEventName := '';
+    lHook := SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+      FindHInstance(@ReadNameFromNativeWinEvent), ReadNameFromNativeWinEvent, GetCurrentProcessId,
+      GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0, 'The name WinEvent recorder must be installed');
+    try
+      lLabel.Caption := '&New name';
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([lWindow], []);
+      Assert.AreEqual(1, gNativeLabelEventCount, 'One name event after changing the caption');
+      Assert.AreEqual('New name', gNativeLabelEventName);
+      Assert.AreEqual('New name', ReadNativeUiaName(lWindow));
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([], []);
+      Assert.AreEqual(1, gNativeLabelEventCount, 'Stable idle must not repeat the name event');
+
+      lLabel.Left := 0;
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([], [lWindow]);
+      Assert.AreEqual(lNativeAccName, ReadNativeAccName(lWindow), 'Label moved out of range');
+      Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lWindow));
+      lLabel.Left := lLabelLeft;
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([lWindow], []);
+
+      lLabel.Hide;
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([], [lWindow]);
+      Assert.AreEqual(lNativeAccName, ReadNativeAccName(lWindow), 'Hidden adjacent label');
+      Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lWindow));
+      lLabel.Show;
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([lWindow], []);
+    finally
+      UnhookWinEvent(lHook);
+      gNativeLabelEventWindow := 0;
+      gNativeLabelEventName := '';
+    end;
+
+    lOldWindow := lWindow;
+    TWinControlAccess(lInput).RecreateWnd;
+    lWindow := lInput.Handle;
+    Assert.AreNotEqual(lOldWindow, lWindow);
+    Assert.IsFalse(IsWindow(lOldWindow));
+    AssertNativeLabelWindowRoutes(lWindow);
+    Assert.AreEqual('New name', ReadNativeAccName(lWindow), 'Replacement HWND before idle');
+    Assert.AreEqual('New name', ReadNativeUiaName(lWindow));
+    lFixture.CheckCalls([lWindow], [lOldWindow]);
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([], []);
+    TAccessibilityManager.Uninstall;
+    lFixture.CheckCalls([], [lWindow]);
+    Assert.AreEqual(lNativeAccName, ReadNativeAccName(lWindow), 'Native name after uninstall');
+    Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lWindow));
+  finally
+    TAccessibilityManager.SetNativeLabelNames(True);
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesDoNotInferWithUnusableExplicitLabel(aMemo: Boolean;
+  aScenario: Integer);
+var
+  lExplicitLabel: TLabel;
+  lFixture: TNativeLabelRuntimeFixture;
+  lInput: TCustomEdit;
+  lInputProvider: IRawElementProviderSimple;
+  lLabelProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNativeAccName: string;
+  lNativeUiaName: string;
+  lNeighbour: TLabel;
+  lPanel: TPanel;
+  lRootProvider: IRawElementProviderSimple;
+  lValue: OleVariant;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    if aMemo then
+    begin
+      lInput := TMemo.Create(lFixture.Form);
+    end else begin
+      lInput := TEdit.Create(lFixture.Form);
+    end;
+    lInput.Parent := lFixture.Form;
+    lInput.SetBounds(160, 80, 120, 24);
+
+    lNeighbour := TLabel.Create(lFixture.Form);
+    lNeighbour.Parent := lFixture.Form;
+    lNeighbour.AutoSize := False;
+    lNeighbour.SetBounds(74, 84, 80, 16);
+    lNeighbour.Caption := '(required)';
+
+    lExplicitLabel := TLabel.Create(lFixture.Form);
+    lExplicitLabel.Parent := lFixture.Form;
+    lExplicitLabel.SetBounds(30, 12, 80, 16);
+    lExplicitLabel.Caption := 'Customer';
+    lExplicitLabel.FocusControl := lInput;
+    case aScenario of
+      0: lExplicitLabel.Hide;
+      1: lExplicitLabel.Caption := '';
+      2:
+        begin
+          lPanel := TPanel.Create(lFixture.Form);
+          lPanel.Parent := lFixture.Form;
+          lPanel.SetBounds(0, 110, 200, 80);
+          lExplicitLabel.Parent := lPanel;
+        end;
+    end;
+
+    lNativeAccName := ReadNativeAccName(lInput.Handle);
+    lNativeUiaName := ReadNativeUiaName(lInput.Handle);
+    lFixture.Install(False);
+
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lFixture.Form, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lInput, lInputProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lNeighbour, lLabelProvider));
+    Assert.IsTrue(ElementProviderProperty(lInputProvider, UIA_LabeledByPropertyId) = lLabelProvider,
+      'The framework fragment keeps its inferred relationship');
+    Assert.AreEqual(S_OK, lInputProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('(required)', string(lValue), 'The framework fragment keeps its inferred name');
+
+    Assert.AreEqual(lNativeAccName, ReadNativeAccName(lInput.Handle), 'An explicit link blocks native MSAA inference');
+    Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lInput.Handle), 'An explicit link blocks native UIA inference');
+    lFixture.CheckCalls([], []);
+
+    lExplicitLabel.FocusControl := nil;
+    RunNativeLabelIdle;
+    Assert.AreEqual('(required)', ReadNativeAccName(lInput.Handle), 'Removing the link permits inference');
+    lFixture.CheckCalls([lInput.Handle], []);
+    lExplicitLabel.FocusControl := lInput;
+    RunNativeLabelIdle;
+    Assert.AreEqual(lNativeAccName, ReadNativeAccName(lInput.Handle), 'Adding the link clears the inferred name');
+    lFixture.CheckCalls([], [lInput.Handle]);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+function AgentBridgeControlName(aControl: TWinControl): string;
+var
+  lControl: TJSONObject;
+  lMap: TJSONObject;
+  lTarget: string;
+begin
+  lTarget := UIntToStr(NativeUInt(GetParentForm(aControl).Handle));
+  lMap := TJSONObject.ParseJSONValue(TAccessibilityAgentBridge.Execute(
+    '{"cmd":"form.map","target":"handle","handle":' + lTarget +
+    ',"includeAccessibility":true,"visibleOnly":false}')) as TJSONObject;
+  try
+    Assert.IsNotNull(lMap);
+    Assert.IsTrue(lMap.GetValue<Boolean>('ok'));
+    for var lItem in lMap.GetValue<TJSONArray>('controls') do
+    begin
+      lControl := lItem as TJSONObject;
+      if lControl.GetValue<string>('name') = aControl.Name then
+      begin
+        Exit(lControl.GetValue<string>('accessibleName'));
+      end;
+    end;
+    Assert.Fail('Agent bridge map must contain the input');
+    Result := '';
+  finally
+    lMap.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ScannerLabelCompatibilityPreservesFrameworkAndAgentNames(aInput: Integer);
+var
+  lFixture: TNativeLabelRuntimeFixture;
+  lInput: TWinControl;
+  lInputProvider: IRawElementProviderSimple;
+  lBefore: string;
+  lAfter: string;
+  lLinked: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNeighbour: TLabel;
+  lOwner: TEdit;
+  lRootProvider: IRawElementProviderSimple;
+
+  function ReadOutputs: string;
+  var
+    lLabel: IRawElementProviderSimple;
+    lInputName: OleVariant;
+    lLabelName: OleVariant;
+  begin
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lFixture.Form, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lInput, lInputProvider), 'Framework input fragment');
+    Assert.AreEqual(S_OK, lInputProvider.GetPropertyValue(UIA_NamePropertyId, lInputName), 'Framework Name query');
+    lLabel := ElementProviderProperty(lInputProvider, UIA_LabeledByPropertyId);
+    if lLabel = nil then
+    begin
+      lLabelName := '<none>';
+    end else begin
+      Assert.AreEqual(S_OK, lLabel.GetPropertyValue(UIA_NamePropertyId, lLabelName), 'LabeledBy Name query');
+    end;
+    Result := string(lInputName) + ' | ' + string(lLabelName) + ' | ' + AgentBridgeControlName(lInput);
+  end;
+
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    case aInput of
+      0: lInput := TEdit.Create(lFixture.Form);
+      1: lInput := TMemo.Create(lFixture.Form);
+      2: lInput := TRichEdit.Create(lFixture.Form);
+      3:
+        begin
+          lInput := TLabeledEdit.Create(lFixture.Form);
+          (lInput as TLabeledEdit).EditLabel.Caption := '';
+        end;
+      4, 5:
+        begin
+          lInput := TComboBox.Create(lFixture.Form);
+          if aInput = 5 then
+          begin
+            (lInput as TComboBox).Style := csDropDownList;
+          end;
+        end;
+      else
+        raise EArgumentOutOfRangeException.Create('aInput');
+    end;
+    lInput.Name := 'Input';
+    lInput.Hint := '|Additional information';
+    lInput.Parent := lFixture.Form;
+    lInput.SetBounds(160, 80, 120, 24);
+    lOwner := TEdit.Create(lFixture.Form);
+    lOwner.Parent := lFixture.Form;
+    lOwner.SetBounds(160, 16, 120, 24);
+
+    lLinked := TLabel.Create(lFixture.Form);
+    lLinked.Parent := lFixture.Form;
+    lLinked.AutoSize := False;
+    lLinked.SetBounds(74, 84, 80, 16);
+    lLinked.Caption := 'Linked';
+    lLinked.FocusControl := lOwner;
+    lNeighbour := TLabel.Create(lFixture.Form);
+    lNeighbour.Parent := lFixture.Form;
+    lNeighbour.AutoSize := False;
+    lNeighbour.BoundsRect := lLinked.BoundsRect;
+    lNeighbour.Caption := 'Neighbour';
+    lNeighbour.Hide;
+
+    lInput.HandleNeeded;
+    lFixture.Install;
+    lBefore := ReadOutputs;
+    lInputProvider := nil;
+    lLookup := nil;
+    lRootProvider := nil;
+    TAccessibilityManager.Uninstall;
+    lNeighbour.Show;
+    lFixture.Install;
+    lAfter := ReadOutputs;
+    Assert.AreEqual('Linked | Linked | Linked -> Input | <none> | Input', lBefore + ' -> ' + lAfter,
+      'Framework Name | LabeledBy Name | agent accessibleName, with the linked label alone then with a tie');
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeLabelNamesSelectUnambiguousUnlinkedLabel;
+var
+  lFirst: TEdit;
+  lFixture: TNativeLabelRuntimeFixture;
+  lLinked: TLabel;
+  lNativeSecond: string;
+  lNeighbour: TLabel;
+  lSecond: TEdit;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lFirst := TEdit.Create(lFixture.Form);
+    lFirst.Parent := lFixture.Form;
+    lFirst.SetBounds(160, 16, 120, 24);
+    lSecond := TEdit.Create(lFixture.Form);
+    lSecond.Parent := lFixture.Form;
+    lSecond.SetBounds(160, 80, 120, 24);
+    lLinked := TLabel.Create(lFixture.Form);
+    lLinked.Parent := lFixture.Form;
+    lLinked.AutoSize := False;
+    lLinked.SetBounds(94, 84, 60, 16);
+    lLinked.Caption := 'Linked';
+    lLinked.FocusControl := lFirst;
+    lNeighbour := TLabel.Create(lFixture.Form);
+    lNeighbour.Parent := lFixture.Form;
+    lNeighbour.AutoSize := False;
+    lNeighbour.BoundsRect := lLinked.BoundsRect;
+    lNeighbour.Caption := 'Neighbour';
+    lNeighbour.Hide;
+    lFirst.HandleNeeded;
+    lNativeSecond := ReadNativeAccName(lSecond.Handle);
+
+    lFixture.Install(False);
+    lFixture.CheckCalls([lFirst.Handle], []);
+    Assert.AreEqual('Linked', ReadNativeAccName(lFirst.Handle));
+    Assert.AreEqual(lNativeSecond, ReadNativeAccName(lSecond.Handle), 'Label points to the first input');
+
+    lNeighbour.Show;
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([lSecond.Handle], []);
+    Assert.AreEqual('Neighbour', ReadNativeAccName(lSecond.Handle), 'Exclude the linked label from the tie');
+
+    lLinked.FocusControl := lSecond;
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([lSecond.Handle], [lFirst.Handle]);
+    Assert.AreEqual('Linked', ReadNativeAccName(lSecond.Handle), 'Explicit link wins over the adjacent label');
+
+    lLinked.FocusControl := nil;
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([], [lSecond.Handle]);
+    Assert.AreEqual(lNativeSecond, ReadNativeAccName(lSecond.Handle), 'Equal scores leave Windows naming in place');
+  finally
+    lFixture.Free;
   end;
 end;
 
@@ -17945,17 +18346,32 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.NativeLabelNamesStayIdleDuringNativeInput;
+procedure TAccessibilityManagerTests.NativeLabelNamesStayIdleDuringNativeInput(aInferred: Boolean);
 var
-  lEdit: TLabeledEdit;
+  lEdit: TCustomEdit;
   lFixture: TNativeLabelRuntimeFixture;
+  lLabel: TLabel;
   lList: TListBox;
   lMetrics: TAccessibilityProviderHotspotMetrics;
+  lScanMetrics: TAccessibilityScannerMetrics;
 begin
   lFixture := TNativeLabelRuntimeFixture.Create;
   TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+  TAccessibilityDiagnostics.EnableScannerMetrics;
   try
-    lEdit := AddBoundNativeEdit(lFixture.Form, 'Reference');
+    if aInferred then
+    begin
+      lEdit := TEdit.Create(lFixture.Form);
+      lEdit.Parent := lFixture.Form;
+      lEdit.SetBounds(160, 80, 120, 24);
+      lLabel := TLabel.Create(lFixture.Form);
+      lLabel.Parent := lFixture.Form;
+      lLabel.AutoSize := False;
+      lLabel.SetBounds(94, 84, 60, 16);
+      lLabel.Caption := 'Reference';
+    end else begin
+      lEdit := AddBoundNativeEdit(lFixture.Form, 'Reference');
+    end;
     lEdit.HandleNeeded;
     lList := TListBox.Create(lFixture.Form);
     lList.Parent := lFixture.Form;
@@ -17971,7 +18387,7 @@ begin
 
     for var i := 1 to 50 do
     begin
-    RunNativeLabelIdle;
+      RunNativeLabelIdle;
     end;
     lFixture.CheckCalls([], []);
     Assert.AreEqual(0, TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount, 'Unchanged idle');
@@ -17986,6 +18402,7 @@ begin
     Assert.AreEqual(0, TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount, 'Typing and idle');
 
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetScannerMetrics;
     for var i := 1 to 2 do
     begin
       SendMessage(lList.Handle, WM_KEYDOWN, VK_DOWN, 0);
@@ -18001,7 +18418,11 @@ begin
     Assert.AreEqual(0, lMetrics.ProviderEventBatchCount);
     Assert.AreEqual(0, TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount, 'List navigation and idle');
     lFixture.CheckCalls([], []);
+    lScanMetrics := TAccessibilityDiagnostics.ScannerMetrics;
+    Assert.AreEqual(0, lScanMetrics.SortedChildrenCallCount, 'List navigation and idle must not rebuild the scan');
+    Assert.AreEqual(0, lScanMetrics.FlattenedNodesBuildCount, 'List navigation and idle must not rebuild the tree');
   finally
+    TAccessibilityDiagnostics.DisableScannerMetrics;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lFixture.Free;
   end;

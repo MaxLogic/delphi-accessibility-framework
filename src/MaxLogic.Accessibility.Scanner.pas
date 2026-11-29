@@ -49,6 +49,16 @@ type
     function AssociatedLabelControl: TControl;
   end;
 
+  TAccessibilityNativeLabelAssociation = record
+    Control: TWinControl;
+    LabelControl: TControl;
+  end;
+
+  IAccessibilityScanTreeNativeLabels = interface
+    ['{13C8BCFA-B1AA-4178-8EE2-4813773C3DE6}']
+    function NativeLabels: TArray<TAccessibilityNativeLabelAssociation>;
+  end;
+
   IAccessibilityScanTree = interface
     ['{CC3744F4-72A1-4E26-A20F-21CED9C5CC03}']
     function FindNode(aControl: TControl): IAccessibilityScanNode;
@@ -154,9 +164,10 @@ type
     function Name: string;
   end;
 
-  TAccessibilityScanTree = class(TInterfacedObject, IAccessibilityScanTree)
+  TAccessibilityScanTree = class(TInterfacedObject, IAccessibilityScanTree, IAccessibilityScanTreeNativeLabels)
   private
     fFlattenedNodes: TArray<IAccessibilityScanNode>;
+    fNativeLabels: TArray<TAccessibilityNativeLabelAssociation>;
     fNodeCount: Integer;
     fNodesByControl: TDictionary<TControl, IAccessibilityScanNode>;
     fRevision: Integer;
@@ -166,10 +177,12 @@ type
     procedure BuildFlattenedNodes;
     procedure IndexNode(const aNode: IAccessibilityScanNode);
   public
-    constructor Create(const aRoot: IAccessibilityScanNode; aRevision: Integer);
+    constructor Create(const aRoot: IAccessibilityScanNode; aRevision: Integer;
+      const aNativeLabels: TArray<TAccessibilityNativeLabelAssociation>);
     destructor Destroy; override;
     function FindNode(aControl: TControl): IAccessibilityScanNode;
     function FlattenedNodes: TArray<IAccessibilityScanNode>;
+    function NativeLabels: TArray<TAccessibilityNativeLabelAssociation>;
     function Revision: Integer;
     function Root: IAccessibilityScanNode;
   end;
@@ -209,7 +222,6 @@ type
     procedure EnsureFresh;
     procedure HookWinControls(aControl: TWinControl);
     procedure Rebuild;
-    procedure RefreshLabelRelationshipState;
   public
     constructor Create(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry);
     destructor Destroy; override;
@@ -586,7 +598,8 @@ begin
 end;
 
 function TryFindAssociatedLabel(aControl: TControl; const aLabels: TArray<TScannerLabelCandidate>;
-  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; out aLabel: TScannerLabelCandidate): Boolean;
+  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; aNativeLinkedInputs: THashSet<TControl>;
+  out aLabel: TScannerLabelCandidate): Boolean;
 var
   i: Integer;
   lAmbiguous: Boolean;
@@ -606,12 +619,19 @@ begin
     Exit(True);
   end;
 
+  // The form-wide native link set includes explicit labels omitted from the same-parent candidates.
+  if (aNativeLinkedInputs <> nil) and aNativeLinkedInputs.Contains(aControl) then
+  begin
+    Exit;
+  end;
+
   lAmbiguous := False;
   lBestScore := MaxInt;
   for i := 0 to High(aLabels) do
   begin
     lCandidate := aLabels[i];
-    if lCandidate.Control = aControl then
+    if (lCandidate.Control = aControl) or
+      ((aNativeLinkedInputs <> nil) and (lCandidate.FocusControl <> nil)) then
     begin
       Continue;
     end;
@@ -1025,9 +1045,11 @@ begin
   Result := fName;
 end;
 
-constructor TAccessibilityScanTree.Create(const aRoot: IAccessibilityScanNode; aRevision: Integer);
+constructor TAccessibilityScanTree.Create(const aRoot: IAccessibilityScanNode; aRevision: Integer;
+  const aNativeLabels: TArray<TAccessibilityNativeLabelAssociation>);
 begin
   inherited Create;
+  fNativeLabels := aNativeLabels;
   fNodesByControl := TDictionary<TControl, IAccessibilityScanNode>.Create;
   fRoot := aRoot;
   fRevision := aRevision;
@@ -1111,6 +1133,11 @@ function TAccessibilityScanTree.FlattenedNodes: TArray<IAccessibilityScanNode>;
 begin
   TAccessibilityDiagnostics.RecordScannerFlattenedNodesSnapshot(Length(fFlattenedNodes));
   Result := Copy(fFlattenedNodes);
+end;
+
+function TAccessibilityScanTree.NativeLabels: TArray<TAccessibilityNativeLabelAssociation>;
+begin
+  Result := Copy(fNativeLabels);
 end;
 
 function TAccessibilityScanTree.Revision: Integer;
@@ -1329,17 +1356,30 @@ begin
   end;
 end;
 
+function ScanFormTree(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry;
+  aNativeLinkedInputs: THashSet<TControl>; aRevision: Integer): IAccessibilityScanTree; forward;
+
 procedure TAccessibilityObservedFormScan.Rebuild;
+var
+  i: Integer;
+  lNativeLinkedInputs: THashSet<TControl>;
 begin
   Inc(fRevision);
-  fTree := TAccessibilityScanner.ScanForm(fForm, fRegistry);
-  fTree := TAccessibilityScanTree.Create(fTree.Root, fRevision);
-  RefreshLabelRelationshipState;
-end;
-
-procedure TAccessibilityObservedFormScan.RefreshLabelRelationshipState;
-begin
   fLabelRelationshipState := CaptureLabelRelationshipState(fForm);
+  lNativeLinkedInputs := THashSet<TControl>.Create(TEqualityComparer<TControl>.Default);
+  try
+    for i := 0 to High(fLabelRelationshipState) do
+    begin
+      if (fLabelRelationshipState[i].FocusControl <> nil) and
+        (fLabelRelationshipState[i].Control is TCustomLabel) then
+      begin
+        lNativeLinkedInputs.Add(fLabelRelationshipState[i].FocusControl); //PALOFF WARN44 duplicate links are valid
+      end;
+    end;
+    fTree := ScanFormTree(fForm, fRegistry, lNativeLinkedInputs, fRevision);
+  finally
+    lNativeLinkedInputs.Free;
+  end;
 end;
 
 procedure TAccessibilityObservedFormScan.Refresh;
@@ -1373,7 +1413,7 @@ var
 begin
   aAssociatedLabelControl := nil;
   lText := ExtractText(aControl, aCache);
-  if IsTextInputControl(aControl) and TryFindAssociatedLabel(aControl, aLabels, aFocusLabels,
+  if IsTextInputControl(aControl) and TryFindAssociatedLabel(aControl, aLabels, aFocusLabels, nil,
     lAssociatedLabel) then
   begin
     lText.Name := lAssociatedLabel.Text;
@@ -1410,16 +1450,51 @@ begin
   end;
 end;
 
+procedure CollectNativeLabel(aControl: TWinControl; aAssociatedLabel: TControl; const aLabels: TArray<TScannerLabelCandidate>;
+  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; aNativeLinkedInputs: THashSet<TControl>;
+  aNativeLabels: TList<TAccessibilityNativeLabelAssociation>);
+var
+  lAssociation: TAccessibilityNativeLabelAssociation;
+  lCandidate: TScannerLabelCandidate;
+  lLabel: TControl;
+begin
+  if (aControl is TCustomEdit) and not (aControl is TCustomRichEdit) then
+  begin
+    if not TryFindAssociatedLabel(aControl, aLabels, aFocusLabels, aNativeLinkedInputs, lCandidate) then
+    begin
+      Exit;
+    end;
+    lLabel := lCandidate.Control;
+  end else if aControl is TCustomComboBox then
+  begin
+    lLabel := aAssociatedLabel;
+  end else begin
+    Exit;
+  end;
+
+  if not (lLabel is TCustomLabel) or
+    ((aControl is TCustomComboBox) and (TScannerLabelAccess(lLabel).FocusControl <> aControl)) then
+  begin
+    Exit;
+  end;
+  lAssociation.Control := aControl;
+  lAssociation.LabelControl := lLabel;
+  aNativeLabels.Add(lAssociation); //PALOFF WARN44 index is unused
+end;
+
 procedure ScanControlChildren(aParent: TWinControl; const aParentNode: TAccessibilityScanNode;
-  const aRegistry: IAccessibilityAdapterRegistry; aCache: TRttiPropertyCache);
+  const aRegistry: IAccessibilityAdapterRegistry; aCache: TRttiPropertyCache;
+  aNativeLinkedInputs: THashSet<TControl>; aNativeLabels: TList<TAccessibilityNativeLabelAssociation>);
 var
   i: Integer;
   lAssociatedLabelControl: TControl;
+  lChild: TControl;
   lChildren: TArray<TControl>;
   lFocusLabels: TDictionary<TControl, TScannerLabelCandidate>;
   lInfo: TAccessibilityControlInfo;
   lLabels: TArray<TScannerLabelCandidate>;
   lNextParent: TAccessibilityScanNode;
+  lWinControl: TWinControl;
 begin
   lChildren := SortedChildren(aParent);
   lFocusLabels := nil;
@@ -1432,8 +1507,8 @@ begin
   try
     for i := 0 to High(lChildren) do
     begin
-      lInfo := CreateControlInfo(lChildren[i], aRegistry, lLabels, lFocusLabels, aCache,
-        lAssociatedLabelControl);
+      lChild := lChildren[i];
+      lInfo := CreateControlInfo(lChild, aRegistry, lLabels, lFocusLabels, aCache, lAssociatedLabelControl);
       lNextParent := aParentNode;
       if lInfo.IncludeInTree then
       begin
@@ -1442,9 +1517,16 @@ begin
         aParentNode.AddChild(lNextParent); //PALOFF WARN53 graph owns concrete nodes behind interfaces
       end;
 
-      if lChildren[i] is TWinControl then
+      if lChild is TWinControl then
       begin
-        ScanControlChildren(TWinControl(lChildren[i]), lNextParent, aRegistry, aCache);
+        lWinControl := lChild as TWinControl;
+        if aNativeLabels <> nil then
+        begin
+          // An unnamed input can be absent from the framework tree and still have a native HWND.
+          CollectNativeLabel(lWinControl, lAssociatedLabelControl, lLabels, lFocusLabels, aNativeLinkedInputs,
+            aNativeLabels);
+        end;
+        ScanControlChildren(lWinControl, lNextParent, aRegistry, aCache, aNativeLinkedInputs, aNativeLabels);
       end;
     end;
   finally
@@ -1458,10 +1540,12 @@ begin
   Result := TAccessibilityObservedFormScan.Create(aForm, aRegistry);
 end;
 
-class function TAccessibilityScanner.ScanForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry):
-  IAccessibilityScanTree;
+function ScanFormTree(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry;
+  aNativeLinkedInputs: THashSet<TControl>; aRevision: Integer): IAccessibilityScanTree;
 var
   lCache: TRttiPropertyCache;
+  lNativeLabels: TList<TAccessibilityNativeLabelAssociation>;
+  lNativeLabelSnapshot: TArray<TAccessibilityNativeLabelAssociation>;
   lRoot: TAccessibilityScanNode;
 begin
   if aForm = nil then
@@ -1472,12 +1556,28 @@ begin
   lRoot := TAccessibilityScanNode.Create(aForm, TAccessibilityText.Clean(aForm.Caption),
     TAccessibilityText.Clean(aForm.Hint), nil);
   lCache := TRttiPropertyCache.Create;
+  lNativeLabels := nil;
   try
-    ScanControlChildren(aForm, lRoot, aRegistry, lCache);
-    Result := TAccessibilityScanTree.Create(lRoot, 1); //PALOFF WARN53 scan tree owns the concrete root
+    if aNativeLinkedInputs <> nil then
+    begin
+      lNativeLabels := TList<TAccessibilityNativeLabelAssociation>.Create;
+    end;
+    ScanControlChildren(aForm, lRoot, aRegistry, lCache, aNativeLinkedInputs, lNativeLabels);
+    if lNativeLabels <> nil then
+    begin
+      lNativeLabelSnapshot := lNativeLabels.ToArray;
+    end;
+    Result := TAccessibilityScanTree.Create(lRoot, aRevision, lNativeLabelSnapshot); //PALOFF WARN53 scan tree owns the concrete root
   finally
+    lNativeLabels.Free;
     lCache.Free;
   end;
+end;
+
+class function TAccessibilityScanner.ScanForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry):
+  IAccessibilityScanTree;
+begin
+  Result := ScanFormTree(aForm, aRegistry, nil, 1);
 end;
 
 class procedure TAccessibilityScanner.ReleaseRetainedControlHooks;

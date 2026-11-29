@@ -174,6 +174,9 @@ type
     [Test]
     [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ActionMenuSelectionChecksClientsOnce;
+    [Test]
+    [Category('AccessibilityManager,ActionMenu,ProviderBoundaryFailures')]
+    procedure ActionMenuWinEventFailureIsLoggedAndLeavesNextSelectionUsable;
     [TestCase('UIA', 'rpUia')]
     [TestCase('MSAA', 'rpMsaa')]
     [TestCase('Listener', 'rpListener')]
@@ -330,6 +333,14 @@ type
     [TestCase('Timer listener uninstall', 'ittListener,True')]
     [Category('AccessibilityManager,RuntimePropertySynchronization,IdleCallbackTeardown')]
     procedure RuntimeIdlePropertyCallbackCanRetireProvider(aTarget: TIdleTeardownTarget; aUseTimer: Boolean);
+    [TestCase('WinEvent', 'True,False')]
+    [TestCase('Covered property event', 'False,False')]
+    [TestCase('Covered structure event', 'False,True')]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeProviderHierarchy,IdleCallbackReview')]
+    procedure RuntimeIdleCallbackStopsEventsAfterUninstall(aFromWinEvent, aStructure: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure FormGetObjectExceptionFallsBackAndKeepsBothRoutesUsable;
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeIdleReplacementAllowsReinstall')]
     procedure RuntimeIdleReplacementAllowsReinstall;
@@ -370,7 +381,7 @@ type
     [Category('AccessibilityManager,RuntimeGridMutation')]
     procedure RuntimeAdvStringGridShapeMutationReconcilesOnce;
     [TestCase('Destroy later form', 'True')]
-    [TestCase('Activate later form', 'False')]
+    [TestCase('Activate later form while reconciling', 'False')]
     [Category('AccessibilityManager,RuntimeProviderHierarchy,IdleCallbackTeardown')]
     procedure RuntimeIdleStructureCallbackCanChangeLaterForms(aDestroy: Boolean);
     [Test]
@@ -1021,6 +1032,7 @@ type
     fLastEvent: DWORD;
     fLastHwnd: HWND;
     fLastObjectId: Cardinal;
+    fOnEvent: TProc;
   public
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
@@ -1029,6 +1041,7 @@ type
     procedure WatchFocus(aHwnd: HWND);
     function WatchedFocusCount: Integer;
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
+    property OnEvent: TProc read fOnEvent write fOnEvent;
     property Calls: Integer read fCalls;
     property LastChildId: Cardinal read fLastChildId;
     property LastEvent: DWORD read fLastEvent;
@@ -1728,6 +1741,10 @@ begin
   fLastHwnd := aHwnd;
   fLastObjectId := aObjectId;
   fLastChildId := aChildId;
+  if Assigned(fOnEvent) then
+  begin
+    fOnEvent;
+  end;
 end;
 
 procedure TActiveFormChangeProbe.HandleActiveFormChange(aSender: TObject);
@@ -3422,6 +3439,7 @@ procedure TManagerTestUiaApi.SetIdleObserver(const aObserver: TManagerTestCallou
 begin
   fIdleObserver := aObserver;
 end;
+
 function TManagerTestUiaApi.DisconnectCalls: Integer;
 begin
   Result := fDisconnectCalls;
@@ -9074,7 +9092,7 @@ begin
           Exit;
         end;
         lToreDown := True;
-        if aTarget = ittControl then
+        if aTarget = TIdleTeardownTarget.ittControl then
         begin
           FreeAndNil(lEdit);
         end else begin
@@ -9091,9 +9109,9 @@ begin
       lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
     end;
     lCallsBefore := lApi.PropertyChangedCalls;
-    if aTarget = ittListener then
+    if aTarget = TIdleTeardownTarget.ittListener then
     begin
-      lApi.WatchActionMenu(0, rpListener, lTeardown);
+      lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, lTeardown);
     end else begin
       lApi.SetIdleObserver(
         procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
@@ -9113,7 +9131,7 @@ begin
 
     Assert.IsTrue(lToreDown, 'The synchronization callout must run.');
     Assert.IsTrue(lHookHeld, 'The current form hook must outlive the callback.');
-    if aTarget = ittControl then
+    if aTarget = TIdleTeardownTarget.ittControl then
     begin
       Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
       Assert.AreEqual(0, lHookProbe.ReleaseCount);
@@ -9124,7 +9142,7 @@ begin
       Assert.AreEqual(1, lHookProbe.ReleaseCount, 'Release the detached hook once its pass ends.');
     end;
     Assert.AreEqual(lWinCallsAtReturn, lWinEvents.CallCount, 'Do not publish a WinEvent after teardown.');
-    if aTarget = ittListener then
+    if aTarget = TIdleTeardownTarget.ittListener then
     begin
       Assert.AreEqual(lCallsBefore, lApi.PropertyChangedCalls, 'Do not raise UIA after listener lookup retires the hook.');
     end else begin
@@ -9132,7 +9150,7 @@ begin
     end;
 
     lApi.SetIdleObserver(nil);
-    lApi.WatchActionMenu(0, rpListener, nil);
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
     lApi.ResetClientsAreListeningCalls;
     TAccessibilityProviderEvents.BeginEventBatch;
     try
@@ -9143,9 +9161,173 @@ begin
     end;
   finally
     lApi.SetIdleObserver(nil);
-    lApi.WatchActionMenu(0, rpListener, nil);
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
     lForm.Free;
     lHookProbe.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdleCallbackStopsEventsAfterUninstall(aFromWinEvent, aStructure: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lButton: TButton;
+  lCalloutKind: string;
+  lForm: TForm;
+  lHost: TWindowProcProbe;
+  lLabel: TLabel;
+  lRoot: IRawElementProviderSimple;
+  lTeardown: TProc;
+  lToreDown: Boolean;
+  lUiaCallsAtReturn: Integer;
+  lWinCallsAtReturn: Integer;
+  lWinEvents: TWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  lForm := CreateIdleSyncForm(lButton);
+  lHost := TWindowProcProbe.Create;
+  try
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents); //PALOFF WARN53 test retains the concrete recorder
+    lToreDown := False;
+    lUiaCallsAtReturn := -1;
+    lWinCallsAtReturn := -1;
+    lTeardown :=
+      procedure
+      begin
+        if lToreDown then
+        begin
+          Exit;
+        end;
+        lToreDown := True;
+        TAccessibilityManager.Uninstall;
+        lUiaCallsAtReturn := lApi.PropertyChangedCalls;
+        lWinCallsAtReturn := lWinEvents.Calls;
+      end;
+
+    lButton.Caption := 'Updated action';
+    lButton.Hint := 'Updated hint';
+    if aFromWinEvent then
+    begin
+      lWinEvents.OnEvent := lTeardown;
+    end else begin
+      lHost.Prior := lForm.WindowProc;
+      lForm.WindowProc := lHost.WindowProc;
+      lCalloutKind := cIdlePropertyCallout;
+      if aStructure then
+      begin
+        lCalloutKind := cIdleStructureCallout;
+        lLabel := TLabel.Create(lForm);
+        lLabel.Caption := 'Added at runtime';
+        lLabel.Parent := lForm;
+      end;
+      lApi.SetIdleObserver(
+        procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+        begin
+          if aKind = lCalloutKind then
+          begin
+            lTeardown;
+          end;
+        end);
+    end;
+
+    DispatchApplicationIdle;
+    Assert.IsTrue(lToreDown, 'The configured event callout must uninstall the manager.');
+    Assert.IsFalse(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.AreEqual(lWinCallsAtReturn, lWinEvents.Calls, 'Do not publish a WinEvent after uninstall.');
+    Assert.AreEqual(lUiaCallsAtReturn, lApi.PropertyChangedCalls, 'Do not publish a UIA property event after uninstall.');
+  finally
+    lApi.SetIdleObserver(nil);
+    lWinEvents.OnEvent := nil;
+    lForm.Free;
+    lHost.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuWinEventFailureIsLoggedAndLeavesNextSelectionUsable;
+var
+  lCallsBefore: Integer;
+  lFixture: TActionMenuHookFixture;
+  lLogFile: string;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lLogFile := TPath.GetTempFileName;
+    try
+      TAccessibilityDiagnostics.Configure(lLogFile);
+      lFixture.fApi.WatchActionMenu(lFixture.fMenuBar.Handle, TActionMenuReentryPoint.rpNotification,
+        procedure
+        begin
+          raise EInvalidOperation.Create('Synthetic WinEvent notification failure.');
+        end);
+      lCallsBefore := lFixture.fApi.NotificationCalls;
+      lFixture.DispatchSelection(1);
+      Assert.AreEqual(lCallsBefore + 1, lFixture.fApi.NotificationCalls);
+
+      lFixture.fApi.WatchActionMenu(0, TActionMenuReentryPoint.rpNotification, nil);
+      lFixture.DispatchSelection(0);
+      Assert.AreEqual(lCallsBefore + 2, lFixture.fApi.NotificationCalls);
+      Assert.AreEqual('File', lFixture.fApi.LastNotificationText);
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      TAccessibilityDiagnostics.Disable;
+      Assert.IsTrue(TFile.ReadAllText(lLogFile).Contains(
+        'Action menu WinEvent callback failed: EInvalidOperation: Synthetic WinEvent notification failure.'));
+    finally
+      TAccessibilityDiagnostics.Disable;
+      if TFile.Exists(lLogFile) then
+      begin
+        TFile.Delete(lLogFile);
+      end;
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormGetObjectExceptionFallsBackAndKeepsBothRoutesUsable;
+var
+  lAccessible: IAccessible;
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lPrior: TWindowProcProbe;
+  lPriorCalls: Integer;
+  lRaised: Boolean;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lPrior := TWindowProcProbe.Create;
+  try
+    lForm.HandleNeeded;
+    lPrior.Prior := lForm.WindowProc;
+    lForm.WindowProc := lPrior.WindowProc;
+    TAccessibilityManager.Install(lForm);
+    lRaised := False;
+    lApi.WatchActionMenu(lForm.Handle, TActionMenuReentryPoint.rpUia,
+      procedure
+      begin
+        lRaised := True;
+        raise EInvalidOperation.Create('Synthetic UIA window handout failure.');
+      end);
+    lPriorCalls := lPrior.Calls;
+    lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
+    Assert.IsTrue(lRaised);
+    Assert.IsTrue(lPrior.Calls > lPriorCalls, 'The previous WindowProc must receive the failed request.');
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpUia, nil);
+
+    Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    lAccessible := AccessibleFromLResult(lForm.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)), 0);
+    Assert.IsNotNull(lAccessible);
+  finally
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpUia, nil);
+    lForm.Free;
+    lPrior.Free;
     ResetManager;
   end;
 end;
@@ -9222,7 +9404,7 @@ begin
     end else begin
       Assert.IsTrue(lActivated, 'Activation must move the later form to the front of Screen.CustomForms.');
       Assert.AreEqual<NativeInt>(3, lStructureEvents.Count);
-      Assert.IsTrue(lStructureEvents.Contains(lLaterRoot), 'Visit the reordered form once.');
+      Assert.IsTrue(lStructureEvents.Contains(lLaterRoot), 'Reconcile the activated form in this pass.');
     end;
     Assert.IsTrue(lStructureEvents[0] = lFirstRoot);
     Assert.IsTrue(lStructureEvents.Last = lSurvivorRoot, 'Finish the surviving form in the same pass.');
@@ -9237,6 +9419,7 @@ begin
     ResetManager;
   end;
 end;
+
 procedure TAccessibilityManagerTests.ApplicationDiscoversActiveFormUnderReplacement(aForward: Boolean);
 var
   lCallsBefore: Integer;

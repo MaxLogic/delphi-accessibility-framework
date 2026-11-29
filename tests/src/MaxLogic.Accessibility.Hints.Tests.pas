@@ -35,6 +35,9 @@ type
     [Category('HintNotificationDelivery')]
     procedure ManagerBalloonHintUsesWindowBackedSender;
     [Test]
+    [Category('HintNotificationDelivery,ProviderBoundaryFailures')]
+    procedure BalloonListenerFailureStillForwardsTheInstalledWindowsHook;
+    [Test]
     [Category('HintNotificationDelivery')]
     procedure ManagerAnnouncesInheritedLongHint;
     [Test]
@@ -83,7 +86,8 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SysUtils,
-  System.Types, System.Variants, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, DUnitX.Assert,
+  System.Types, System.Variants, Winapi.Messages, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
+  DUnitX.Assert,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
   MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.UIAutomationCore,
@@ -105,11 +109,13 @@ type
     function LastHostWindow: HWND;
     function NotificationCalls: Integer;
     procedure SetClientsAreListening(aValue: Boolean);
+    procedure FailNextNotification;
   end;
 
   THintTestUiaApi = class(TInterfacedObject, IHintTestUiaApi)
   private
     fClientsAreListening: Boolean;
+    fFailNextNotification: Boolean;
     fLastDisplayString: string;
     fLastNotificationProcessing: NotificationProcessing;
     fLastProviderOptions: ProviderOptions;
@@ -122,6 +128,7 @@ type
     constructor Create(const aObservedActivityId: WideString = '');
     function ClientsAreListening: Boolean;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+    procedure FailNextNotification;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function LastDisplayString: string;
     function LastNotificationProcessing: NotificationProcessing;
@@ -185,6 +192,31 @@ type
   end;
 
   THintTestWinControl = class(TWinControl);
+
+threadvar
+  gBalloonShowForwarded: Boolean;
+  gWatchedBalloon: TBalloonHint;
+
+function RecordBalloonShow(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
+var
+  lControl: TWinControl;
+  lMessage: PCWPRetStruct;
+begin
+  if (aCode = HC_ACTION) and (gWatchedBalloon <> nil) then
+  begin
+    lMessage := PCWPRetStruct(aLParam);
+    if (lMessage.message = WM_WINDOWPOSCHANGED) and
+      ((PWindowPos(lMessage.lParam).flags and SWP_SHOWWINDOW) <> 0) then
+    begin
+      lControl := FindControl(lMessage.hwnd);
+      if (lControl is TCustomHintWindow) and (TCustomHintWindow(lControl).HintParent = gWatchedBalloon) then
+      begin
+        gBalloonShowForwarded := True;
+      end;
+    end;
+  end;
+  Result := CallNextHookEx(0, aCode, aWParam, aLParam);
+end;
 
 function HintHookArtifactFileName: string;
 var
@@ -355,6 +387,11 @@ begin
   Result := S_FALSE;
 end;
 
+procedure THintTestUiaApi.FailNextNotification;
+begin
+  fFailNextNotification := True;
+end;
+
 function THintTestUiaApi.LastDisplayString: string;
 begin
   Result := fLastDisplayString;
@@ -415,6 +452,11 @@ begin
   end;
 
   Inc(fNotificationCalls);
+  if fFailNextNotification then
+  begin
+    fFailNextNotification := False;
+    raise EInvalidOperation.Create('Synthetic balloon listener failure.');
+  end;
   fLastDisplayString := aDisplayString;
   fLastNotificationProcessing := aNotificationProcessing;
   aProvider.Get_ProviderOptions(fLastProviderOptions);
@@ -1048,6 +1090,65 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.BalloonListenerFailureStillForwardsTheInstalledWindowsHook;
+var
+  lApi: IHintTestUiaApi;
+  lBalloon: TBalloonHint;
+  lForm: TForm;
+  lHook: HHOOK;
+  lLabel: TLabel;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.Create(nil);
+  lHook := 0;
+  try
+    lApi := THintTestUiaApi.Create('vcl-balloon-hint');
+    lApi.SetClientsAreListening(True);
+    lApi.FailNextNotification;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lBalloon := TBalloonHint.Create(lForm);
+    lBalloon.Delay := 25;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Hint := 'First balloon';
+    lLabel.CustomHint := lBalloon;
+    lLabel.ShowHint := True;
+
+    // Install this hook first so the framework hook must reach it through CallNextHookEx.
+    lHook := SetWindowsHookEx(WH_CALLWNDPROCRET, RecordBalloonShow, 0, GetCurrentThreadId);
+    Assert.IsTrue(lHook <> 0, SysErrorMessage(GetLastError));
+    gWatchedBalloon := lBalloon;
+    gBalloonShowForwarded := False;
+    TAccessibilityManager.Install(lForm);
+    lLabel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 1);
+    Assert.AreEqual(1, lApi.NotificationCalls, 'The failed notification must be attempted.');
+    Assert.IsTrue(gBalloonShowForwarded, 'The next hook must see the failed balloon show message.');
+
+    lLabel.Perform(CM_MOUSELEAVE, 0, 0);
+    lBalloon := TBalloonHint.Create(lForm);
+    lBalloon.Delay := 25;
+    lLabel.CustomHint := lBalloon;
+    lLabel.Hint := 'Following balloon';
+    gWatchedBalloon := lBalloon;
+    gBalloonShowForwarded := False;
+    lLabel.Perform(CM_MOUSEENTER, 0, 0);
+    WaitForBalloonNotification(lApi, 2);
+    Assert.AreEqual(2, lApi.NotificationCalls);
+    Assert.AreEqual('Following balloon', lApi.LastDisplayString);
+    Assert.IsTrue(gBalloonShowForwarded);
+  finally
+    gWatchedBalloon := nil;
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    if lHook <> 0 then
+    begin
+      UnhookWindowsHookEx(lHook); //PALOFF WARN44 fixture cleanup
+    end;
     lForm.Free;
   end;
 end;

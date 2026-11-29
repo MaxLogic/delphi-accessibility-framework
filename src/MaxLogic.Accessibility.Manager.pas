@@ -507,10 +507,8 @@ begin
       gManagerState.ActionMenuFocusChanged(aHwnd, aObjectId, aChildId);
     end;
   except
-    on E: Exception do
-    begin
-      OutputDebugString(PChar('MaxLogic accessibility action-menu WinEvent callback failed: ' + E.Message));
-    end;
+    // An action-menu notification failure cannot unwind through the WinEvent hook.
+    TAccessibilityDiagnostics.LogBoundaryException('Action menu WinEvent callback', ExceptObject);
   end;
 end;
 
@@ -2334,16 +2332,23 @@ end;
 
 function TAccessibilityActionMenuWindowHook.TryHandleAccessibilityMessage(var aMessage: TMessage): Boolean;
 begin
-  Result := False;
-  if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
-  begin
-    if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) then
+  try
+    Result := False;
+    if (aMessage.Msg = WM_GETOBJECT) and (fProvider <> nil) and (fActionBar <> nil) then
     begin
-      Result := TryHandleUiaRequest(aMessage);
-    end else if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) then
-    begin
-      Result := TryHandleMsaaRequest(aMessage);
+      if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) then
+      begin
+        Result := TryHandleUiaRequest(aMessage);
+      end else if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) then
+      begin
+        Result := TryHandleMsaaRequest(aMessage);
+      end;
     end;
+  except
+    // Let the previous WindowProc handle a request the action-menu provider could not complete.
+    TAccessibilityDiagnostics.LogBoundaryException('Action menu provider WM_GETOBJECT', ExceptObject);
+    aMessage.Result := 0;
+    Result := False;
   end;
 end;
 
@@ -2431,27 +2436,37 @@ procedure TAccessibilityActionMenuWindowHook.WindowProc(var aMessage: TMessage);
 var
   lDestroyingHandle: Boolean;
 begin
-  Inc(fDispatchDepth);
   try
-    if not fPassive and TryHandleAccessibilityMessage(aMessage) then
-    begin
-      Exit;
-    end;
-
-    lDestroyingHandle := aMessage.Msg = WM_NCDESTROY;
+    Inc(fDispatchDepth);
     try
-      if fActionBar <> nil then
+      if not fPassive and TryHandleAccessibilityMessage(aMessage) then
       begin
-        fOriginalWindowProc(aMessage);
+        Exit;
+      end;
+
+      lDestroyingHandle := aMessage.Msg = WM_NCDESTROY;
+      try
+        if fActionBar <> nil then
+        begin
+          fOriginalWindowProc(aMessage);
+        end;
+      finally
+        if lDestroyingHandle and not fPassive then
+        begin
+          ReleaseProvider;
+        end;
       end;
     finally
-      if lDestroyingHandle and not fPassive then
-      begin
-        ReleaseProvider;
-      end;
+      EndDispatch;
     end;
-  finally
-    EndDispatch;
+  except
+    if aMessage.Msg <> WM_GETOBJECT then
+    begin
+      raise;
+    end;
+    // The accessibility window message cannot propagate a Delphi exception to Windows.
+    TAccessibilityDiagnostics.LogBoundaryException('Action menu WM_GETOBJECT', ExceptObject);
+    aMessage.Result := 0;
   end;
 end;
 
@@ -3525,8 +3540,7 @@ var
 
   function ProviderIsCurrent: Boolean;
   begin
-    Result := RuntimeSyncActive and ((lNode = nil) or not lNode.IsDisconnected) and
-      ((lControlInfo = nil) or (lControlInfo.Control = lObject));
+    Result := RuntimeSyncActive and ((lNode = nil) or not lNode.IsDisconnected);
   end;
 
   function CheckEventListeners: Boolean;
@@ -3934,17 +3948,27 @@ end;
 
 procedure TAccessibilityFormWindowHook.WindowProc(var aMessage: TMessage);
 begin
-  Inc(fDispatchDepth);
   try
-    if fPassive then
-    begin
-      fOriginalWindowProc(aMessage);
-    end else begin
-      HandleActiveWindowMessage(aMessage);
+    Inc(fDispatchDepth);
+    try
+      if fPassive then
+      begin
+        fOriginalWindowProc(aMessage);
+      end else begin
+        HandleActiveWindowMessage(aMessage);
+      end;
+    finally
+      Dec(fDispatchDepth);
+      ReleaseIfUnchained;
     end;
-  finally
-    Dec(fDispatchDepth);
-    ReleaseIfUnchained;
+  except
+    if aMessage.Msg <> WM_GETOBJECT then
+    begin
+      raise;
+    end;
+    // The accessibility window message cannot propagate a Delphi exception to Windows.
+    TAccessibilityDiagnostics.LogBoundaryException('Form WM_GETOBJECT', ExceptObject);
+    aMessage.Result := 0;
   end;
 end;
 
@@ -4729,41 +4753,51 @@ var
   lNativeListChange: Boolean;
   lState: TAccessibilityManagerState;
 begin
-  Inc(fDispatchDepth);
-  lNativeListChange := False;
   try
-    // A selection can reenter this same list through VCL notifications. Those messages share its idle cycle.
-    if not gIdleForwarding and not fNativeListDispatchActive and not fPassive and (fControl is TCustomListBox) and
-      (fProvider <> nil) and fControl.HandleAllocated and ListBoxMessageMayChangeSelection(aMessage) and
-      TryGetManagerState(lState) and lState.fIdleHookInstalled and
-      (lState.fOperation = TManagerOperation.moNone) and not ProviderPublishesControlNativeWindowHandle then
-    begin
-      Inc(gNativeListDispatchDepth);
-      lNativeListChange := True;
-      fNativeListDispatchActive := True;
-      lState.ScheduleListMaintenance;
-    end;
-    if fPassive then
-    begin
-      fOriginalWindowProc(aMessage);
-    end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
-    begin
-      HandleHostedGridClick(aMessage);
-    end else begin
-      HandleActiveWindowMessage(aMessage);
-    end;
-  finally
-    if lNativeListChange then
-    begin
-      fNativeListDispatchActive := False;
-      Dec(gNativeListDispatchDepth);
-      if not fPassive and TryGetManagerState(lState) and lState.fIdleHookInstalled then
+    Inc(fDispatchDepth);
+    lNativeListChange := False;
+    try
+      // A selection can reenter this same list through VCL notifications. Those messages share its idle cycle.
+      if not gIdleForwarding and not fNativeListDispatchActive and not fPassive and (fControl is TCustomListBox) and
+        (fProvider <> nil) and fControl.HandleAllocated and ListBoxMessageMayChangeSelection(aMessage) and
+        TryGetManagerState(lState) and lState.fIdleHookInstalled and
+        (lState.fOperation = TManagerOperation.moNone) and not ProviderPublishesControlNativeWindowHandle then
       begin
-        lState.fNativeListProtectedIdleDepth := gNativeListDispatchDepth + 1;
+        Inc(gNativeListDispatchDepth);
+        lNativeListChange := True;
+        fNativeListDispatchActive := True;
+        lState.ScheduleListMaintenance;
       end;
+      if fPassive then
+      begin
+        fOriginalWindowProc(aMessage);
+      end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
+      begin
+        HandleHostedGridClick(aMessage);
+      end else begin
+        HandleActiveWindowMessage(aMessage);
+      end;
+    finally
+      if lNativeListChange then
+      begin
+        fNativeListDispatchActive := False;
+        Dec(gNativeListDispatchDepth);
+        if not fPassive and TryGetManagerState(lState) and lState.fIdleHookInstalled then
+        begin
+          lState.fNativeListProtectedIdleDepth := gNativeListDispatchDepth + 1;
+        end;
+      end;
+      Dec(fDispatchDepth);
+      ReleaseIfUnchained;
     end;
-    Dec(fDispatchDepth);
-    ReleaseIfUnchained;
+  except
+    if aMessage.Msg <> WM_GETOBJECT then
+    begin
+      raise;
+    end;
+    // The accessibility window message cannot propagate a Delphi exception to Windows.
+    TAccessibilityDiagnostics.LogBoundaryException('Control WM_GETOBJECT', ExceptObject);
+    aMessage.Result := 0;
   end;
 end;
 

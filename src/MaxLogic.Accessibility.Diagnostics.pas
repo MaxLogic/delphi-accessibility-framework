@@ -187,6 +187,7 @@ type
     class function ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics; static;
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); static;
     class procedure RecordAgentBridgePipeRequestRead(aByteCount: Integer; aResizeCount: Integer;
       aElapsedTicks: Int64); static;
     class procedure RecordAgentBridgeChildClientOriginProbe; static;
@@ -1348,6 +1349,28 @@ begin
     end;
   finally
     gDiagnosticsWriterLock.EndRead;
+  end;
+end;
+
+class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
+var
+  lMessage: string;
+begin
+  try
+    lMessage := aBoundary + ' failed';
+    if aError <> nil then
+    begin
+      lMessage := lMessage + ': ' + aError.ClassName;
+      if aError is Exception then
+      begin
+        lMessage := lMessage + ': ' + Exception(aError).Message;
+      end;
+    end;
+    OutputDebugString(PChar(lMessage));
+    Log(lMessage);
+  except
+    // A diagnostics failure must not replace the original boundary failure.
+    OutputDebugString('Accessibility boundary exception logging failed.');
   end;
 end;
 

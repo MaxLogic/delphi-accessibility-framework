@@ -6,6 +6,7 @@
 
 ### Fixed
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
+- UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook.
 
 ## 2026-11-24
 ### Fixed

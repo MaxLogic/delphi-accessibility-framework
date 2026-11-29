@@ -53,6 +53,9 @@ type
     [Test]
     procedure PipeFormMapCapturesOnMainThreadAndSerializesOnWorker;
     [Test]
+    [Category('AgentBridge,A11y190')]
+    procedure PipeMaskedTextReadbackIsRequestLocal;
+    [Test]
     procedure PipeRoundTripExecutesBridgeOnMainThread;
     [Test]
     procedure PipeRestartsWithSameNameAfterStop;
@@ -74,7 +77,7 @@ uses
   Winapi.Messages, Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.PipeServer,
-  MaxLogic.Accessibility.Diagnostics;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
 
 type
   TAgentBridgeModalController = class
@@ -1111,6 +1114,43 @@ begin
       AssertPipeHelloEquivalent(lPipeName);
       AssertPipeFormMapTiming(lForm, lPipeName);
       AssertPipeControlResolveIsNarrow(lForm, lPipeName);
+    finally
+      TAccessibilityAgentBridgePipeServer.Stop;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PipeMaskedTextReadbackIsRequestLocal;
+const
+  cMarker = 'SyntheticPipeMaskedMarker';
+var
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lPipeName: string;
+  lRequest: string;
+  lResponses: TArray<string>;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lForm := CreatePipeBridgeForm;
+  try
+    lEdit := lForm.FindComponent('PipeEdit') as TEdit;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cMarker;
+    lRequest := '{"cmd":"form.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lPipeName := Format('MaxLogicA11yBridgeMaskedText.%d.%d', [GetCurrentProcessId, GetTickCount]);
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    try
+      lResponses := RequestPipeLinesFromWorker(lPipeName,
+        [lRequest + '}', lRequest + ',"includeMaskedText":true}', lRequest + '}']);
+      Assert.AreEqual<NativeInt>(3, Length(lResponses));
+      for var i := 0 to High(lResponses) do
+      begin
+        Assert.AreEqual('true', ResponseText(lResponses[i], 'ok'));
+        Assert.AreEqual(lExposed or (i = 1), Pos(cMarker, lResponses[i]) > 0);
+      end;
     finally
       TAccessibilityAgentBridgePipeServer.Stop;
     end;

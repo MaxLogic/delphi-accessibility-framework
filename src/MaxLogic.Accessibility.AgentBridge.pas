@@ -110,6 +110,7 @@ type
     Detail: TAccessibilityAgentBridgeMapDetail;
     FocusedHandle: HWND;
     IncludeAccessibility: Boolean;
+    IncludeMaskedText: Boolean;
     MaxChildren: Integer;
     MaxControls: Integer;
     MaxDepth: Integer;
@@ -135,21 +136,22 @@ type
     fScreenRectsByControl: TDictionary<TControl, TRect>;
     fSnapshotId: UInt64;
     function BuildControlInfo(aControl: TControl; aIncludeAccessibility: Boolean;
-      aDetail: TAccessibilityAgentBridgeMapDetail): TJSONObject;
+      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
     function BuildControlTarget(aControl: TControl): TJSONObject;
     function BuildControlAncestors(aControl: TControl): TJSONArray;
     function BuildControlsInfo(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
-      aDetail: TAccessibilityAgentBridgeMapDetail): TJSONObject;
+      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
     function BuildFormMap(aForm: TCustomForm; aIncludeAccessibility: Boolean; aVisibleOnly: Boolean;
       aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
-      aMaxControls: Integer): TJSONObject;
+      aMaxControls: Integer; aIncludeMaskedText: Boolean): TJSONObject;
     function BuildProviderMap(aForm: TCustomForm; aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer;
-      aMaxChildren: Integer): TJSONObject;
+      aMaxChildren: Integer; aIncludeMaskedText: Boolean): TJSONObject;
     procedure CancelPendingOperations(const aErrorCode: string; const aErrorMessage: string);
     function ControlAtScreenPoint(aParent: TWinControl; const aPoint: TPoint): TControl;
     function ControlJson(aControl: TControl; const aParentRef: string; aDepth: Integer;
       const aScreenRect: TRect; const aTree: IAccessibilityScanTree; aDetail: TAccessibilityAgentBridgeMapDetail;
-      aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string): TJSONObject;
+      aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string;
+      aIncludeMaskedText: Boolean = False): TJSONObject;
     function ControlClientOriginForChildren(aControl: TControl; const aScreenRect: TRect): TPoint;
     function ControlIsVisibleChildInActivePage(aControl: TControl): Boolean;
     function ControlScreenRect(aControl: TControl): TRect;
@@ -186,7 +188,7 @@ type
     procedure AddChildControls(aParent: TWinControl; const aParentRef: string; aDepth: Integer;
       const aParentClientOrigin: TPoint; var aContext: TAgentBridgeFormMapContext);
     procedure AddControlState(aJson: TJSONObject; aControl: TControl; const aTree: IAccessibilityScanTree;
-      aRttiCache: TAgentBridgeRttiPropertyCache);
+      aRttiCache: TAgentBridgeRttiPropertyCache; aIncludeMaskedText: Boolean);
     procedure AddControlResolutionContext(aJson: TJSONObject; aControl: TControl);
     procedure AddControlTargeting(aJson: TJSONObject; aControl: TControl; const aScreenRect: TRect;
       aFocusedHandle: HWND);
@@ -463,6 +465,14 @@ begin
   end;
 end;
 
+function RequestIncludesMaskedText(aRequest: TJSONObject): Boolean;
+var
+  lValue: TJSONValue;
+begin
+  lValue := aRequest.GetValue('includeMaskedText');
+  Result := (lValue is TJSONBool) and TJSONBool(lValue).AsBoolean; //PALOFF STWA6 guarded by is TJSONBool
+end;
+
 function RequestInt(aRequest: TJSONObject; const aName: string; out aValue: Integer): Boolean;
 var
   lValue: TJSONValue;
@@ -571,7 +581,7 @@ begin
   if (aPropertyName = 'Text') and
     ((lControl is TCustomEdit) or (lControl is TCustomMemo) or (lControl is TCustomComboBox)) then
   begin
-    aValue := TAccessibilityText.Clean(TAgentBridgeControlAccess(lControl).Text);
+    aValue := TAccessibilityEditProtection.ReadEditText(lControl);
     Exit(True);
   end;
 
@@ -620,9 +630,15 @@ begin
     TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
     lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
   end;
-  if (lPropInfo <> nil) and (lPropInfo.PropType^.Kind in [tkString, tkLString, tkWString, tkUString]) then //PALOFF STWA5 nil guard precedes dereference
+  if lPropInfo = nil then
   begin
-    Result := TAccessibilityText.Clean(GetStrProp(aObject, lPropInfo));
+    Exit;
+  end;
+
+  Result := GetStrProp(aObject, lPropInfo);
+  if aPropertyName <> 'Text' then
+  begin
+    Result := TAccessibilityText.Clean(Result);
   end;
 end;
 
@@ -954,18 +970,34 @@ begin
   aJson.AddPair('vclClassName', lControl.ClassName);
 end;
 
+function RedactBridgeControlText(aControl: TControl; const aText: string; aMasked: Boolean): string;
+begin
+  Result := TAccessibilityEditProtection.ProtectText(aControl, aText,
+    aMasked and not TAccessibilityEditProtection.ProcessAllowsReadback);
+end;
+
+procedure AddBridgeControlText(aJson: TJSONObject; const aField, aText: string; aControl: TControl;
+  aMasked: Boolean; aAllowSafeText: Boolean = False; aRequestAllowsValue: Boolean = False);
+begin
+  aJson.AddPair(aField, TAccessibilityEditProtection.ProtectText(aControl, aText, aMasked and
+    not (TAccessibilityEditProtection.ProcessAllowsReadback or aRequestAllowsValue), aAllowSafeText));
+end;
+
 function ProviderNodeJson(const aProvider: IRawElementProviderSimple; aDepth: Integer; aMaxDepth: Integer;
-  aMaxChildren: Integer; aDetail: TAccessibilityAgentBridgeMapDetail; var aNodeCount: Integer): TJSONObject;
+  aMaxChildren: Integer; aDetail: TAccessibilityAgentBridgeMapDetail; var aNodeCount: Integer;
+  aIncludeMaskedText: Boolean = False): TJSONObject;
 var
   i: Integer;
   lChild: IRawElementProviderSimple;
   lChildAccess: IAccessibilityProviderChildAccess;
   lChildCount: Integer;
   lChildren: TJSONArray;
+  lControl: TControl;
   lControlTypeId: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
   lHwnd: HWND;
+  lIsPassword: Boolean;
   lRect: UiaRect;
   lText: string;
   lVclInfo: IAccessibilityVclControlProviderInfo;
@@ -1006,9 +1038,15 @@ begin
 
   if aDetail = abmdFull then
   begin
+    lControl := nil;
+    if lVclInfo <> nil then
+    begin
+      lControl := lVclInfo.Control;
+    end;
+    lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
     if TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lText) then
     begin
-      Result.AddPair('name', lText);
+      AddBridgeControlText(Result, 'name', lText, lControl, lIsPassword, True);
     end else begin
       Result.AddPair('name', '');
     end;
@@ -1036,17 +1074,27 @@ begin
 
     if TryProviderStringProperty(aProvider, lDirectAccess, UIA_HelpTextPropertyId, lText) then
     begin
-      Result.AddPair('helpText', lText);
+      AddBridgeControlText(Result, 'helpText', lText, lControl, lIsPassword, True);
     end else begin
       Result.AddPair('helpText', '');
     end;
 
-    if TryProviderValueText(lDirectAccess, lText) then
+    if lIsPassword or (lControl is TCustomEdit) then
     begin
-      Result.AddPair('value', lText);
-    end else begin
-      Result.AddPair('value', '');
+      AddBool(Result, 'isPassword', lIsPassword);
     end;
+    if lIsPassword then
+    begin
+      lText := '';
+      if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+      begin
+        lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
+      end;
+    end else if not TryProviderValueText(lDirectAccess, lText) then
+    begin
+      lText := '';
+    end;
+    AddBridgeControlText(Result, 'value', lText, lControl, lIsPassword, False, aIncludeMaskedText);
 
     AddProviderVclInfo(Result, lVclInfo);
   end;
@@ -1083,7 +1131,8 @@ begin
 
     if (lChildAccess.DirectChildAt(i, lChild) = S_OK) and (lChild <> nil) then
     begin
-      lChildren.AddElement(ProviderNodeJson(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodeCount));
+      lChildren.AddElement(ProviderNodeJson(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodeCount,
+        aIncludeMaskedText));
     end;
   end;
 end;
@@ -1124,7 +1173,8 @@ begin
   end;
 end;
 
-procedure AddNativeControlState(aJson: TJSONObject; aControl: TControl; aRttiCache: TAgentBridgeRttiPropertyCache);
+procedure AddNativeControlState(aJson: TJSONObject; aControl: TControl; aRttiCache: TAgentBridgeRttiPropertyCache;
+  aIsPassword: Boolean);
 var
   lChecked: Boolean;
   lCheckBox: TCustomCheckBox;
@@ -1135,6 +1185,7 @@ var
   lSelected: Boolean;
   lState: TJSONObject;
   lStateValue: Integer;
+  lText: string;
 begin
   lState := TJSONObject.Create;
   if aControl is TCustomCheckBox then
@@ -1155,34 +1206,39 @@ begin
     AddBool(lState, 'selected', lSelected);
   end else if aControl is TCustomListBox then
   begin
-    lListBox := TCustomListBox(aControl); //PALOFF STWA6 guarded by SupportsListBox
+    lListBox := aControl as TCustomListBox;
     AddInt(lState, 'itemCount', lListBox.Items.Count);
     AddInt(lState, 'itemIndex', lListBox.ItemIndex);
-    if (lListBox.ItemIndex >= 0) and (lListBox.ItemIndex < lListBox.Items.Count) then
+    if (not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback) and
+      (lListBox.ItemIndex >= 0) and (lListBox.ItemIndex < lListBox.Items.Count) then
     begin
-      lState.AddPair('selectedText', TAccessibilityText.Clean(lListBox.Items[lListBox.ItemIndex]));
-    end else begin
-      lState.AddPair('selectedText', '');
+      lText := TAccessibilityText.Clean(lListBox.Items[lListBox.ItemIndex]);
     end;
+    AddBridgeControlText(lState, 'selectedText', lText, aControl, aIsPassword);
   end else if aControl is TCustomComboBox then
   begin
     lComboBox := TCustomComboBox(aControl);
     AddInt(lState, 'itemCount', lComboBox.Items.Count);
     AddInt(lState, 'itemIndex', lComboBox.ItemIndex);
-    if (lComboBox.ItemIndex >= 0) and (lComboBox.ItemIndex < lComboBox.Items.Count) then
+    if not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
     begin
-      lState.AddPair('selectedText', TAccessibilityText.Clean(lComboBox.Items[lComboBox.ItemIndex]));
-    end else begin
-      lState.AddPair('selectedText', TAccessibilityText.Clean(ReadStringProperty(lComboBox, 'Text', aRttiCache)));
+      if (lComboBox.ItemIndex >= 0) and (lComboBox.ItemIndex < lComboBox.Items.Count) then
+      begin
+        lText := TAccessibilityText.Clean(lComboBox.Items[lComboBox.ItemIndex]);
+      end else begin
+        lText := TAccessibilityText.Clean(ReadStringProperty(lComboBox, 'Text', aRttiCache));
+      end;
     end;
+    AddBridgeControlText(lState, 'selectedText', lText, aControl, aIsPassword);
   end else if aControl is TPageControl then
   begin
-    lPageControl := TPageControl(aControl); //PALOFF STWA6 guarded by SupportsPageControl
+    lPageControl := aControl as TPageControl;
     AddInt(lState, 'activePageIndex', lPageControl.ActivePageIndex);
     if lPageControl.ActivePage <> nil then
     begin
       lState.AddPair('activePageName', lPageControl.ActivePage.Name);
-      lState.AddPair('activePageCaption', TAccessibilityText.Clean(lPageControl.ActivePage.Caption));
+      AddBridgeControlText(lState, 'activePageCaption', TAccessibilityText.Clean(lPageControl.ActivePage.Caption),
+        lPageControl.ActivePage, aIsPassword or TAccessibilityEditProtection.IsMasked(lPageControl.ActivePage));
     end else begin
       lState.AddPair('activePageName', '');
       lState.AddPair('activePageCaption', '');
@@ -1202,7 +1258,7 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.BuildControlInfo(aControl: TControl; aIncludeAccessibility: Boolean;
-  aDetail: TAccessibilityAgentBridgeMapDetail): TJSONObject;
+  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
 var
   lControl: TJSONObject;
   lFocusedHandle: HWND;
@@ -1238,7 +1294,8 @@ begin
     lRect := ControlScreenRectFromSnapshot(aControl);
     TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
     lFocusedHandle := GetFocus;
-    lControl := ControlJson(aControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache, lRef);
+    lControl := ControlJson(aControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache, lRef,
+      aIncludeMaskedText);
     lResponse := TJSONObject.Create;
     AddBool(lResponse, 'ok', True);
     lResponse.AddPair('cmd', 'control.info');
@@ -1254,7 +1311,7 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.BuildControlsInfo(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
-  aDetail: TAccessibilityAgentBridgeMapDetail): TJSONObject;
+  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
 var
   i: Integer;
   lControl: TControl;
@@ -1322,7 +1379,7 @@ begin
         lControl := lResolvedControls[i];
         lRect := ControlScreenRectFromSnapshot(lControl);
         lControls.AddElement(ControlJson(lControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache,
-          lIgnoredRef));
+          lIgnoredRef, aIncludeMaskedText));
       end;
 
       lResponse := TJSONObject.Create;
@@ -1420,7 +1477,7 @@ begin
     Inc(aContext.ControlCount);
     lChildRect := ControlScreenRectFromParentOrigin(lChild, aParentClientOrigin);
     aContext.Controls.AddElement(ControlJson(lChild, aParentRef, aDepth, lChildRect, aContext.Tree, aContext.Detail,
-      aContext.FocusedHandle, aContext.RttiCache, lChildRef));
+      aContext.FocusedHandle, aContext.RttiCache, lChildRef, aContext.IncludeMaskedText));
     if (lChild is TWinControl) and (TWinControl(lChild).ControlCount > 0) then
     begin
       if aDepth >= aContext.MaxDepth then
@@ -1439,29 +1496,48 @@ begin
 end;
 
 procedure TAccessibilityAgentBridgeState.AddControlState(aJson: TJSONObject; aControl: TControl;
-  const aTree: IAccessibilityScanTree; aRttiCache: TAgentBridgeRttiPropertyCache);
+  const aTree: IAccessibilityScanTree; aRttiCache: TAgentBridgeRttiPropertyCache; aIncludeMaskedText: Boolean);
 var
+  lAccessibleName: string;
+  lCaption: string;
+  lIsPassword: Boolean;
   lNode: IAccessibilityScanNode;
+  lValue: string;
 begin
-  aJson.AddPair('caption', ReadStringProperty(aControl, 'Caption', aRttiCache));
-  aJson.AddPair('value', ReadStringProperty(aControl, 'Text', aRttiCache));
-  aJson.AddPair('hint', TAccessibilityText.Clean(aControl.Hint));
-
   lNode := nil;
   if aTree <> nil then
   begin
     lNode := aTree.FindNode(aControl);
   end;
+  lIsPassword := TAccessibilityEditProtection.ReadMaskAndName(aControl, lNode, lAccessibleName);
+  if lIsPassword or (aControl is TCustomEdit) then
+  begin
+    AddBool(aJson, 'isPassword', lIsPassword);
+  end;
+  if not lIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
+  begin
+    lCaption := ReadStringProperty(aControl, 'Caption', aRttiCache);
+  end;
+  AddBridgeControlText(aJson, 'caption', lCaption, aControl, lIsPassword);
+  if not lIsPassword then
+  begin
+    lValue := ReadStringProperty(aControl, 'Text', aRttiCache);
+  end else if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+  begin
+    lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
+  end;
+  AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword, False, aIncludeMaskedText);
+  AddBridgeControlText(aJson, 'hint', TAccessibilityText.Clean(aControl.Hint), aControl, lIsPassword, True);
+
+  AddBridgeControlText(aJson, 'accessibleName', lAccessibleName, aControl, lIsPassword, True);
   if lNode <> nil then
   begin
-    aJson.AddPair('accessibleName', lNode.Name);
-    aJson.AddPair('helpText', lNode.HelpText);
+    AddBridgeControlText(aJson, 'helpText', lNode.HelpText, aControl, lIsPassword, True);
   end else begin
-    aJson.AddPair('accessibleName', '');
     aJson.AddPair('helpText', '');
   end;
 
-  AddNativeControlState(aJson, aControl, aRttiCache);
+  AddNativeControlState(aJson, aControl, aRttiCache, lIsPassword);
 end;
 
 function TAccessibilityAgentBridgeState.BuildControlAncestors(aControl: TControl): TJSONArray;
@@ -1622,7 +1698,7 @@ end;
 
 function TAccessibilityAgentBridgeState.BuildFormMap(aForm: TCustomForm; aIncludeAccessibility: Boolean;
   aVisibleOnly: Boolean; aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
-  aMaxControls: Integer): TJSONObject;
+  aMaxControls: Integer; aIncludeMaskedText: Boolean): TJSONObject;
 var
   lContext: TAgentBridgeFormMapContext;
   lFormClientOrigin: TPoint;
@@ -1639,6 +1715,7 @@ begin
     lContext := Default(TAgentBridgeFormMapContext);
     lContext.Detail := aDetail;
     lContext.IncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
+    lContext.IncludeMaskedText := aIncludeMaskedText;
     lContext.MaxChildren := aMaxChildren;
     lContext.MaxControls := aMaxControls;
     lContext.MaxDepth := aMaxDepth;
@@ -1654,7 +1731,7 @@ begin
     TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
     lContext.FocusedHandle := GetFocus;
     lRoot := ControlJson(aForm, '', 0, lRootRect, lContext.Tree, lContext.Detail, lContext.FocusedHandle,
-      lContext.RttiCache, lFormRef);
+      lContext.RttiCache, lFormRef, lContext.IncludeMaskedText);
     lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
     lContext.Controls := TJSONArray.Create;
     AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
@@ -1665,7 +1742,7 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.BuildProviderMap(aForm: TCustomForm; aDetail: TAccessibilityAgentBridgeMapDetail;
-  aMaxDepth: Integer; aMaxChildren: Integer): TJSONObject;
+  aMaxDepth: Integer; aMaxChildren: Integer; aIncludeMaskedText: Boolean): TJSONObject;
 var
   lNodeCount: Integer;
   lOwnsProvider: Boolean;
@@ -1688,7 +1765,7 @@ begin
   end;
   try
     lNodeCount := 0;
-    lRoot := ProviderNodeJson(lRawProvider, 0, aMaxDepth, aMaxChildren, aDetail, lNodeCount);
+    lRoot := ProviderNodeJson(lRawProvider, 0, aMaxDepth, aMaxChildren, aDetail, lNodeCount, aIncludeMaskedText);
 
     lResponse := TJSONObject.Create;
     AddBool(lResponse, 'ok', True);
@@ -1808,7 +1885,8 @@ end;
 
 function TAccessibilityAgentBridgeState.ControlJson(aControl: TControl; const aParentRef: string; aDepth: Integer;
   const aScreenRect: TRect; const aTree: IAccessibilityScanTree; aDetail: TAccessibilityAgentBridgeMapDetail;
-  aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string): TJSONObject;
+  aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string;
+  aIncludeMaskedText: Boolean): TJSONObject;
 begin
   aRef := RegisterControl(aControl);
   fScreenRectsByControl.Remove(aControl);
@@ -1823,7 +1901,7 @@ begin
   AddControlTargeting(Result, aControl, aScreenRect, aFocusedHandle);
   if aDetail = abmdFull then
   begin
-    AddControlState(Result, aControl, aTree, aRttiCache);
+    AddControlState(Result, aControl, aTree, aRttiCache, aIncludeMaskedText);
   end;
 end;
 
@@ -2018,11 +2096,11 @@ begin
     Exit(Failure('unsupported_control', 'Control does not support diagnostic click.'));
   end;
 
-  lWinControl := TWinControl(lControl); //PALOFF STWA6 guarded by is TWinControl
+  lWinControl := lControl as TWinControl;
   InvalidateSnapshot;
   lWinControl.HandleNeeded;
   lPoint := Point(lWinControl.Width div 2, lWinControl.Height div 2);
-  lMouseParam := MakeLParam(Word(lPoint.X), Word(lPoint.Y)); //PALOFF STWA6 Win32 LPARAM packing
+  lMouseParam := PointToLParam(lPoint);
   lWinControl.Perform(WM_LBUTTONDOWN, MK_LBUTTON, lMouseParam);
   lWinControl.Perform(WM_LBUTTONUP, 0, lMouseParam);
   Result := SuccessMutation('control.click', 'synthetic-vcl-mouse-messages', True);
@@ -2038,7 +2116,7 @@ begin
   end;
 
   Result := BuildControlInfo(lControl, RequestBool(aRequest, 'includeAccessibility', False),
-    RequestMapDetail(aRequest));
+    RequestMapDetail(aRequest), RequestIncludesMaskedText(aRequest));
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
@@ -2085,7 +2163,7 @@ end;
 function TAccessibilityAgentBridgeState.ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
 begin
   Result := BuildControlsInfo(RequestArray(aRequest, 'refs'), RequestBool(aRequest, 'includeAccessibility', False),
-    RequestMapDetail(aRequest));
+    RequestMapDetail(aRequest), RequestIncludesMaskedText(aRequest));
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteFocus(aRequest: TJSONObject): TJSONObject;
@@ -2109,7 +2187,7 @@ begin
     Exit(Failure('unsupported_control', 'Control does not support focus.'));
   end;
 
-  lWinControl := TWinControl(lControl); //PALOFF STWA6 guarded by is TWinControl
+  lWinControl := lControl as TWinControl;
   if not lWinControl.CanFocus then
   begin
     Exit(FocusFailure(lControl, 'VCL reports that the control cannot receive focus in its current context.'));
@@ -2121,7 +2199,8 @@ begin
   except
     on lError: Exception do
     begin
-      Exit(FocusFailure(lControl, 'VCL focus failed: ' + lError.Message));
+      Exit(FocusFailure(lControl, 'VCL focus failed. ' + RedactBridgeControlText(lControl, lError.Message,
+        TAccessibilityEditProtection.IsMasked(lControl))));
     end;
   end;
 
@@ -2142,7 +2221,8 @@ begin
     RequestBool(aRequest, 'visibleOnly', False), RequestMapDetail(aRequest),
     RequestBoundedInt(aRequest, 'maxDepth', cFormMapDefaultMaxDepth, 0, cFormMapMaximumMaxDepth),
     RequestBoundedInt(aRequest, 'maxChildren', cFormMapDefaultMaxChildren, 1, cFormMapMaximumMaxChildren),
-    RequestBoundedInt(aRequest, 'maxControls', cFormMapDefaultMaxControls, 1, cFormMapMaximumMaxControls));
+    RequestBoundedInt(aRequest, 'maxControls', cFormMapDefaultMaxControls, 1, cFormMapMaximumMaxControls),
+    RequestIncludesMaskedText(aRequest));
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteProviderMap(aRequest: TJSONObject): TJSONObject;
@@ -2156,7 +2236,7 @@ begin
   end;
 
   Result := BuildProviderMap(lForm, RequestMapDetail(aRequest), RequestBoundedInt(aRequest, 'maxDepth', 3, 0, 16),
-    RequestBoundedInt(aRequest, 'maxChildren', 200, 1, 2000));
+    RequestBoundedInt(aRequest, 'maxChildren', 200, 1, 2000), RequestIncludesMaskedText(aRequest));
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteFormsList: TJSONObject;
@@ -3050,7 +3130,8 @@ begin
   Result := TJSONObject.Create;
   Result.AddPair('name', aForm.Name);
   Result.AddPair('className', aForm.ClassName);
-  Result.AddPair('caption', TAccessibilityText.Clean(aForm.Caption));
+  AddBridgeControlText(Result, 'caption', TAccessibilityText.Clean(aForm.Caption), aForm,
+    TAccessibilityEditProtection.IsMasked(aForm));
   AddBool(Result, 'visible', aForm.Visible);
   AddBool(Result, 'enabled', aForm.Enabled);
   AddBool(Result, 'active', Screen.ActiveCustomForm = aForm);
@@ -3292,7 +3373,14 @@ begin
     except
       on lError: Exception do
       begin
-        lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' + lError.Message);
+        if lTarget is TControl then
+        begin
+          var lControl := lTarget as TControl;
+          lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' +
+            RedactBridgeControlText(lControl, lError.Message, TAccessibilityEditProtection.IsMasked(lControl)));
+        end else begin
+          lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' + lError.Message);
+        end;
       end;
     end;
   finally
@@ -3635,7 +3723,7 @@ begin
       except
         on lException: Exception do
         begin
-          Result := FailureJson('exception', lException.Message);
+          Result := FailureJson('exception', 'Agent bridge command failed (' + lException.ClassName + ').');
         end;
       end;
     end;
@@ -3662,7 +3750,7 @@ begin
     except
       on lException: Exception do
       begin
-        Exit(FailureResponse('serialization_error', lException.Message));
+        Exit(FailureResponse('serialization_error', 'Agent bridge serialization failed (' + lException.ClassName + ').'));
       end;
     end;
   finally

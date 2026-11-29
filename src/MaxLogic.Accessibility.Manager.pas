@@ -66,8 +66,7 @@ implementation
 uses
   System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
   Winapi.Messages,
-  Vcl.ActnMan, Vcl.ActnMenus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids,
-  Vcl.StdCtrls,
+  Vcl.ActnMan, Vcl.ActnMenus, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Text,
   MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
 
@@ -124,6 +123,7 @@ type
     Name: string;
     Offscreen: Boolean;
     Provider: IRawElementProviderSimple;
+    ProtectedEdit: Boolean;
     RowCount: Integer;
     Value: string;
   end;
@@ -486,7 +486,7 @@ begin
   except
     on E: Exception do
     begin
-      OutputDebugString(PChar('MaxLogic accessibility action-menu WinEvent callback failed: ' + E.Message));
+      OutputDebugString(PChar('MaxLogic accessibility action-menu WinEvent callback failed: ' + E.ClassName));
     end;
   end;
 end;
@@ -3427,6 +3427,7 @@ var
   lChild: IRawElementProviderSimple;
   lChildAccess: IAccessibilityProviderChildAccess;
   lChildCount: Integer;
+  lControl: TControl;
   lControlInfo: IAccessibilityVclControlProviderInfo;
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
@@ -3489,6 +3490,13 @@ begin
   end;
   lNewSnapshot := Default(TRuntimeProviderSnapshot);
   lNewSnapshot.Provider := aProvider;
+  lControl := nil;
+  if not aIsRoot and (lObject is TControl) then
+  begin
+    lControl := lObject as TControl;
+  end;
+  lNewSnapshot.ProtectedEdit := (lControl <> nil) and not TAccessibilityEditProtection.ProcessAllowsReadback and
+    TAccessibilityEditProtection.IsMasked(lControl);
   lNewSnapshot.HasBounds := Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess) and
     lGeometryAccess.TryGetBoundingRectangle(lNewSnapshot.Bounds);
   lNewSnapshot.HasEnabled := lDirectAccess.TryGetIntegerProperty(UIA_IsEnabledPropertyId,
@@ -3507,6 +3515,12 @@ begin
     lNewSnapshot.HelpText);
   lNewSnapshot.HasName := lDirectAccess.TryGetStringProperty(UIA_NamePropertyId, lNewSnapshot.Name);
   lNewSnapshot.HasValue := lDirectAccess.TryGetValueText(lNewSnapshot.Value);
+  if lNewSnapshot.ProtectedEdit then
+  begin
+    lNewSnapshot.Value := TAccessibilityEditProtection.ProtectText(lControl, lNewSnapshot.Value, True);
+    lNewSnapshot.Name := TAccessibilityEditProtection.ProtectText(lControl, lNewSnapshot.Name, True, True);
+    lNewSnapshot.HelpText := TAccessibilityEditProtection.ProtectText(lControl, lNewSnapshot.HelpText, True, True);
+  end;
   if Supports(aProvider, IGridProvider, lGridPattern) then
   begin
     lNewSnapshot.HasGridShape := (lGridPattern.Get_ColumnCount(lNewSnapshot.ColumnCount) = S_OK) and
@@ -3556,10 +3570,12 @@ begin
     if not aIsRoot and ((lOldSnapshot.HasName <> lNewSnapshot.HasName) or
       (lNewSnapshot.HasName and (lOldSnapshot.Name <> lNewSnapshot.Name))) then
     begin
+      // The previous unmasked Name may have been derived from the edit text.
       lOldName := '';
       if lOldSnapshot.HasName then
       begin
-        lOldName := lOldSnapshot.Name;
+        lOldName := TAccessibilityEditProtection.ProtectText(lControl, lOldSnapshot.Name,
+          lNewSnapshot.ProtectedEdit and not lOldSnapshot.ProtectedEdit);
       end;
       TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(aProvider, UIA_NamePropertyId,
         lOldName, lNewSnapshot.Name, fApi);
@@ -3572,15 +3588,17 @@ begin
       lOldHelpText := '';
       if lOldSnapshot.HasHelpText then
       begin
-        lOldHelpText := lOldSnapshot.HelpText;
+        lOldHelpText := TAccessibilityEditProtection.ProtectText(lControl, lOldSnapshot.HelpText,
+          lNewSnapshot.ProtectedEdit and not lOldSnapshot.ProtectedEdit);
       end;
       TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(aProvider, UIA_HelpTextPropertyId,
         lOldHelpText, lNewSnapshot.HelpText, fApi);
       NotifyProviderWinEvent(aProvider, EVENT_OBJECT_DESCRIPTIONCHANGE);
     end;
 
-    if (lOldSnapshot.HasValue <> lNewSnapshot.HasValue) or
-      (lNewSnapshot.HasValue and (lOldSnapshot.Value <> lNewSnapshot.Value)) then
+    if ((lOldSnapshot.HasValue <> lNewSnapshot.HasValue) or
+      (lNewSnapshot.HasValue and (lOldSnapshot.Value <> lNewSnapshot.Value))) and
+      not lNewSnapshot.ProtectedEdit then
     begin
       lOldValue := '';
       if lOldSnapshot.HasValue then
@@ -4427,7 +4445,7 @@ begin
     Exit;
   end;
 
-  lListBox := TCustomListBox(fControl); //PALOFF STWA6 provider contract fixes control type
+  lListBox := fControl as TCustomListBox;
   if not ProviderPublishesControlNativeWindowHandle then
   begin
     Exit;
@@ -4440,6 +4458,12 @@ begin
     lStopwatch := TStopwatch.StartNew;
   end;
   try
+    // A custom list box can expose its own mask through RTTI.
+    if (lListBox.ClassType <> TListBox) and (lListBox.ClassType <> TCheckListBox) and
+      not TAccessibilityEditProtection.ProcessAllowsReadback and TAccessibilityEditProtection.IsMasked(lListBox) then
+    begin
+      Exit;
+    end;
     lFocusName := ListBoxCurrentItemText(lListBox);
     if lFocusName = '' then
     begin
@@ -4795,7 +4819,9 @@ begin
     fLastFocusAnnouncement := '';
   end;
   if (fFormHook <> nil) and (fProvider <> nil) and
-    (RuntimePropertyDirtyingMessage(aMessage.Msg) or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED))) and
+    (RuntimePropertyDirtyingMessage(aMessage.Msg) or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or
+    ((fControl is TCustomEdit) and ((aMessage.Msg = EM_SETPASSWORDCHAR) or (aMessage.Msg = WM_CREATE) or
+    (aMessage.Msg = WM_STYLECHANGED)))) and
     not ((fControl is TCustomListBox) and (aMessage.Msg = CM_CHANGED)) then
   begin
     fFormHook.MarkRuntimePropertiesDirty(fProvider);
@@ -5077,7 +5103,9 @@ begin
     Exit;
   end;
 
-  lAnnouncementText := TAccessibilityText.Clean(lActionControl.Caption);
+  lAnnouncementText := TAccessibilityEditProtection.ProtectText(lActionControl,
+    TAccessibilityText.Clean(lActionControl.Caption),
+    not TAccessibilityEditProtection.ProcessAllowsReadback and TAccessibilityEditProtection.IsMasked(lActionControl));
   if lAnnouncementText = '' then
   begin
     Exit;

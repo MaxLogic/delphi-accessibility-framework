@@ -180,6 +180,7 @@ const
   UIA_IsControlElementPropertyId = 30016;
   UIA_IsContentElementPropertyId = 30017;
   UIA_LabeledByPropertyId = 30018;
+  UIA_IsPasswordPropertyId = 30019;
   UIA_NativeWindowHandlePropertyId = 30020;
   UIA_ItemTypePropertyId = 30021;
   UIA_IsOffscreenPropertyId = 30022;

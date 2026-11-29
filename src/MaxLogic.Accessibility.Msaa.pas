@@ -890,7 +890,9 @@ function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarS
 var
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lDirectPassword: Integer;
   lIsDirectSelected: Boolean;
+  lIsPassword: Boolean;
   lIsSelected: BOOL;
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
@@ -913,6 +915,18 @@ begin
   lState := STATE_SYSTEM_NORMAL;
   lDirectAccess := DirectAccess;
   lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
+  if lDirectAccess <> nil then
+  begin
+    lIsPassword := lDirectAccess.TryGetIntegerProperty(UIA_IsPasswordPropertyId, lDirectPassword) and
+      (lDirectPassword <> 0);
+  end else begin
+    lIsPassword := (lControlType = UIA_EditControlTypeId) and ProviderBoolProperty(UIA_IsPasswordPropertyId, False);
+  end;
+  if lIsPassword then
+  begin
+    lState := lState or STATE_SYSTEM_PROTECTED;
+  end;
+
   if not ProviderBoolProperty(UIA_IsEnabledPropertyId, True) then
   begin
     lState := lState or STATE_SYSTEM_UNAVAILABLE;

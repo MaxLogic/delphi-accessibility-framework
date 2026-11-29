@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-29
+### Changed
+- Masked text is hidden by default in framework UI Automation, MSAA, change events, tooltips announced by the framework, and the agent bridge. This includes composite controls that forward the text of a masked child edit and the bridge’s selected text for a masked combo box. `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT=1` or `true` enables process-wide readback when the framework loads. A full bridge request with `"includeMaskedText":true` exposes the value in that response. Either option can disclose passwords to clients or output logs.
+- Framework edit Value reflects the exact control text, including empty text and significant whitespace. `TextHint` remains in HelpText. Bridge append preserves the original text. Framework UI Automation rejects writes to read-only edits. Framework UI Automation and MSAA report edits and combo boxes disabled by an ancestor as disabled, and UI Automation rejects writes to those controls.
+
 ## 2026-11-24
 ### Fixed
 - UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell. Hosted grids publish focus for the current item on keyboard and mouse entry and avoid a second announcement on navigation. A click within the focused grid announces the new current item. The grid itself receives focus when the current item cannot be exposed.
@@ -416,7 +421,7 @@
 - Focused controls now raise UIA notifications for hint text and `TEdit.TextHint`, and grid current-cell changes raise UIA focus/selection wiring for the new current cell.
 - Windowed input focus now raises a UIA focus-changed event from the installed child provider, restoring keyboard tab announcements for associated-label inputs.
 - `TEdit` providers now use the UIA Edit control type and include `TextHint` placeholder text in help text.
-- Empty `TEdit` providers now expose `TextHint` through UIA ValuePattern as a placeholder fallback.
+- Empty `TEdit` providers exposed `TextHint` through UIA ValuePattern as a placeholder fallback. The 2026-11-29 behavior change removed that fallback from Value.
 - `TPageControl` tab-header hit testing now prioritizes the actual tab header under the mouse, so the active tab page no longer masks sibling tab buttons.
 - Keyboard focus on windowed inputs now emits a classic MSAA focus WinEvent on the default runtime path, improving NVDA announcements when it enters through MSAA instead of UIA.
 - Windowed VCL providers now expose their native HWND so screen readers can resolve installed child providers from native controls.

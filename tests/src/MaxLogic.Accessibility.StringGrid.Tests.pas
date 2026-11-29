@@ -113,6 +113,9 @@ type
     [Category('StringGridAccessibility,Grid,A11Y216')]
     procedure RowSelectionModeChangeDisconnectsRemovedRows;
     [Test]
+    [Category('StringGridAccessibility,A11y190Grid')]
+    procedure MaskedInplaceEditorProtectsTheFocusedCell;
+    [Test]
     procedure GridProviderHitTestingFindsNewlyVisibleCellAfterScroll;
     [Test]
     procedure GridProviderPrunesLazyCellsWhenTheyScrollOutOfView;
@@ -2090,6 +2093,45 @@ begin
     Assert.AreEqual<HRESULT>(S_OK,
       (lCell as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
     Assert.IsTrue(Boolean(lValue));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.MaskedInplaceEditorProtectsTheFocusedCell;
+const
+  cCellText = 'masked-vcl-grid-value';
+var
+  lCell: IRawElementProviderFragment;
+  lEditor: HWND;
+  lExpected: string;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IRawElementProviderFragmentRoot;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cCellText;
+    lForm.Show;
+    lGrid.SetFocus;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    lGrid.EditorMode := True;
+    lEditor := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditor), 'The grid editor must own focus on the test thread.');
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual<LRESULT>(Ord('*'), SendMessage(lEditor, EM_GETPASSWORDCHAR, 0, 0));
+    Assert.AreEqual(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+    lExpected := '';
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      lExpected := cCellText;
+    end;
+    Assert.AreEqual(lExpected, ProviderStringProperty(lCell, UIA_NamePropertyId));
+    Assert.AreNotEqual(0, ProviderIntProperty(lCell, UIA_IsPasswordPropertyId));
   finally
     lForm.Free;
   end;

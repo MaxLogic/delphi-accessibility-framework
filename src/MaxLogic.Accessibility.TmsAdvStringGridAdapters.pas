@@ -121,6 +121,7 @@ type
     fUiaApi: IAccessibilityUiaApi;
     function CellBelongsToMerge(aCol: Integer; aRow: Integer; const aBaseCell: TPoint): Boolean;
     function CellProvider(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
+    function CellIsMasked(aCol, aRow: Integer): Boolean;
     function CellText(aCol: Integer; aRow: Integer): string;
     function ChildrenPreparationIsCurrent: Boolean;
     function CurrentProviderCell: TPoint;
@@ -528,6 +529,8 @@ begin
   case aPropertyId of
     UIA_NamePropertyId:
       aValue := CellText;
+    UIA_IsPasswordPropertyId:
+      aValue := (fGridProvider <> nil) and fGridProvider.CellIsMasked(fCol, fRow);
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
@@ -989,6 +992,47 @@ begin
   Result := (lCandidateBase.X = aBaseCell.X) and (lCandidateBase.Y = aBaseCell.Y);
 end;
 
+function TAccessibilityAdvStringGridProvider.CellIsMasked(aCol, aRow: Integer): Boolean;
+var
+  lBaseCell: TPoint;
+  lCell: TPoint;
+  lDisplayRow: Integer;
+  lMasked: Boolean;
+begin
+  Result := True;
+  if IsDisconnected or (fGrid = nil) then
+  begin
+    Exit;
+  end;
+
+  // Use the same cell policy as the renderer, including subclasses that override it.
+  try
+    lCell := RealCell(aCol, aRow);
+    lBaseCell := MergeBaseCell(aCol, aRow);
+    lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
+    lMasked := False;
+    TAccessibilityAdvStringGridAccess(fGrid).GetCellPassword(lCell.X, aRow, lMasked); //PALOFF STWA6 access class preserves the runtime type
+    if lMasked or IsDisconnected then
+    begin
+      Exit;
+    end;
+    if ((lBaseCell.X <> lCell.X) or (lDisplayRow <> aRow)) and (lDisplayRow >= 0) then
+    begin
+      TAccessibilityAdvStringGridAccess(fGrid).GetCellPassword(lBaseCell.X, lDisplayRow, lMasked); //PALOFF STWA6 access class preserves the runtime type
+      if lMasked or IsDisconnected then
+      begin
+        Exit;
+      end;
+    end;
+    Result := (aCol = fGrid.Col) and (aRow = fGrid.Row) and
+      TAccessibilityEditProtection.IsMasked(fGrid.CellEditor);
+  except
+    // A failed application password policy leaves the cell protected.
+    Result := True;
+    TAccessibilityDiagnostics.LogBoundaryException('TMS grid password policy', ExceptObject);
+  end;
+end;
+
 function TAccessibilityAdvStringGridProvider.CellText(aCol: Integer; aRow: Integer): string;
 var
   lBaseCell: TPoint;
@@ -1001,6 +1045,14 @@ begin
   end;
 
   lBaseCell := MergeBaseCell(aCol, aRow);
+  if not TAccessibilityEditProtection.ProcessAllowsReadback and CellIsMasked(aCol, aRow) then
+  begin
+    Exit;
+  end;
+  if IsDisconnected then
+  begin
+    Exit;
+  end;
   lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
   if fGrid.IsHiddenColumn(lBaseCell.X) or fGrid.IsHiddenRow(lBaseCell.Y) then
   begin

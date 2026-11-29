@@ -24,6 +24,9 @@ type
     procedure RetainedAdvStringGridCellIsUnavailableAfterShapeRefresh;
     [Test]
     procedure OptInProviderSelectionReturnsCurrentCell;
+    [Test]
+    [Category('AdvStringGridAccessibility,A11y190Grid')]
+    procedure MaskedCellReadbackUsesTheGridPasswordRule;
     [Category('AdvStringGridAccessibility,A11Y198')]
     [TestCase('Accepted', 'False')]
     [TestCase('Vetoed', 'True')]
@@ -142,6 +145,11 @@ type
   TGridSelectionFailure = class
   public
     procedure SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+  end;
+
+  TAdvGridPasswordProbe = class
+  public
+    procedure IsPasswordCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
   end;
 
   IAdvStringGridTestUiaApi = interface(IAccessibilityUiaApi)
@@ -1685,6 +1693,65 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvGridPasswordProbe.IsPasswordCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+begin
+  aMasked := (aRow = 1) and (aCol = 1);
+end;
+
+procedure TAdvStringGridAccessibilityTests.MaskedCellReadbackUsesTheGridPasswordRule;
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lGridPattern: IGridProvider;
+  lIndex: LongInt;
+  lProbe: TAdvGridPasswordProbe;
+  lProvider: IAccessibilityProviderNode;
+  lSelected: IUnknown;
+  lSelectedCell: IRawElementProviderSimple;
+  lSelection: PSafeArray;
+  lSelectionPattern: ISelectionProvider;
+  lExpected: string;
+begin
+  CreateAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridPasswordProbe.Create;
+  try
+    lGrid.OnIsPasswordCell := lProbe.IsPasswordCell;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lExpected := '';
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      lExpected := 'Alice';
+    end;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.AreEqual(lExpected, ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));
+    Assert.AreNotEqual(0, ProviderIntProperty(FragmentFromSimple(lCell), UIA_IsPasswordPropertyId));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 2, lCell));
+    Assert.AreEqual('Zazolc gesla jazn', ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));
+
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_SelectionPatternId), ISelectionProvider, lSelectionPattern));
+    Assert.AreEqual(S_OK, lSelectionPattern.GetSelection(lSelection));
+    try
+      Assert.IsNotNull(lSelection);
+      lIndex := 0;
+      Assert.AreEqual(S_OK, SafeArrayGetElement(lSelection, lIndex, lSelected));
+      Assert.IsTrue(Supports(lSelected, IRawElementProviderSimple, lSelectedCell));
+      Assert.AreEqual(lExpected, ProviderStringProperty(FragmentFromSimple(lSelectedCell), UIA_NamePropertyId));
+    finally
+      SafeArrayDestroy(lSelection);
+    end;
+  finally
     lForm.Free;
     lProbe.Free;
   end;

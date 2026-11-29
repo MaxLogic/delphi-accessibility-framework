@@ -35,6 +35,17 @@ type
     procedure FormMapReferenceGenerationAvoidsFormatParser;
     [Test]
     procedure FormMapReturnsNativeAccessibilityRoleAndState;
+    [Category('AgentBridge,A11y190')]
+    [TestCase('Form map', 'form.map,False')]
+    [TestCase('Transient provider map', 'provider.map,False')]
+    [TestCase('Installed provider map', 'provider.map,True')]
+    procedure MaskedTextMapOptInIsRequestLocal(const aCommand: string; aInstalled: Boolean);
+    [Test]
+    [Category('AgentBridge,A11y190')]
+    procedure TypeTextAppendsToVerbatimEditText;
+    [Test]
+    [Category('AgentBridge,A11y190,A11y190Review')]
+    procedure PublishedPasswordCharProtectsWrapperText;
     [Test]
     procedure ProviderMapReturnsInProcessProviderTreeWithVirtualChildren;
     [Test]
@@ -161,12 +172,23 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
   System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
-  Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
+  Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.VclAdapters;
 
 type
+  TPasswordWrapper = class(TCustomControl)
+  private
+    fPasswordChar: Char;
+    fText: string;
+  published
+    property Caption: string read fText write fText;
+    property PasswordChar: Char read fPasswordChar write fPasswordChar;
+    property Text: string read fText write fText;
+  end;
+
   TAgentBridgeClickRecorder = class
   private
     fClicks: Integer;
@@ -1387,6 +1409,200 @@ begin
     end;
   finally
     lProbe.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.MaskedTextMapOptInIsRequestLocal(const aCommand: string;
+  aInstalled: Boolean);
+const
+  cMarker = 'SyntheticBridgeMaskedMarker';
+var
+  lButton: TButton;
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProvider: IRawElementProviderSimple;
+  lRequest: string;
+  lResponse: TJSONObject;
+  lRoot: IRawElementProviderSimple;
+  lTarget: TJSONObject;
+  lValue: OleVariant;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  BuildBridgeTestForm(lForm, lEdit, lButton);
+  try
+    lEdit.Hint := '';
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cMarker;
+    if aInstalled then
+    begin
+      TAccessibilityManager.Install(lForm);
+      Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+      Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lEdit, lProvider));
+    end;
+    lRequest := '{"cmd":"' + aCommand + '","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest + '}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lExposed, Pos(cMarker, lResponse.ToJSON) > 0);
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest + ',"includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      if aCommand = 'form.map' then
+      begin
+        lTarget := ControlByName(lResponse, 'SearchEdit');
+      end else begin
+        lTarget := RequireProviderNodeByVclName(lResponse, 'SearchEdit');
+      end;
+      Assert.AreEqual(cMarker, JsonText(lTarget, 'value'));
+      Assert.AreEqual('true', JsonText(lTarget, 'isPassword'));
+    finally
+      lResponse.Free;
+    end;
+
+    if aInstalled then
+    begin
+      Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+      Assert.AreEqual(lExposed, Pos(cMarker, VarToStr(lValue)) > 0);
+    end;
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest + ',"includeMaskedText":"true"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lExposed, Pos(cMarker, lResponse.ToJSON) > 0);
+    finally
+      lResponse.Free;
+    end;
+  finally
+    if aInstalled then
+    begin
+      TAccessibilityManager.Uninstall;
+    end;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.PublishedPasswordCharProtectsWrapperText;
+const
+  cMarker = 'SyntheticWrapperMaskedMarker';
+var
+  lAccessible: IAccessible;
+  lExposed: Boolean;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lName: WideString;
+  lNode: IAccessibilityScanNode;
+  lProvider: IRawElementProviderSimple;
+  lRequest: string;
+  lResponse: TJSONObject;
+  lRoot: IAccessibilityProviderNode;
+  lValue: OleVariant;
+  lWrapper: TPasswordWrapper;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lForm := TForm.CreateNew(nil);
+  try
+    lWrapper := TPasswordWrapper.Create(lForm);
+    lWrapper.Parent := lForm;
+    lWrapper.Name := 'PasswordWrapper';
+    lWrapper.Text := cMarker;
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lWrapper);
+    Assert.IsNotNull(lNode);
+    Assert.AreEqual(cMarker, lNode.Name);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lWrapper, lProvider));
+
+    lWrapper.PasswordChar := '*';
+    Assert.AreEqual(lExposed, Pos(cMarker, lNode.Name) > 0, 'Retained scanner Name');
+    Assert.AreEqual(lExposed, Pos(cMarker, TAccessibilityTextExtractor.Extract(lWrapper).Name) > 0);
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(lExposed, Pos(cMarker, VarToStr(lValue)) > 0, 'UIA Name');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    Assert.AreEqual(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(lExposed, Pos(cMarker, string(lName)) > 0, 'MSAA name');
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_IsPasswordPropertyId, lValue));
+    Assert.IsTrue(Boolean(lValue));
+
+    lRequest := ',"target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"form.map"' + lRequest + '}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lExposed, Pos(cMarker, lResponse.ToJSON) > 0, 'Form map');
+    finally
+      lResponse.Free;
+    end;
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"provider.map"' + lRequest + '}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lExposed, Pos(cMarker, lResponse.ToJSON) > 0, 'Provider map');
+    finally
+      lResponse.Free;
+    end;
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"provider.map"' + lRequest + ',"includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(cMarker, JsonText(RequireProviderNodeByVclName(lResponse, lWrapper.Name), 'value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lAccessible := nil;
+    lProvider := nil;
+    lLookup := nil;
+    lRoot := nil;
+    lWrapper.Free;
+    if not lExposed then
+    begin
+      Assert.AreEqual('', lNode.Name, 'Retained node after its control is destroyed');
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.TypeTextAppendsToVerbatimEditText;
+var
+  lButton: TButton;
+  lEdit: TEdit;
+  lForm: TForm;
+  lResponse: TJSONObject;
+begin
+  BuildBridgeTestForm(lForm, lEdit, lButton);
+  try
+    lForm.Show;
+    lEdit.Text := 'R&D ';
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.typeText","target":{"formName":"BridgeForm","controlName":"SearchEdit"},"text":"team"}'));
+      try
+        AssertOk(lResponse);
+      finally
+        lResponse.Free;
+      end;
+      Assert.AreEqual('R&D team', lEdit.Text);
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle)) +
+      ',"includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('R&D team', JsonText(ControlByName(lResponse, 'SearchEdit'), 'value'));
+    finally
+      lResponse.Free;
+    end;
+  finally
     lForm.Free;
   end;
 end;

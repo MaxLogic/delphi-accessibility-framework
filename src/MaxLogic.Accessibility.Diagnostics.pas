@@ -1361,10 +1361,7 @@ begin
     if aError <> nil then
     begin
       lMessage := lMessage + ': ' + aError.ClassName;
-      if aError is Exception then
-      begin
-        lMessage := lMessage + ': ' + Exception(aError).Message;
-      end;
+      // Application exception messages can contain protected control text.
     end;
     OutputDebugString(PChar(lMessage));
     Log(lMessage);

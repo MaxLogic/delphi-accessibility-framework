@@ -288,8 +288,8 @@ begin
     Exit;
   end;
 
-  OutputDebugString(PChar('MaxLogic accessibility agent bridge pipe request failed: ' + aException.ClassName + ': ' +
-    aException.Message));
+  // Request exceptions may originate in control getters and can contain application text.
+  OutputDebugString(PChar('MaxLogic accessibility agent bridge pipe request failed: ' + aException.ClassName));
 end;
 
 function TAccessibilityAgentBridgePipeServerThread.ReadRequest(aPipe: THandle; out aRequest: string): Boolean;

@@ -133,6 +133,9 @@ type
     [Test]
     procedure MsaaVclCaptionAndHelpStayCurrent;
     [Test]
+    [Category('Msaa,A11y190')]
+    procedure MsaaMaskedEditExposesProtectedStateAndGuardsText;
+    [Test]
     procedure MsaaLocationUsesDirectProviderGeometry;
     [Test]
     procedure MsaaHitTestUsesDirectProviderRootAccess;
@@ -3126,6 +3129,55 @@ begin
     begin
       CoUninitialize;
     end;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaMaskedEditExposesProtectedStateAndGuardsText;
+const
+  cMarker = 'SyntheticMsaaMaskedMarker';
+var
+  lAccessible: IAccessible;
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lHelp: WideString;
+  lName: WideString;
+  lRoot: IAccessibilityProviderNode;
+  lState: OleVariant;
+  lValue: WideString;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Name := 'ProtectedEdit';
+    lEdit.Text := cMarker;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(SimpleProvider(FirstChild(FragmentFromProvider(lRoot))));
+    lEdit.PasswordChar := '*';
+
+    Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+    Assert.AreEqual(lExposed, Pos(cMarker, string(lValue)) > 0);
+    Assert.AreEqual(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(lExposed, Pos(cMarker, string(lName)) > 0);
+    Assert.AreEqual(S_OK, lAccessible.Get_accState(CHILDID_SELF, lState));
+    Assert.IsTrue((Integer(lState) and STATE_SYSTEM_PROTECTED) <> 0);
+
+    lEdit.PasswordChar := #0;
+    Assert.AreEqual(S_OK, lAccessible.Get_accState(CHILDID_SELF, lState));
+    Assert.IsFalse((Integer(lState) and STATE_SYSTEM_PROTECTED) <> 0);
+    lEdit.Text := ' R&D team ';
+    Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+    Assert.AreEqual(' R&D team ', string(lValue));
+    lEdit.Text := '';
+    lEdit.TextHint := 'Type a reference';
+    Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lValue));
+    Assert.AreEqual('', string(lValue));
+    Assert.AreEqual(S_OK, lAccessible.Get_accHelp(CHILDID_SELF, lHelp));
+    Assert.AreEqual('Type a reference', string(lHelp));
+  finally
+    lForm.Free;
   end;
 end;
 

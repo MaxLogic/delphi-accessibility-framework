@@ -1637,7 +1637,7 @@ begin
       lProbe.RaiseOnQuery := False;
       Assert.AreEqual(S_OK, lProvider.GetPatternProvider(UIA_TogglePatternId, lPattern));
       Assert.IsNotNull(lPattern);
-      lMessage := 'UIA GetPatternProvider failed: EInvalidOperation: Synthetic pattern failure.';
+      lMessage := 'UIA GetPatternProvider failed: EInvalidOperation';
     end else begin
       lValue := 'Stale value';
       Assert.AreEqual(E_UNEXPECTED, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
@@ -1650,13 +1650,15 @@ begin
       lProbe.RaiseOnQuery := False;
       Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
       Assert.IsTrue(Boolean(lValue));
-      lMessage := 'UIA GetPropertyValue failed: EInvalidOperation: Synthetic property failure.';
+      lMessage := 'UIA GetPropertyValue failed: EInvalidOperation';
     end;
 
     Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
     TAccessibilityDiagnostics.Disable;
     lLog := TFile.ReadAllText(lLogFile);
     Assert.IsTrue(lLog.Contains(lMessage), lMessage);
+    Assert.IsFalse(lLog.Contains('Synthetic pattern failure.') or lLog.Contains('Synthetic property failure.'),
+      'A boundary diagnostic disclosed the application exception message.');
   finally
     TAccessibilityDiagnostics.Disable;
     if TFile.Exists(lLogFile) then

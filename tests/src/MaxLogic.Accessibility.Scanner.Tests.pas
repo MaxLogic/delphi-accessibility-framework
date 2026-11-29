@@ -48,12 +48,20 @@ type
     [Test]
     [Category('Scanner,LabeledBy')]
     procedure TextExtractionUsesLabeledEditCaptionBeforeEditText;
+    [Test]
+    [Category('Scanner,A11y190')]
+    procedure MaskedEditTextIsSuppressedInExtractionAndRetainedScan;
+    [Test]
+    [Category('Scanner,A11y190')]
+    procedure NativeEditStyleMasksARetainedWrapperName;
   end;
 
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.SysUtils, Winapi.Messages, Vcl.ActnList, Vcl.Controls,
+  System.Actions, System.Classes, System.Diagnostics, System.SysUtils,
+  Winapi.Messages, Winapi.Windows,
+  Vcl.ActnList, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
 
 type
@@ -74,6 +82,13 @@ type
 
   TDerivedButton = class(TButton);
 
+  TNativeEditWrapper = class(TCustomControl)
+  protected
+    procedure CreateParams(var aParams: TCreateParams); override;
+  published
+    property Text;
+  end;
+
   TWindowProcChainProbe = class
   private
     fCalls: Integer;
@@ -85,6 +100,12 @@ type
     procedure WindowProc(var aMessage: TMessage);
     property Calls: Integer read fCalls;
   end;
+
+procedure TNativeEditWrapper.CreateParams(var aParams: TCreateParams);
+begin
+  inherited CreateParams(aParams);
+  CreateSubClass(aParams, 'EDIT');
+end;
 
 constructor TNamedAdapter.Create(const aName: string);
 begin
@@ -861,6 +882,72 @@ begin
 
     Assert.AreEqual('Reference number', lText.Name);
     Assert.AreEqual('Reference long help', lText.HelpText);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.MaskedEditTextIsSuppressedInExtractionAndRetainedScan;
+const
+  cMarker = 'SyntheticScannerMaskedMarker';
+var
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lScan: IAccessibilityScanTree;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Name := 'ProtectedEdit';
+    lEdit.Parent := lForm;
+    lEdit.Text := cMarker;
+    lScan := TAccessibilityScanner.ScanForm(lForm);
+    Assert.AreEqual(cMarker, lScan.FindNode(lEdit).Name);
+
+    lEdit.PasswordChar := '*';
+    Assert.AreEqual(lExposed, Pos(cMarker, lScan.FindNode(lEdit).Name) > 0);
+    Assert.AreEqual(lExposed, Pos(cMarker, TAccessibilityTextExtractor.Extract(lEdit).Name) > 0);
+    lEdit.Free;
+    if not lExposed then
+    begin
+      Assert.AreEqual('', lScan.Root.Child(0).Name);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.NativeEditStyleMasksARetainedWrapperName;
+const
+  cMarker = 'SyntheticNativeWrapperMarker';
+var
+  lForm: TForm;
+  lList: TListBox;
+  lNode: IAccessibilityScanNode;
+  lWrapper: TNativeEditWrapper;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lWrapper := TNativeEditWrapper.Create(lForm);
+    lWrapper.Parent := lForm;
+    lWrapper.Text := cMarker;
+    Assert.IsFalse(lWrapper.HandleAllocated);
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lWrapper);
+    Assert.IsNotNull(lNode);
+    Assert.AreEqual(cMarker, lNode.Name);
+    SendMessage(lWrapper.Handle, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.IsTrue((GetWindowLongPtr(lWrapper.Handle, GWL_STYLE) and ES_PASSWORD) <> 0);
+    Assert.IsTrue(TAccessibilityEditProtection.IsMasked(lWrapper), 'Native Edit is masked');
+    Assert.AreEqual(TAccessibilityEditProtection.ProcessAllowsReadback, Pos(cMarker, lNode.Name) > 0,
+      'The retained name follows masking on the new HWND');
+
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Style := lbOwnerDrawVariable;
+    Assert.IsTrue((GetWindowLongPtr(lList.Handle, GWL_STYLE) and ES_PASSWORD) <> 0);
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList), 'The same bit is a list-box style');
   finally
     lForm.Free;
   end;

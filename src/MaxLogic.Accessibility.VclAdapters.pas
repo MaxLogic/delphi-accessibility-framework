@@ -211,6 +211,7 @@ type
     fLabeledByProvider: IRawElementProviderSimple;
     fLiveHelpText: Boolean;
     fLiveName: Boolean;
+    fCheckStoredName: Boolean;
     fName: string;
     class function CheckBoxToggleState(aControl: TControl): ToggleState; static;
     class function ControlSupportsToggle(aControl: TControl): Boolean; static;
@@ -1009,6 +1010,26 @@ begin
   end;
 end;
 
+function GridEditorIsMasked(aGrid: TStringGrid; aRow: Integer): Boolean;
+begin
+  Result := (aGrid <> nil) and (aGrid.Row = aRow) and aGrid.EditorMode and
+    TAccessibilityEditProtection.IsMasked(TAccessibilityStringGridAccess(aGrid).InplaceEditor); //PALOFF STWA6 access class preserves the runtime type
+end;
+
+function GridCellIsMasked(aGrid: TStringGrid; aCol, aRow: Integer): Boolean;
+begin
+  Result := (aCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow);
+end;
+
+function GridCellAccessibleText(aGrid: TStringGrid; aCol, aRow: Integer): string;
+begin
+  Result := '';
+  if TAccessibilityEditProtection.ProcessAllowsReadback or not GridCellIsMasked(aGrid, aCol, aRow) then
+  begin
+    Result := aGrid.Cells[aCol, aRow];
+  end;
+end;
+
 procedure AppendGridRowAccessibleCell(aGrid: TStringGrid; aRow: Integer; aCol: Integer; aHeaderRow: Integer;
   aUseHeaderFormat: Boolean; var aText: string; aMetricsEnabled: Boolean; var aHeaderProbeCount: Integer);
 var
@@ -1020,7 +1041,7 @@ begin
     Exit;
   end;
 
-  lCellText := TAccessibilityText.Clean(aGrid.Cells[aCol, aRow]);
+  lCellText := TAccessibilityText.Clean(GridCellAccessibleText(aGrid, aCol, aRow));
   if lCellText = '' then
   begin
     Exit;
@@ -1609,7 +1630,7 @@ begin
         // Translate application focus exceptions at the UI Automation boundary.
         if TAccessibilityDiagnostics.Enabled then
         begin
-          TAccessibilityDiagnostics.Log('Hosted grid SetFocus failed: ' + E.ClassName + ': ' + E.Message);
+          TAccessibilityDiagnostics.Log('Hosted grid SetFocus failed: ' + E.ClassName);
         end;
         Exit(E_FAIL);
       end;
@@ -2052,7 +2073,7 @@ end;
 function TStringGridAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
   const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
 begin
-  Result := TAccessibilityStringGridProvider.Create(TStringGrid(aControl), aRuntimeId, aName, aHelpText, aApi) as //PALOFF STWA6 guarded by Supports
+  Result := TAccessibilityStringGridProvider.Create(aControl as TStringGrid, aRuntimeId, aName, aHelpText, aApi) as
     IAccessibilityProviderNode;
 end;
 
@@ -2060,7 +2081,7 @@ function TMemoAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibi
   TAccessibilityControlInfo;
 begin
   if (aControl is TCustomMemo) and ((aFallback.Name <> '') or (aFallback.HelpText <> '') or
-    (TCustomMemo(aControl).Lines.Count > 0)) then
+    TAccessibilityEditProtection.IsMasked(aControl) or (TCustomMemo(aControl).Lines.Count > 0)) then
   begin
     Result := TAccessibilityControlInfo.Include(aControl, aFallback.Name, aFallback.HelpText);
   end else begin
@@ -2071,7 +2092,7 @@ end;
 function TMemoAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
   const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
 begin
-  Result := TAccessibilityMemoProvider.Create(TCustomMemo(aControl), aRuntimeId, aName, aHelpText, aApi) as //PALOFF STWA6 guarded by Supports
+  Result := TAccessibilityMemoProvider.Create(aControl as TCustomMemo, aRuntimeId, aName, aHelpText, aApi) as
     IAccessibilityProviderNode;
 end;
 
@@ -2090,7 +2111,7 @@ end;
 function TListBoxAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
   const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
 begin
-  Result := TAccessibilityListBoxProvider.Create(TCustomListBox(aControl), aRuntimeId, aName, aHelpText, aApi) as //PALOFF STWA6 guarded by Supports
+  Result := TAccessibilityListBoxProvider.Create(aControl as TCustomListBox, aRuntimeId, aName, aHelpText, aApi) as
     IAccessibilityProviderNode;
 end;
 
@@ -2119,7 +2140,7 @@ end;
 function TStatusBarAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
   const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
 begin
-  Result := TAccessibilityStatusBarProvider.Create(TCustomStatusBar(aControl), [aRuntimeId], aHelpText, aApi) as //PALOFF STWA6 guarded by Supports
+  Result := TAccessibilityStatusBarProvider.Create(aControl as TCustomStatusBar, [aRuntimeId], aHelpText, aApi) as
     IAccessibilityProviderNode;
 end;
 
@@ -2926,9 +2947,10 @@ begin
   fControl := aControl;
   fName := aName;
   fHelpText := aHelpText;
+  fCheckStoredName := TAccessibilityEditProtection.MustCheckStoredName(aControl);
   lTextInfo := TAccessibilityTextExtractor.Extract(aControl);
-  fLiveName := (ControlHasDirectCaption(aControl) or ControlHasDirectText(aControl)) and
-    SameText(fName, lTextInfo.Name);
+  fLiveName := (ControlHasDirectCaption(aControl) or ControlHasDirectText(aControl) or
+    TAccessibilityEditProtection.CanMask(aControl)) and SameText(fName, lTextInfo.Name);
   fLiveHelpText := SameText(fHelpText, lTextInfo.HelpText);
   SetProperty(UIA_ControlTypePropertyId, aControlTypeId);
   SetProperty(UIA_ClassNamePropertyId, aControl.ClassName);
@@ -2951,7 +2973,7 @@ begin
   begin
     Exit(TAccessibilityTextExtractor.Extract(fControl).HelpText);
   end;
-  Result := fHelpText;
+  Result := TAccessibilityEditProtection.SafeHint(fControl, fHelpText);
 end;
 
 function TAccessibilityVclControlProvider.CurrentName: string;
@@ -2973,7 +2995,7 @@ begin
     end;
   end;
 
-  if fLiveName then
+  if fLiveName or (fCheckStoredName and TAccessibilityEditProtection.IsMasked(fControl)) then
   begin
     Exit(TAccessibilityTextExtractor.Extract(fControl).Name);
   end;
@@ -3016,9 +3038,10 @@ var
   lTextInfo: TAccessibilityTextInfo;
 begin
   fName := aName;
+  fCheckStoredName := TAccessibilityEditProtection.MustCheckStoredName(fControl);
   lTextInfo := TAccessibilityTextExtractor.Extract(fControl);
-  fLiveName := (ControlHasDirectCaption(fControl) or ControlHasDirectText(fControl)) and
-    SameText(fName, lTextInfo.Name);
+  fLiveName := (ControlHasDirectCaption(fControl) or ControlHasDirectText(fControl) or
+    TAccessibilityEditProtection.CanMask(fControl)) and SameText(fName, lTextInfo.Name);
 end;
 
 function TAccessibilityVclControlProvider.TryGetLabeledByProperty(out aValue: OleVariant): Boolean;
@@ -3081,17 +3104,25 @@ begin
   end;
 end;
 
+function EditIsEffectivelyEnabled(aControl: TControl): Boolean; forward;
+
 function TAccessibilityVclControlProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
   Boolean;
 var
   lTabSheet: TTabSheet;
+  lValue: string;
 begin
   Result := True;
   case aPropertyId of
     UIA_HasKeyboardFocusPropertyId:
       aValue := (fControl is TWinControl) and TWinControl(fControl).Focused;
     UIA_IsEnabledPropertyId:
-      aValue := (fControl <> nil) and fControl.Enabled;
+      if SupportsValue(fControl) then
+      begin
+        aValue := EditIsEffectivelyEnabled(fControl);
+      end else begin
+        aValue := (fControl <> nil) and fControl.Enabled;
+      end;
     UIA_IsKeyboardFocusablePropertyId:
       aValue := (fControl is TWinControl) and TWinControl(fControl).TabStop;
     UIA_IsOffscreenPropertyId:
@@ -3100,6 +3131,21 @@ begin
         aValue := not TabSheetHeaderIsVisible(TTabSheet(fControl));
       end else begin
         aValue := not ControlIsInActiveVisibleTree(fControl);
+      end;
+    UIA_IsPasswordPropertyId:
+      if TAccessibilityEditProtection.IsMasked(fControl) then
+      begin
+        aValue := True;
+      end else if TAccessibilityEditProtection.CanMask(fControl) then
+      begin
+        aValue := False;
+      end else begin
+        Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+      end;
+    UIA_ValueValuePropertyId:
+      begin
+        Result := TryGetValueText(lValue);
+        aValue := lValue;
       end;
     UIA_LabeledByPropertyId: Result := TryGetLabeledByProperty(aValue);
     UIA_HelpTextPropertyId: aValue := CurrentHelpText;
@@ -3202,7 +3248,7 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
-    aRetVal := ReadBooleanProperty(fControl, 'ReadOnly');
+    aRetVal := not EditIsEffectivelyEnabled(fControl) or ReadBooleanProperty(fControl, 'ReadOnly');
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
@@ -3323,10 +3369,9 @@ begin
     Exit;
   end;
 
-  aValue := ReadStringProperty(fControl, 'Text');
-  if (aValue = '') and (fControl is TCustomEdit) then
+  if TAccessibilityEditProtection.ProcessAllowsReadback or not TAccessibilityEditProtection.IsMasked(fControl) then
   begin
-    aValue := ReadStringProperty(fControl, 'TextHint');
+    aValue := TAccessibilityVclControlAccess(fControl).Text;
   end;
 end;
 
@@ -3669,6 +3714,31 @@ begin
   Result := S_OK;
 end;
 
+function EditIsEffectivelyEnabled(aControl: TControl): Boolean;
+var
+  lControl: TControl;
+  lWindow: TWinControl;
+begin
+  lControl := aControl;
+  while lControl <> nil do
+  begin
+    if not lControl.Enabled then
+    begin
+      Exit(False);
+    end;
+    if lControl is TWinControl then
+    begin
+      lWindow := TWinControl(lControl);
+      if lWindow.HandleAllocated and not IsWindowEnabled(lWindow.Handle) then
+      begin
+        Exit(False);
+      end;
+    end;
+    lControl := lControl.Parent;
+  end;
+  Result := True;
+end;
+
 function TAccessibilityVclControlProvider.SetValue(aValue: PWideChar): HResult;
 begin
   try
@@ -3678,9 +3748,14 @@ begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
 
+    if not EditIsEffectivelyEnabled(fControl) then
+    begin
+      Exit(UIA_E_ELEMENTNOTENABLED);
+    end;
+
     if ReadBooleanProperty(fControl, 'ReadOnly') then
     begin
-      Exit(S_OK);
+      Exit(UIA_E_INVALIDOPERATION);
     end;
 
     if not WriteStringProperty(fControl, 'Text', string(aValue)) then
@@ -3817,7 +3892,12 @@ begin
   Result := True;
   case aPropertyId of
     UIA_NamePropertyId:
-      aValue := MemoLineText(fMemo, fLine);
+      if TAccessibilityEditProtection.ProcessAllowsReadback or not TAccessibilityEditProtection.IsMasked(fMemo) then
+      begin
+        aValue := MemoLineText(fMemo, fLine);
+      end else begin
+        aValue := '';
+      end;
     UIA_IsOffscreenPropertyId:
       aValue := not MemoLineBounds(fMemo, fLine, lLineRect);
   else
@@ -5404,7 +5484,9 @@ begin
   Result := True;
   case aPropertyId of
     UIA_NamePropertyId:
-      aValue := fGrid.Cells[fCol, fRow];
+      aValue := GridCellAccessibleText(fGrid, fCol, fRow);
+    UIA_IsPasswordPropertyId:
+      aValue := GridCellIsMasked(fGrid, fCol, fRow);
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
@@ -5723,6 +5805,8 @@ begin
   case aPropertyId of
     UIA_NamePropertyId:
       aValue := GridRowAccessibleText(fGrid, fRow);
+    UIA_IsPasswordPropertyId:
+      aValue := GridEditorIsMasked(fGrid, fRow);
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleRow;
     UIA_HasKeyboardFocusPropertyId:
@@ -6699,7 +6783,7 @@ begin
     aName := GridRowAccessibleText(fGrid, fGrid.Row);
   end else begin
     lItem := EnsureCellProviderDirect(fGrid.Col, fGrid.Row);
-    aName := fGrid.Cells[fGrid.Col, fGrid.Row];
+    aName := GridCellAccessibleText(fGrid, fGrid.Col, fGrid.Row);
   end;
 
   if lItem = nil then

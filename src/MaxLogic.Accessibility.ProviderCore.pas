@@ -9,6 +9,7 @@ uses
 const
   UIA_E_ELEMENTNOTENABLED = HResult($80040200);
   UIA_E_ELEMENTNOTAVAILABLE = HResult($80040201);
+  UIA_E_INVALIDOPERATION = HResult($80131509);
   UIA_E_NOTSUPPORTED = HResult($80040204);
 
 function CurrentThreadIsSta: Boolean;

@@ -2,6 +2,8 @@
 
 AI-agent application control and screen-reader accessibility for Delphi 12 VCL applications.
 
+Homepage: [maxlogic.eu open source](https://www.maxlogic.eu/en/open-source/?utm_source=github&utm_medium=readme&utm_campaign=delphi-accessibility-framework)
+
 ## Overview
 
 The framework gives Windows VCL applications two complementary capabilities.

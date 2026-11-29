@@ -98,7 +98,9 @@ type
   TNativeLabelNameChange = record
     Entry: TNativeLabelNameEntry;
     Clear: Boolean;
-    class function Create(const aEntry: TNativeLabelNameEntry; aClear: Boolean): TNativeLabelNameChange; static;
+    EstablishBaseline: Boolean;
+    class function Create(const aEntry: TNativeLabelNameEntry; aClear: Boolean;
+      aEstablishBaseline: Boolean = False): TNativeLabelNameChange; static;
   end;
 
   TProviderStateKind = (pskNone, pskToggle, pskSelectionItem);
@@ -237,7 +239,7 @@ type
     fRuntimeGridVisited: TDictionary<IUnknown, Byte>;
     fRuntimeProperties: TDictionary<Pointer, TRuntimeProviderSnapshot>;
     fUiaProviderReturned: Boolean;
-    procedure ApplyNativeLabelName(const aEntry: TNativeLabelNameEntry;
+    procedure ApplyNativeLabelName(const aChange: TNativeLabelNameChange;
       const aAnnotator: IAccessibilityNativeNameAnnotator);
     procedure ApplyNativeLabelNameChanges(const aChanges: array of TNativeLabelNameChange);
     procedure ApplyNativeLabelNameClear(const aEntry: TNativeLabelNameEntry;
@@ -256,7 +258,8 @@ type
     procedure HookRadioGroupButtonWindows(aRadioGroup: TRadioGroup; const aProvider: IRawElementProviderSimple);
     procedure NativeLabelNameWindowCreated(aControl: TWinControl);
     procedure NativeLabelNameWindowDestroying(aControl: TWinControl);
-    procedure SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree);
+    procedure SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree;
+      aEstablishBaseline: Boolean = False);
     procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
     procedure NotifyProviderWinEvent(const aProvider: IRawElementProviderSimple; aEvent: DWORD);
     procedure PruneRuntimeGridNames;
@@ -2464,7 +2467,7 @@ begin
   begin
     fNativeLabelNames := TDictionary<Pointer, TNativeLabelNameEntry>.Create;
     fNativeLabelNamesEnabled := True;
-    SynchronizeNativeLabelNames(fObservedScan.Tree);
+    SynchronizeNativeLabelNames(fObservedScan.Tree, True);
   end;
 end;
 
@@ -2491,6 +2494,11 @@ begin
   inherited Destroy;
 end;
 
+function IsPlainMemo(aObject: TObject): Boolean;
+begin
+  Result := (aObject is TCustomMemo) and not (aObject is TCustomRichEdit);
+end;
+
 function TAccessibilityFormWindowHook.TryGetNativeLabelName(const aNode: IAccessibilityScanNode;
   out aEntry: TNativeLabelNameEntry): Boolean;
 var
@@ -2501,9 +2509,8 @@ var
 begin
   aEntry := Default(TNativeLabelNameEntry);
   lControl := aNode.Control;
-  if (not (lControl is TCustomEdit) and not (lControl is TCustomComboBox)) or (lControl is TCustomMemo) then
+  if (not (lControl is TCustomEdit) and not (lControl is TCustomComboBox)) or (lControl is TCustomRichEdit) then
   begin
-    // Memos and their rich-edit descendants are outside the native annotation scope.
     Exit(False);
   end;
   if not Supports(aNode, IAccessibilityScanNodeLabelRelationship, lRelationship) then
@@ -2534,31 +2541,43 @@ begin
 end;
 
 class function TNativeLabelNameChange.Create(const aEntry: TNativeLabelNameEntry;
-  aClear: Boolean): TNativeLabelNameChange;
+  aClear: Boolean; aEstablishBaseline: Boolean): TNativeLabelNameChange;
 begin
   Result.Entry := aEntry;
   Result.Clear := aClear;
+  Result.EstablishBaseline := aEstablishBaseline;
 end;
 
-procedure TAccessibilityFormWindowHook.ApplyNativeLabelName(const aEntry: TNativeLabelNameEntry;
+procedure TAccessibilityFormWindowHook.ApplyNativeLabelName(const aChange: TNativeLabelNameChange;
   const aAnnotator: IAccessibilityNativeNameAnnotator);
 var
   lEntry: TNativeLabelNameEntry;
+  lRequested: TNativeLabelNameEntry;
+  lSnapshot: TRuntimeProviderSnapshot;
 begin
-  if not fNativeLabelNamesEnabled or not fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) or
-    (lEntry.Hwnd <> aEntry.Hwnd) or (lEntry.Text <> aEntry.Text) or (lEntry.AppliedText = aEntry.Text) then
+  lRequested := aChange.Entry;
+  if not fNativeLabelNamesEnabled or not fNativeLabelNames.TryGetValue(lRequested.Control, lEntry) or
+    (lEntry.Hwnd <> lRequested.Hwnd) or (lEntry.Text <> lRequested.Text) or
+    (lEntry.AppliedText = lRequested.Text) then
   begin
     Exit;
   end;
-  if aAnnotator.SetName(aEntry.Hwnd, aEntry.Text) <> S_OK then
+  if aAnnotator.SetName(lRequested.Hwnd, lRequested.Text) <> S_OK then
   begin
     Exit;
   end;
   // The callout may have passivated the form or destroyed the window.
-  if fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) then
+  if fNativeLabelNames.TryGetValue(lRequested.Control, lEntry) and (lEntry.Hwnd = lRequested.Hwnd) then
   begin
-    lEntry.AppliedText := aEntry.Text;
-    fNativeLabelNames.AddOrSetValue(aEntry.Control, lEntry);
+    lEntry.AppliedText := lRequested.Text;
+    fNativeLabelNames.AddOrSetValue(lRequested.Control, lEntry);
+    // A newly annotated HWND already has this name when clients first discover it.
+    if aChange.EstablishBaseline and IsPlainMemo(lEntry.Control) and
+      fRuntimeProperties.TryGetValue(lEntry.Control, lSnapshot) then
+    begin
+      lSnapshot.Name := lEntry.AppliedText;
+      fRuntimeProperties.AddOrSetValue(lEntry.Control, lSnapshot);
+    end;
   end;
 end;
 
@@ -2635,7 +2654,7 @@ begin
         begin
           ApplyNativeLabelNameClear(lChange.Entry, lAnnotator);
         end else begin
-          ApplyNativeLabelName(lChange.Entry, lAnnotator);
+          ApplyNativeLabelName(lChange, lAnnotator);
         end;
       end;
     finally
@@ -2656,7 +2675,8 @@ begin
   end;
 end;
 
-procedure TAccessibilityFormWindowHook.SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree);
+procedure TAccessibilityFormWindowHook.SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree;
+  aEstablishBaseline: Boolean);
 var
   lChanges: TList<TNativeLabelNameChange>;
   lDesired: TDictionary<Pointer, TNativeLabelNameEntry>;
@@ -2710,7 +2730,7 @@ begin
       begin
         if (lEntry.Hwnd <> 0) and (lEntry.Text <> '') and (lEntry.AppliedText <> lEntry.Text) then
         begin
-          lChanges.Add(TNativeLabelNameChange.Create(lEntry, False));
+          lChanges.Add(TNativeLabelNameChange.Create(lEntry, False, aEstablishBaseline));
         end;
       end;
 
@@ -2737,7 +2757,7 @@ begin
   begin
     lEntry.Hwnd := aControl.Handle;
     fNativeLabelNames.AddOrSetValue(aControl, lEntry);
-    ApplyNativeLabelNameChanges([TNativeLabelNameChange.Create(lEntry, False)]);
+    ApplyNativeLabelNameChanges([TNativeLabelNameChange.Create(lEntry, False, True)]);
   end;
 end;
 
@@ -3434,6 +3454,7 @@ var
   lGridItem: IGridItemProvider; //PALOFF OPTI10 explicit capability lifetime aids the guarded branch
   lIdentity: IUnknown; //PALOFF OPTI10 explicit canonical identity lifetime aids cache comparison
   lIntegerValue: Integer;
+  lNativeLabel: TNativeLabelNameEntry;
   lNewName: string; //PALOFF OPTI10 explicit snapshot lifetime aids comparison
   lNewSnapshot: TRuntimeProviderSnapshot;
   lNode: IAccessibilityProviderNode;
@@ -3489,6 +3510,23 @@ begin
   end;
   lNewSnapshot := Default(TRuntimeProviderSnapshot);
   lNewSnapshot.Provider := aProvider;
+  if IsPlainMemo(lObject) and not ProviderPublishesNativeWindowHandleForHwnd(aProvider,
+    ProviderNativeWindowHandle(aProvider)) then
+  begin
+    // The native edit publishes its own property changes. Dynamic Annotation is the only name we set.
+    if (fNativeLabelNames <> nil) and fNativeLabelNames.TryGetValue(lObject, lNativeLabel) then
+    begin
+      lNewSnapshot.Name := lNativeLabel.AppliedText;
+    end;
+    if aPublishChanges and fRuntimeProperties.TryGetValue(Pointer(lObject), lOldSnapshot) and
+      ProvidersAreSame(lOldSnapshot.Provider, aProvider) and (lOldSnapshot.Name <> lNewSnapshot.Name) then
+    begin
+      NotifyProviderWinEvent(aProvider, EVENT_OBJECT_NAMECHANGE);
+    end;
+    fRuntimeProperties.AddOrSetValue(Pointer(lObject), lNewSnapshot);
+    Exit;
+  end;
+
   lNewSnapshot.HasBounds := Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess) and
     lGeometryAccess.TryGetBoundingRectangle(lNewSnapshot.Bounds);
   lNewSnapshot.HasEnabled := lDirectAccess.TryGetIntegerProperty(UIA_IsEnabledPropertyId,
@@ -4710,9 +4748,10 @@ begin
         ProviderUsesHoverFocusEvent(fProvider);
     end;
   end;
-  if lPublishFocus and ((fControl is TCustomTabControl) or (fControl is TCustomListBox)) then
+  if lPublishFocus and ((fControl is TCustomTabControl) or (fControl is TCustomListBox) or
+    IsPlainMemo(fControl)) then
   begin
-    // Native entry identifies the selected tab or list item by an MSAA child ID.
+    // The HWND reports native memo focus and the selected tab or list item.
     lPublishFocus := FrameworkOwnsControlWindow;
   end;
   lIsGridNavigationMessage := fProviderIsGrid and (aMessage.Msg = WM_KEYDOWN) and

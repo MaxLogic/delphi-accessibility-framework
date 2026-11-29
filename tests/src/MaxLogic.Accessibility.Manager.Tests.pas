@@ -11,11 +11,11 @@ type
   TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
     ioInstallFormWithApplication);
   TNativeLabelInput = (nliLabeledEdit, nliEdit, nliEditableCombo, nliComboChild, nliListCombo,
-    nliExplicitOverStatic, nliStatic, nliInferred, nliUnlabeled, nliRichEdit, nliListBox, nliMemo);
+    nliExplicitOverStatic, nliMemo, nliStatic, nliInferred, nliUnlabeled, nliRichEdit, nliListBox);
 
   TNativeLabelClearRecovery = (nlcrUninstall, nlcrRevision, nlcrRecreate);
   TNativeLabelRecreation = (nlrwInput, nlrwParent, nlrwForm);
-  TGetObjectWindow = (gowForm, gowMemo, gowGrid, gowGroupBox);
+  TGetObjectWindow = (gowForm, gowRichEdit, gowGrid, gowGroupBox);
   TFocusEntryCase = (
     feTabControl, feGroupBox, feGroupBoxChild, feRadioGroup, feNestedRadioGroup,
     feEdit, feLabeledEdit, feComboBox, feButton, feBitBtn,
@@ -35,14 +35,26 @@ type
     [TestCase('Editable combo child', 'nliComboChild')]
     [TestCase('List combo', 'nliListCombo')]
     [TestCase('Explicit label takes precedence', 'nliExplicitOverStatic')]
+    [TestCase('Memo', 'nliMemo')]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesExposeExplicitNamesAndClearOnUninstall(aInput: TNativeLabelInput);
     [Test]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesLeaveUnqualifiedInputsAlone;
     [Test]
-    [Category('NativeLabelNames')]
-    procedure NativeLabelNamesSkipMemoAndRichEdit;
+    [Category('NativeLabelNames,MemoNativeRouting')]
+    procedure NativeLabelNamesOptOutLeavesMemoNativeAndRichEditUnannotated;
+    [Test]
+    [Category('NativeLabelNames,MemoNativeRouting')]
+    procedure NativeMemoLabelFollowsCaptionRelationAndRecreatedWindow;
+    [Test]
+    [Category('NativeLabelNames,MemoNativeRouting,MemoAnnotationBaseline')]
+    [TestCase('Install', 'False')]
+    [TestCase('Recreate after a failed initial annotation', 'True')]
+    procedure NativeMemoAnnotationBaselineDoesNotPublishNameChange(aRecreate: Boolean);
+    [Test]
+    [Category('MemoNativeRouting,MemoValueEvents')]
+    procedure NativeMemoTextChangeUsesOnlyNativeValueEvents;
     [Test]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesHandleUnavailableCom;
@@ -498,7 +510,7 @@ type
     [TestCase('Combo box', 'feComboBox,1,1')]
     [TestCase('Button', 'feButton,1,1')]
     [TestCase('Bit button', 'feBitBtn,1,1')]
-    [TestCase('Memo', 'feMemo,1,1')]
+    [TestCase('Memo', 'feMemo,0,0')]
     [TestCase('Native list box', 'feListBox,0,0')]
     [TestCase('Native check list box', 'feCheckListBox,0,0')]
     [TestCase('Preserved check box', 'feCheckBox,1,0')]
@@ -547,11 +559,11 @@ type
     [Test]
     [Category('Msaa')]
     [TestCase('Form MSAA', 'gowForm,False')]
-    [TestCase('Memo MSAA', 'gowMemo,False')]
+    [TestCase('Rich edit MSAA', 'gowRichEdit,False')]
     [TestCase('String grid MSAA', 'gowGrid,False')]
     [TestCase('Group box MSAA', 'gowGroupBox,False')]
     [TestCase('Form UIA', 'gowForm,True')]
-    [TestCase('Memo UIA', 'gowMemo,True')]
+    [TestCase('Rich edit UIA', 'gowRichEdit,True')]
     [TestCase('String grid UIA', 'gowGrid,True')]
     [TestCase('Group box UIA', 'gowGroupBox,True')]
     procedure FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow; aUia: Boolean);
@@ -563,6 +575,11 @@ type
     [Test]
     [Category('Msaa')]
     procedure FormInstallForwardsBothGetObjectIdRepresentationsToNativeEditAndListBox;
+    [Test]
+    [Category('Msaa,MemoNativeRouting')]
+    [TestCase('MSAA', 'False')]
+    [TestCase('UIA', 'True')]
+    procedure FormInstallForwardsBothGetObjectIdRepresentationsToNativeMemo(aUia: Boolean);
     [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     procedure FormInstallObjectFromPointReturnsPageControlTabHeader;
@@ -601,6 +618,7 @@ type
     [Test]
     procedure FormInstallRaisesActiveTabSheetPanelLabelHoverNotification;
     [Test]
+    [Category('MemoNativeRouting')]
     procedure FormInstallRaisesMemoListBoxAndStatusBarHoverNotifications;
     [Test]
     procedure FormInstallCachesRepeatedLeafHoverHitTesting;
@@ -1378,6 +1396,15 @@ type
   end;
 
   TNativeAccessibleProbeEdit = class(TEdit)
+  private
+    fGetObjectCalls: Integer;
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
+  public
+    property GetObjectCalls: Integer read fGetObjectCalls;
+  end;
+
+  TNativeAccessibleProbeMemo = class(TMemo)
   private
     fGetObjectCalls: Integer;
   protected
@@ -2415,6 +2442,18 @@ begin
   begin
     Inc(fGetObjectCalls);
     aMessage.Result := 64200;
+    Exit;
+  end;
+
+  inherited WndProc(aMessage);
+end;
+
+procedure TNativeAccessibleProbeMemo.WndProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    Inc(fGetObjectCalls);
+    aMessage.Result := 71802;
     Exit;
   end;
 
@@ -12265,6 +12304,10 @@ begin
 
     lTarget.SetFocus;
     Assert.IsTrue(lTarget.Focused, 'Initial native focus must reach the target');
+    if aCase = TFocusEntryCase.feMemo then
+    begin
+      Assert.AreEqual(0, lApi.NotificationCalls, 'Native memo entry must not publish a focus hint.');
+    end;
     AssertFocusEntry(lApi, lWinEvents, lTarget, aExpectedWinEvents, aExpectedUiaEvents);
 
     if aCase in [TFocusEntryCase.feEdit, TFocusEntryCase.feComboBox] then
@@ -12294,6 +12337,11 @@ begin
       Assert.IsTrue((lOutsideReturnNotifications = 1) and (lModalReturnNotifications = 1),
         Format('Hint notification totals must stay at 1 after both returns (outside=%d, modal=%d).',
           [lOutsideReturnNotifications, lModalReturnNotifications]));
+    end;
+
+    if aCase = TFocusEntryCase.feMemo then
+    begin
+      Assert.AreEqual(0, lModalReturnNotifications, 'Native memo entry and focus returns must stay silent.');
     end;
 
     if aCase in [TFocusEntryCase.feStringGrid, TFocusEntryCase.feAdvStringGrid] then
@@ -12885,7 +12933,7 @@ end;
 procedure TAccessibilityManagerTests.FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow;
   aUia: Boolean);
 const
-  cChildClasses: array[gowMemo..gowGroupBox] of TWinControlClass = (TMemo, TStringGrid, TGroupBox);
+  cChildClasses: array[gowRichEdit..gowGroupBox] of TWinControlClass = (TRichEdit, TStringGrid, TGroupBox);
 var
   lApi: IManagerTestUiaApi;
   lCoInit: HRESULT;
@@ -12996,6 +13044,50 @@ begin
   finally
     lForm.Free;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallForwardsBothGetObjectIdRepresentationsToNativeMemo(aUia: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lGetObjectCalls: Integer;
+  lMemo: TNativeAccessibleProbeMemo;
+  lObjectId: Longint;
+begin
+  ResetManager;
+  lCoInit := CoInitialize(nil);
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lMemo := TNativeAccessibleProbeMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.Text := 'Deliver Friday';
+    lMemo.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+
+    if aUia then
+    begin
+      lObjectId := UiaRootObjectId;
+    end else begin
+      lObjectId := Longint(OBJID_CLIENT);
+    end;
+    lGetObjectCalls := lMemo.GetObjectCalls;
+    Assert.AreEqual<LRESULT>(71802, SendMessage(lMemo.Handle, WM_GETOBJECT, 0, LPARAM(lObjectId)),
+      'Sign-extended object ID must reach the native memo procedure');
+    Assert.AreEqual<LRESULT>(71802, SendMessage(lMemo.Handle, WM_GETOBJECT, 0, LPARAM(DWORD(lObjectId))),
+      'Zero-extended object ID must reach the native memo procedure');
+    Assert.AreEqual(lGetObjectCalls + 2, lMemo.GetObjectCalls);
+    Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
+    ResetManager;
+    if Succeeded(lCoInit) then
+    begin
+      CoUninitialize;
+    end;
   end;
 end;
 
@@ -13802,6 +13894,7 @@ var
   lApi: IManagerTestUiaApi;
   lCharIndex: LRESULT;
   lForm: TForm;
+  lHit: IRawElementProviderFragment;
   lItemRect: TRect;
   lLinePoint: TPoint;
   lListBox: TListBox;
@@ -13809,7 +13902,15 @@ var
   lMetrics: TAccessibilityProviderHotspotMetrics;
   lMouseParam: LPARAM;
   lPoint: TPoint;
+  lPattern: IUnknown;
   lProviderName: string;
+  lReadOnly: BOOL;
+  lRootProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMemoProvider: IRawElementProviderSimple;
+  lMemoRoot: IRawElementProviderFragmentRoot;
+  lValue: WideString;
+  lValueProvider: IValueProvider;
   lStatusBar: TStatusBar;
 begin
   ResetManager;
@@ -13849,7 +13950,18 @@ begin
 
     lCharIndex := lMemo.Perform(EM_LINEINDEX, 1, 0);
     lLinePoint := PointFromMessageResult(lMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
-    lMouseParam := PointToMouseLParam(Point(lLinePoint.X + 4, lLinePoint.Y + 2));
+    lPoint := lMemo.ClientToScreen(lLinePoint + Point(4, 2));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lMemo, lMemoProvider));
+    Assert.IsTrue(Supports(lMemoProvider, IRawElementProviderFragmentRoot, lMemoRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lMemoRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+    Assert.IsTrue(lHit <> nil);
+    Assert.AreEqual('Second memo line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+    Assert.AreEqual('TMemoLine', ProviderStringProperty(lHit, UIA_ClassNamePropertyId));
+    Assert.AreEqual<LRESULT>(0, SendMessage(lMemo.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+
+    lMouseParam := PointToMouseLParam(lLinePoint + Point(4, 2));
     lMemo.Perform(WM_MOUSEMOVE, 0, lMouseParam);
     Assert.IsTrue(lApi.NotificationCalls = 1, 'Memo hover notification count mismatch.');
     Assert.AreEqual('Second memo line', lApi.LastNotificationText);
@@ -13874,6 +13986,17 @@ begin
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.AreEqual(0, lMetrics.ProviderGetBoundingRectangleCount,
       'Virtual hover cache bounds should use direct provider geometry, not UIA bounding rectangle callbacks.');
+
+    Assert.AreEqual<HRESULT>(S_OK, lMemoProvider.GetPatternProvider(UIA_ValuePatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IValueProvider, lValueProvider));
+    Assert.AreEqual<HRESULT>(S_OK, lValueProvider.Get_Value(lValue));
+    Assert.AreEqual('First memo line' + sLineBreak + 'Second memo line', string(lValue));
+    lMemo.ReadOnly := True;
+    Assert.AreEqual<HRESULT>(S_OK, lValueProvider.Get_IsReadOnly(lReadOnly));
+    Assert.IsTrue(lReadOnly);
+    lMemo.ReadOnly := False;
+    Assert.AreEqual<HRESULT>(S_OK, lValueProvider.SetValue('Updated memo'));
+    Assert.AreEqual('Updated memo', lMemo.Text);
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lForm.Free;
@@ -16826,8 +16949,8 @@ type
   end;
 
 const
-  cNativeLabelExpected: array[TNativeLabelInput.nliLabeledEdit..TNativeLabelInput.nliExplicitOverStatic] of string =
-    ('Reference', 'Customer', 'Queue edit', 'Queue edit', 'Queue list', 'Declared name');
+  cNativeLabelExpected: array[TNativeLabelInput.nliLabeledEdit..TNativeLabelInput.nliMemo] of string =
+    ('Reference', 'Customer', 'Queue edit', 'Queue edit', 'Queue list', 'Declared name', 'Notes');
   cNativeLabelUnqualified: array[0..3] of TNativeLabelInput =
     (TNativeLabelInput.nliStatic, TNativeLabelInput.nliInferred, TNativeLabelInput.nliUnlabeled,
      TNativeLabelInput.nliListBox);
@@ -17128,14 +17251,18 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.NativeLabelNamesSkipMemoAndRichEdit;
+procedure TAccessibilityManagerTests.NativeLabelNamesOptOutLeavesMemoNativeAndRichEditUnannotated;
 var
-  lAccNames: array[0..1] of string;
   lAnnotator: IAccessibilityNativeNameAnnotator;
   lForm: TForm;
-  lMemoAndRichEdit: array[0..1] of HWND;
+  lMemo: HWND;
+  lNativeMemoAccName: string;
+  lNativeMemoUiaName: string;
   lRecorder: TNativeNameRecorder;
-  lUiaNames: array[0..1] of string;
+  lRichEdit: HWND;
+  lRichEditAccName: string;
+  lRichEditUiaName: string;
+  lWindow: HWND;
   lWindows: TNativeLabelWindows;
 begin
   ResetManager;
@@ -17145,8 +17272,10 @@ begin
     lForm := TForm.CreateNew(nil);
     try
       lWindows := CreateNativeLabelWindows(lForm);
-      lMemoAndRichEdit[0] := lWindows[TNativeLabelInput.nliMemo];
-      lMemoAndRichEdit[1] := lWindows[TNativeLabelInput.nliRichEdit];
+      lMemo := lWindows[TNativeLabelInput.nliMemo];
+      lRichEdit := lWindows[TNativeLabelInput.nliRichEdit];
+      lNativeMemoAccName := ReadNativeAccName(lMemo);
+      lNativeMemoUiaName := ReadNativeUiaName(lMemo);
       lRecorder := TNativeNameRecorder.Create;
       lAnnotator := lRecorder;
       lRecorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
@@ -17154,14 +17283,13 @@ begin
 
       TAccessibilityManager.SetNativeLabelNames(False);
       TAccessibilityManager.Install(lForm);
-      for var i := 0 to High(lMemoAndRichEdit) do
-      begin
-        lAccNames[i] := ReadNativeAccName(lMemoAndRichEdit[i]);
-        lUiaNames[i] := ReadNativeUiaName(lMemoAndRichEdit[i]);
-      end;
-      Assert.AreEqual('Notes', lAccNames[0], 'Framework memo baseline');
-      Assert.AreEqual('Notes', lUiaNames[0], 'Framework memo UIA baseline');
-      Assert.IsTrue(UiaHasServerSideProvider(lMemoAndRichEdit[0]));
+      AssertNativeLabelWindowRoutes(lMemo);
+      Assert.AreEqual(lNativeMemoAccName, ReadNativeAccName(lMemo), 'Opted-out memo MSAA name');
+      Assert.AreEqual(lNativeMemoUiaName, ReadNativeUiaName(lMemo), 'Opted-out memo UIA name');
+      lRichEditAccName := ReadNativeAccName(lRichEdit);
+      lRichEditUiaName := ReadNativeUiaName(lRichEdit);
+      Assert.AreEqual('Rich text', lRichEditAccName, 'Framework rich edit MSAA name');
+      Assert.AreEqual('Rich text', lRichEditUiaName, 'Framework rich edit UIA name');
       TAccessibilityManager.Uninstall;
       Assert.AreEqual(0, lRecorder.fBeginCalls, 'Opt-out must bypass the annotator');
       Assert.AreEqual(0, lRecorder.fEndCalls);
@@ -17170,25 +17298,24 @@ begin
 
       TAccessibilityManager.SetNativeLabelNames(True);
       TAccessibilityManager.Install(lForm);
-      for var i := 0 to High(lMemoAndRichEdit) do
-      begin
-        Assert.AreEqual(lAccNames[i], ReadNativeAccName(lMemoAndRichEdit[i]));
-        Assert.AreEqual(lUiaNames[i], ReadNativeUiaName(lMemoAndRichEdit[i]));
-      end;
+      AssertNativeLabelWindowRoutes(lMemo);
+      Assert.AreEqual('Notes', ReadNativeAccName(lMemo));
+      Assert.AreEqual('Notes', ReadNativeUiaName(lMemo));
+      Assert.AreEqual(lRichEditAccName, ReadNativeAccName(lRichEdit));
+      Assert.AreEqual(lRichEditUiaName, ReadNativeUiaName(lRichEdit));
       Assert.AreEqual(1, lRecorder.fBeginCalls, 'All install annotations use one batch');
       Assert.AreEqual(1, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(5, Length(lRecorder.fSetWindows), 'Only the five eligible outer HWNDs may be annotated');
-      for var lWindow in lRecorder.fSetWindows do
+      Assert.AreEqual<NativeInt>(6, Length(lRecorder.fSetWindows), 'Only the six eligible outer HWNDs may be annotated');
+      for lWindow in lRecorder.fSetWindows do
       begin
-        Assert.AreNotEqual<HWND>(lMemoAndRichEdit[0], lWindow, 'Memo was passed to the annotator');
-        Assert.AreNotEqual<HWND>(lMemoAndRichEdit[1], lWindow, 'Rich edit was passed to the annotator');
+        Assert.AreNotEqual<HWND>(lRichEdit, lWindow, 'Rich edit was passed to the annotator');
         Assert.AreNotEqual<HWND>(lWindows[TNativeLabelInput.nliComboChild], lWindow,
           'The inner edit inherits the outer combo name');
       end;
       TAccessibilityManager.Uninstall;
       Assert.AreEqual(2, lRecorder.fBeginCalls, 'All uninstall clears use one batch');
       Assert.AreEqual(2, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(5, Length(lRecorder.fClearWindows));
+      Assert.AreEqual<NativeInt>(6, Length(lRecorder.fClearWindows));
     finally
       TAccessibilityManager.Uninstall;
       TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
@@ -17389,6 +17516,176 @@ begin
     end;
   finally
     lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeMemoLabelFollowsCaptionRelationAndRecreatedWindow;
+var
+  lFixture: TNativeLabelRuntimeFixture;
+  lHook: THandle;
+  lLabel: TLabel;
+  lMemo: TMemo;
+  lNativeAccName: string;
+  lNativeUiaName: string;
+  lOldWindow: HWND;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lMemo := TMemo.Create(lFixture.Form);
+    lMemo.Parent := lFixture.Form;
+    lMemo.Text := 'Deliver Friday';
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.Caption := 'Notes';
+    lLabel.FocusControl := lMemo;
+    lOldWindow := lMemo.Handle;
+    lNativeAccName := ReadNativeAccName(lOldWindow);
+    lNativeUiaName := ReadNativeUiaName(lOldWindow);
+    lFixture.Install(False);
+    lFixture.CheckCalls([lOldWindow], []);
+    Assert.AreEqual('Notes', ReadNativeAccName(lOldWindow));
+    Assert.AreEqual('Notes', ReadNativeUiaName(lOldWindow));
+
+    gNativeLabelEventWindow := lOldWindow;
+    gNativeLabelEventCount := 0;
+    gNativeLabelEventName := '';
+    lHook := SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+      FindHInstance(@ReadNameFromNativeWinEvent), ReadNameFromNativeWinEvent, GetCurrentProcessId,
+      GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0, 'The name WinEvent recorder must be installed');
+    try
+      lLabel.Caption := '&Updated notes';
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([lOldWindow], []);
+      Assert.AreEqual(1, gNativeLabelEventCount, 'Exactly one memo name WinEvent for a caption change');
+      Assert.AreEqual('Updated notes', gNativeLabelEventName);
+      Assert.AreEqual('Updated notes', ReadNativeUiaName(lOldWindow));
+
+      gNativeLabelEventCount := 0;
+      lLabel.FocusControl := nil;
+      RunNativeLabelIdle;
+      lFixture.CheckCalls([], [lOldWindow]);
+      Assert.AreEqual(1, gNativeLabelEventCount, 'Exactly one memo name WinEvent when the relation is cleared');
+      Assert.AreEqual(lNativeAccName, gNativeLabelEventName);
+      Assert.AreEqual(lNativeUiaName, ReadNativeUiaName(lOldWindow));
+
+      gNativeLabelEventCount := 0;
+      lMemo.Text := 'Text with no label';
+      RunNativeLabelIdle;
+      Assert.AreEqual(0, gNativeLabelEventCount, 'Editing unlabeled memo content does not announce a new name');
+      lFixture.CheckCalls([], []);
+    finally
+      UnhookWinEvent(lHook);
+      gNativeLabelEventWindow := 0;
+      gNativeLabelEventName := '';
+    end;
+
+    lLabel.FocusControl := lMemo;
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([lOldWindow], []);
+    TWinControlAccess(lMemo).RecreateWnd;
+    lMemo.HandleNeeded;
+    Assert.AreNotEqual(lOldWindow, lMemo.Handle);
+    Assert.IsFalse(IsWindow(lOldWindow));
+    AssertNativeLabelWindowRoutes(lMemo.Handle);
+    Assert.AreEqual('Updated notes', ReadNativeAccName(lMemo.Handle), 'Replacement memo HWND before idle');
+    lFixture.CheckCalls([lMemo.Handle], [lOldWindow]);
+    Assert.AreEqual('Updated notes', ReadNativeUiaName(lMemo.Handle));
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([], []);
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeMemoAnnotationBaselineDoesNotPublishNameChange(aRecreate: Boolean);
+var
+  lFixture: TNativeLabelRuntimeFixture;
+  lHook: THandle;
+  lLabel: TLabel;
+  lMemo: TMemo;
+  lOldWindow: HWND;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lMemo := TMemo.Create(lFixture.Form);
+    lMemo.Parent := lFixture.Form;
+    lMemo.Text := 'Deliver Friday';
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.Caption := 'Notes';
+    lLabel.FocusControl := lMemo;
+    lOldWindow := lMemo.Handle;
+    if aRecreate then
+    begin
+      lFixture.Recorder.fSetFailure := E_FAIL;
+    end;
+    lFixture.Install(False);
+    lFixture.CheckCalls([lOldWindow], []);
+    if aRecreate then
+    begin
+      Assert.AreEqual('', ReadNativeAccName(lOldWindow), 'The initial annotation must have failed');
+      lFixture.Recorder.fSetFailure := S_OK;
+      TWinControlAccess(lMemo).RecreateWnd;
+      lMemo.HandleNeeded;
+      Assert.AreNotEqual(lOldWindow, lMemo.Handle);
+      lFixture.CheckCalls([lMemo.Handle], []);
+    end;
+    Assert.AreEqual('Notes', ReadNativeAccName(lMemo.Handle));
+    gNativeLabelEventWindow := lMemo.Handle;
+    gNativeLabelEventCount := 0;
+    lHook := SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+      FindHInstance(@ReadNameFromNativeWinEvent), ReadNameFromNativeWinEvent, GetCurrentProcessId,
+      GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0, 'The name WinEvent recorder must be installed');
+    try
+      lMemo.Width := lMemo.Width + 10;
+      lMemo.Text := 'Deliver Tuesday';
+      RunNativeLabelIdle;
+      Assert.AreEqual(0, gNativeLabelEventCount, 'The memo label did not change after annotation');
+      Assert.AreEqual('Notes', ReadNativeAccName(lMemo.Handle));
+      lFixture.CheckCalls([], []);
+    finally
+      UnhookWinEvent(lHook);
+      gNativeLabelEventWindow := 0;
+      gNativeLabelEventName := '';
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeMemoTextChangeUsesOnlyNativeValueEvents;
+var
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lMemo: TMemo;
+  lWinEvents: TWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents); //PALOFF WARN53 test retains the concrete recorder
+  lForm := TForm.CreateNew(nil);
+  try
+    lMemo := TMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.Text := 'Deliver Friday';
+    lMemo.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    Assert.AreEqual(0, lWinEvents.Calls);
+    Assert.AreEqual(0, lApi.PropertyChangedCalls);
+
+    lMemo.Text := 'Deliver Tuesday';
+    RunNativeLabelIdle;
+    Assert.IsTrue((lWinEvents.Calls = 0) and (lApi.PropertyChangedCalls = 0),
+      Format('Memo text emitted %d framework WinEvents (last $%x) and %d UIA property changes (last %d).',
+        [lWinEvents.Calls, lWinEvents.LastEvent, lApi.PropertyChangedCalls, lApi.LastPropertyChangedPropertyId]));
+  finally
+    lForm.Free;
+    ResetManager;
   end;
 end;
 

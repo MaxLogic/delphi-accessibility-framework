@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-29
+### Fixed
+- Plain VCL memos use native focus, value, and UI Automation hit testing. The framework supplies names only for explicit `TLabel.FocusControl` associations. `SetNativeLabelNames(False)` leaves naming to Windows. The native memo window no longer exposes the VCL `Hint` as accessibility help text. The framework retains memo lines for hover hit testing, the form's MSAA bridge, and agent-bridge inspection.
+
 ## 2026-11-24
 ### Fixed
 - UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell. Hosted grids publish focus for the current item on keyboard and mouse entry and avoid a second announcement on navigation. A click within the focused grid announces the new current item. The grid itself receives focus when the current item cannot be exposed.

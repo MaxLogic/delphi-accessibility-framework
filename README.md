@@ -174,6 +174,8 @@ lProvider := TAccessibilityVclProviderBuilder.BuildForm(
 
 The opt-in TMS registrar adds only `TAdvStringGrid` DataGrid/DataItem support: stripped HTML text, wide text fallback, per-cell hit testing, current-cell focus, hidden column and hidden row remapping, visible representatives for merged ranges whose base row or column is hidden, merged-cell spans that count visible coordinates, fully hidden merge omission, scrolled-cell pruning, and runtime cell-value and row/column reconciliation. `TAccessibilityAdapterRegistry.Compose` registers exactly the explicitly listed registrar set; include `TAccessibilityVclAdapters.RegisterDefaultAdapters` when the explicit registry also needs the defaults.
 
+When `TAdvStringGrid` synchronizes row or column selection through `SyncGrid`, or uses `MouseActions.DisjunctRowSelect`, one UIA cell selection can call `OnCellChanging` twice. If either move is rejected, the adapter attempts to restore the original grid and peer selection. `E_FAIL` reports a rejected request. `E_ABORT` reports that a restore failed, and the framework logs which grid could not be restored when diagnostics are enabled.
+
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 
 ## Native Fallback

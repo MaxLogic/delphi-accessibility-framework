@@ -3897,7 +3897,8 @@ begin
     TAccessibilityDiagnostics.RecordListBoxGridFocusProbe;
   end;
 
-  if (fProvider = nil) or not TryGetGridCell(fControl, fProvider, lCol, lRow) then
+  if (fProvider = nil) or TAccessibilityGridSelectionEvents.IsPaused(fControl) or
+    not TryGetGridCell(fControl, fProvider, lCol, lRow) then
   begin
     Exit;
   end;
@@ -3915,6 +3916,10 @@ end;
 
 procedure TAccessibilityControlWindowHook.InitializeGridCellTracking;
 begin
+  if fProviderIsGrid and TAccessibilityGridSelectionEvents.IsPaused(fControl) then
+  begin
+    Exit;
+  end;
   fHasLastGridCell := fProviderIsGrid and TryGetGridCell(fControl, fProvider, fLastGridCol, fLastGridRow);
 end;
 
@@ -4371,7 +4376,8 @@ var
   lFocusProvider: IRawElementProviderSimple;
   lRoot: IRawElementProviderFragmentRoot;
 begin
-  if (fProvider = nil) or not fProviderIsGrid or not TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+  if (fProvider = nil) or not fProviderIsGrid or TAccessibilityGridSelectionEvents.IsPaused(fControl) or
+    not TAccessibilityProviderEvents.ClientsAreListening(fApi) then
   begin
     Exit;
   end;
@@ -4686,7 +4692,8 @@ begin
     (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_SETFOCUS) and OwnsFocusWindow(GetFocus));
   lFocusBefore := 0;
   lPublishFocus := lIsFocusMessage and (not fProviderIsGrid or
-    (fProviderIsHostedGrid and not fHostedGridClickInProgress and (aMessage.Msg = WM_SETFOCUS)));
+    (fProviderIsHostedGrid and not fHostedGridClickInProgress and (aMessage.Msg = WM_SETFOCUS) and
+     not TAccessibilityGridSelectionEvents.IsPaused(fControl)));
   lPublishGroupEntry := False;
   if lIsFocusMessage then
   begin

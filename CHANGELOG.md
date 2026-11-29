@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 ### Fixed
+- MSAA reports a VCL action menu's focused item in the active menu or submenu. A toolbar button or closed menu item that retains its selection no longer claims keyboard focus.
+- UI Automation selects VCL string grid cells in a single move. VCL and opt-in TMS grid adapters report rejected selections and unavailable targets. TMS grids preserve synchronized selections and disjunct rows. In those configurations, a UIA request can call `OnCellChanging` twice. If either move is rejected, the adapter attempts to restore both grids and reports and logs a rollback failure.
 - Retained string grid providers clear their focus when another window takes it. MSAA reports the focused framework item, including the active action menu item, or falls back to the focused window. An unfocused subtree returns an empty result. UI Automation can move keyboard focus to an eligible hosted grid.
 
 ## 2026-11-24

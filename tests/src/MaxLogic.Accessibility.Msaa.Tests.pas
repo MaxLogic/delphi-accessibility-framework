@@ -83,9 +83,23 @@ type
     procedure MsaaFocusUsesDirectFocusedItemProvider;
     [Test]
     procedure MsaaFocusReturnsCurrentStringGridCell;
+    [Category('Msaa,A11Y195')]
+    [TestCase('Framework objects and active menus', 'Framework')]
+    [TestCase('Toolbar clicked then edit focused', 'Toolbar')]
+    [TestCase('Toolbar on inactive form', 'InactiveToolbar')]
+    [TestCase('Main menu with open submenu', 'Submenu')]
+    [TestCase('Closed main menu', 'ClosedMenu')]
+    [TestCase('Retained action root during destruction', 'Destroying')]
+    procedure MsaaFocusAgreesWithStateAcrossFrameworkObjects(const aScenario: string);
+    [Category('Msaa,A11Y218,A11Y218MenuEntry')]
+    [TestCase('Alt', 'Alt')]
+    [TestCase('F10', 'F10')]
+    [TestCase('Alt plus letter', 'Accelerator')]
+    [TestCase('Mouse click', 'Mouse')]
+    procedure MsaaMainMenuFocusEventMatchesImmediateState(const aInput: string);
     [Test]
-    [Category('A11Y195')]
-    procedure MsaaFocusAgreesWithStateAcrossFrameworkObjects;
+    [Category('Msaa,A11Y218,WindowRoots')]
+    procedure MsaaMainMenuSelectionLosesFocusBehindForegroundWindow;
     [Test]
     [Category('A11Y195')]
     procedure MsaaFocusDistinguishesUnfocusedLeafFromFocusedSelf;
@@ -127,10 +141,10 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
+  System.Actions, System.Classes, System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
-  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls,
-  Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
+  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
   AdvGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
@@ -141,11 +155,19 @@ const
   cQueueModalInvoke = WM_APP + $42;
 
 type
-  TMsaaFocusPopup = class(TCustomActionPopupMenu)
+  TMsaaFocusMainMenu = class(TActionMainMenuBar)
   public
     procedure Start;
+    procedure Stop;
+  end;
+
+  TMsaaFocusPopup = class(TCustomActionPopupMenu)
+  public
+    procedure Start(aRoot: TCustomActionMenuBar = nil);
     destructor Destroy; override;
   end;
+
+  TMsaaToolbarButtonAccess = class(TCustomButtonControl);
 
   TQueuedInvokeProbe = class(TComponent)
   private
@@ -1571,11 +1593,34 @@ begin
     'MSAA focus should use direct focused-item access before generic root GetFocus traversal.');
 end;
 
-procedure TMsaaFocusPopup.Start;
+procedure TMsaaFocusMainMenu.Start;
 begin
   RootMenu := Self;
   AutoFocus := False;
   InitMenuLoop;
+end;
+
+procedure TMsaaFocusMainMenu.Stop;
+begin
+  if PopupStack <> nil then
+  begin
+    InMenuLoop := False;
+    DoneMenuLoop;
+  end;
+end;
+
+procedure TMsaaFocusPopup.Start(aRoot: TCustomActionMenuBar);
+begin
+  AutoFocus := False;
+  if aRoot = nil then
+  begin
+    RootMenu := Self;
+    InitMenuLoop;
+  end else begin
+    RootMenu := aRoot;
+    InMenuLoop := True;
+    aRoot.PopupStack.Push(Self);
+  end;
 end;
 
 destructor TMsaaFocusPopup.Destroy;
@@ -1642,10 +1687,288 @@ begin
   Assert.AreEqual(lSelfFocused, MsaaChildIsFocused(aAccessible, CHILDID_SELF, aContext), aContext);
 end;
 
-procedure CheckActionMenuFocusInvariant;
+procedure CheckActionToolbarFocusInvariant(const aScenario: string);
+var
+  lAccessible: IAccessible;
+  lAction: TAction;
+  lBar: TActionToolBar;
+  lBarItem: TActionBarItem;
+  lEdit: TEdit;
+  lForm: TForm;
+  lManager: TActionManager;
+  lOtherForm: TForm;
+begin
+  lForm := TForm.Create(nil);
+  lOtherForm := nil;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lBar := TActionToolBar.Create(lForm);
+    lBar.Parent := lForm;
+    lManager := TActionManager.Create(lForm);
+    lBarItem := lManager.ActionBars.Add;
+    lBarItem.ActionBar := lBar;
+    lAction := TAction.Create(lForm);
+    lAction.ActionList := lManager;
+    lAction.Caption := 'Bold';
+    lAction.DisableIfNoHandler := False;
+    lBarItem.Items.Add.Action := lAction;
+    lBar.RecreateControls;
+    lForm.Show;
+
+    TAccessibilityManager.Install(Application);
+    TMsaaToolbarButtonAccess(lBar.ActionControls[0]).Click;
+    Application.ProcessMessages;
+    Winapi.Windows.SetFocus(lEdit.Handle);
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.IsTrue(lBar.ActionControls[0].Selected, 'The clicked toolbar button must retain its selection');
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lAccessible));
+    Assert.AreEqual('Bold', AccessibleName(lAccessible));
+    if aScenario = 'InactiveToolbar' then
+    begin
+      // Switch activation within this UI thread on a disconnected desktop.
+      lOtherForm := TForm.Create(nil);
+      lOtherForm.Show;
+      Winapi.Windows.SetFocus(lOtherForm.Handle);
+      Assert.AreEqual<HWND>(lOtherForm.Handle, GetActiveWindow, 'The toolbar form must lose activation');
+      Assert.AreEqual<HWND>(lOtherForm.Handle, GetFocus);
+    end;
+    CheckMsaaFocus(lAccessible, lBar.Handle, aScenario);
+    Assert.IsFalse(MsaaChildIsFocused(lAccessible, 1, aScenario));
+  finally
+    TAccessibilityManager.Uninstall;
+    lOtherForm.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure ConfigureMainMenuFixture(aForm: TForm; out aBar: TMsaaFocusMainMenu);
 var
   lAction: TAction;
-  lBar: TActionMainMenuBar;
+  lManager: TActionManager;
+  lMenu: TActionClientItem;
+  lBarItem: TActionBarItem;
+begin
+  aBar := TMsaaFocusMainMenu.Create(aForm);
+  aBar.Parent := aForm;
+  lManager := TActionManager.Create(aForm);
+  lBarItem := lManager.ActionBars.Add;
+  lBarItem.ActionBar := aBar;
+  lAction := TAction.Create(aForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&File';
+  lAction.DisableIfNoHandler := False;
+  lMenu := lBarItem.Items.Add;
+  lMenu.Action := lAction;
+  lAction := TAction.Create(aForm);
+  lAction.ActionList := lManager;
+  lAction.Caption := '&Open';
+  lAction.DisableIfNoHandler := False;
+  lMenu.Items.Add.Action := lAction;
+  aBar.RecreateControls;
+end;
+
+var
+  gMenuFocusWindow: HWND;
+  gMenuFocusEventCount: Integer;
+  gMenuEventState: HResult;
+  gMenuEventFocused: Boolean;
+  gMenuEventChild: Integer;
+
+procedure ObserveMainMenuFocus(aHook: THandle; aEvent: DWORD; aWindow: HWND; aObjectId, aChildId: Longint;
+  aThread, aEventTime: DWORD); stdcall;
+var
+  lAccessible: IAccessible;
+  lState: OleVariant;
+  lFocus: OleVariant;
+begin
+  if (aWindow <> gMenuFocusWindow) or (aObjectId <> Longint(OBJID_CLIENT)) or (aChildId <= 0) then
+  begin
+    Exit;
+  end;
+  Inc(gMenuFocusEventCount);
+  gMenuEventState := AccessibleObjectFromWindow(aWindow, OBJID_CLIENT, IID_IAccessible, lAccessible);
+  if gMenuEventState <> S_OK then
+  begin
+    Exit;
+  end;
+  gMenuEventState := lAccessible.Get_accState(aChildId, lState);
+  if gMenuEventState <> S_OK then
+  begin
+    Exit;
+  end;
+  gMenuEventFocused := (Integer(lState) and STATE_SYSTEM_FOCUSED) <> 0;
+  gMenuEventState := lAccessible.Get_accFocus(lFocus);
+  if (gMenuEventState = S_OK) and (VarType(lFocus) = varInteger) then
+  begin
+    gMenuEventChild := Integer(lFocus);
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaMainMenuFocusEventMatchesImmediateState(const aInput: string);
+var
+  lBar: TMsaaFocusMainMenu;
+  lEdit: TEdit;
+  lForm: TForm;
+  lHook: THandle;
+  lItem: TCustomActionControl;
+  lItemPoint: TPoint;
+  lMessage: TMsg;
+begin
+  lForm := TForm.Create(nil);
+  lHook := 0;
+  try
+    ConfigureMainMenuFixture(lForm, lBar);
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := 60;
+    lForm.Show;
+    lEdit.SetFocus;
+    Application.ProcessMessages;
+    TAccessibilityManager.Install(Application);
+    // Ensure this in-context test hook can query the adapter even if Windows invokes it first.
+    TAccessibilityManagerInternals.DispatchActionMenuFocus(lBar.Handle, 1);
+    gMenuFocusWindow := lBar.Handle;
+    gMenuFocusEventCount := 0;
+    gMenuEventState := E_UNEXPECTED;
+    gMenuEventFocused := False;
+    gMenuEventChild := 0;
+    lHook := SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, FindHInstance(@ObserveMainMenuFocus),
+      ObserveMainMenuFocus, GetCurrentProcessId, GetCurrentThreadId, WINEVENT_INCONTEXT);
+    Assert.IsTrue(lHook <> 0);
+    if aInput = 'Mouse' then
+    begin
+      lItem := lBar.ActionControls[0];
+      lItemPoint := Point(lItem.Left + lItem.Width div 2, lItem.Top + lItem.Height div 2);
+      SendMessage(lBar.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(lItemPoint.X, lItemPoint.Y));
+      SendMessage(lBar.Handle, WM_LBUTTONUP, 0, MakeLParam(lItemPoint.X, lItemPoint.Y));
+    end else if aInput = 'Accelerator' then
+    begin
+      SendMessage(lForm.Handle, WM_SYSCOMMAND, SC_KEYMENU, Ord('f'));
+    end else if aInput = 'F10' then
+    begin
+      DefWindowProc(lForm.Handle, WM_KEYDOWN, VK_F10, 1);
+      DefWindowProc(lForm.Handle, WM_KEYUP, VK_F10, LPARAM(Cardinal($C0000001)));
+    end else begin
+      DefWindowProc(lForm.Handle, WM_SYSKEYDOWN, VK_MENU, $20000001);
+      DefWindowProc(lForm.Handle, WM_SYSKEYUP, VK_MENU, LPARAM(Cardinal($C0000001)));
+    end;
+    Assert.IsFalse(lBar.InMenuLoop, 'VCL has not dispatched the posted menu entry');
+    Assert.AreEqual(1, gMenuFocusEventCount, 'The main menu item emitted a synchronous focus event');
+    Assert.AreEqual<HResult>(S_OK, gMenuEventState, 'accFocus HRESULT read inside the focus event');
+    Assert.IsTrue(gMenuEventFocused, 'The event target already has STATE_SYSTEM_FOCUSED');
+    Assert.AreEqual(1, gMenuEventChild, 'accFocus identifies the event target');
+  finally
+    if lHook <> 0 then
+    begin
+      UnhookWinEvent(lHook);
+    end;
+    if gMenuFocusWindow <> 0 then
+    begin
+      PeekMessage(lMessage, gMenuFocusWindow, CM_ENTERMENULOOP, CM_ENTERMENULOOP, PM_REMOVE);
+      PeekMessage(lMessage, gMenuFocusWindow, CM_ITEMCLICKED, CM_ITEMKEYED, PM_REMOVE);
+      gMenuFocusWindow := 0;
+    end;
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaMainMenuSelectionLosesFocusBehindForegroundWindow;
+var
+  lAccessible: IAccessible;
+  lBar: TMsaaFocusMainMenu;
+  lFocus: OleVariant;
+  lForm: TForm;
+  lForeground: HWND;
+  lMessageResult: DWORD_PTR;
+  lReady: TEvent;
+  lStop: TEvent;
+  lWorker: TThread;
+begin
+  lForm := TForm.Create(nil);
+  lReady := TEvent.Create(nil, True, False, '');
+  lStop := TEvent.Create(nil, True, False, '');
+  lForeground := 0;
+  lWorker := nil;
+  try
+    ConfigureMainMenuFixture(lForm, lBar);
+    lForm.Show;
+    Assert.IsTrue(SetForegroundWindow(lForm.Handle), 'This test requires the interactive desktop');
+    Assert.AreEqual<HWND>(lForm.Handle, GetForegroundWindow);
+    TAccessibilityManager.Install(Application);
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lAccessible));
+    CheckMsaaFocus(lAccessible, lBar.Handle, 'Foreground main menu', True, 1);
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      var
+        lMsg: TMsg;
+        lStopHandle: THandle;
+      begin
+        lStopHandle := lStop.Handle;
+        lForeground := CreateWindowEx(WS_EX_TOOLWINDOW, 'STATIC', 'Foreground test window',
+          WS_OVERLAPPEDWINDOW, 0, 0, 180, 100, 0, 0, HInstance, nil);
+        if lForeground <> 0 then
+        begin
+          ShowWindow(lForeground, SW_SHOWNOACTIVATE);
+        end;
+        lReady.SetEvent;
+        if lForeground <> 0 then
+        begin
+          try
+            while MsgWaitForMultipleObjects(1, lStopHandle, False, INFINITE, QS_ALLINPUT) = WAIT_OBJECT_0 + 1 do
+            begin
+              while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+              begin
+                DispatchMessage(lMsg);
+              end;
+            end;
+          finally
+            DestroyWindow(lForeground);
+          end;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lWorker.Start;
+    Assert.AreEqual(wrSignaled, lReady.WaitFor(3000));
+    Assert.IsTrue(lForeground <> 0, 'Create the foreground window on a separate input queue');
+    Assert.IsTrue(SetForegroundWindow(lForeground), 'Activate the separate input queue');
+    Assert.IsTrue(SendMessageTimeout(lForeground, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, @lMessageResult) <> 0);
+    SetActiveWindow(lForm.Handle);
+    Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
+    Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The background input queue has a locally active form');
+    lBar.CloseMenu;
+    lBar.Stop;
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
+    Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow);
+    Assert.IsTrue(lBar.InMenuLoop and lBar.ActionControls[0].Selected,
+      'Menu-loop and selection checks alone would still report the menu item focused');
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accFocus(lFocus));
+    Assert.IsFalse(MsaaChildIsFocused(lAccessible, 1, 'Background main menu item'));
+  finally
+    if lWorker <> nil then
+    begin
+      lStop.SetEvent;
+      lWorker.WaitFor;
+      lWorker.Free;
+    end;
+    lStop.Free;
+    lReady.Free;
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure CheckActionMenuFocusInvariant(const aScenario: string);
+var
+  lAction: TAction;
+  lBar: TMsaaFocusMainMenu;
   lBarItem: TActionBarItem;
   lEdit: TEdit;
   lForm: TForm;
@@ -1656,10 +1979,11 @@ var
   lPopupAccessible: IAccessible;
 begin
   lForm := TForm.Create(nil);
+  lBar := nil;
   try
     lEdit := TEdit.Create(lForm);
     lEdit.Parent := lForm;
-    lBar := TActionMainMenuBar.Create(lForm);
+    lBar := TMsaaFocusMainMenu.Create(lForm);
     lBar.Parent := lForm;
     lManager := TActionManager.Create(lForm);
     lBarItem := lManager.ActionBars.Add;
@@ -1686,15 +2010,54 @@ begin
     lPopup.ActionClient := lMenu;
     lPopup.HandleNeeded;
     lPopup.Visible := False;
-    lPopup.Start;
     TAccessibilityManager.Install(Application);
+    lBar.Start;
+    lBar.ActionControls[0].Selected := True;
+    Application.ProcessMessages;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    Assert.AreEqual<HRESULT>(S_OK,
+      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lMenuAccessible));
+    CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu with selected item', True, 1);
+    if aScenario = 'ClosedMenu' then
+    begin
+      lBar.CloseMenu;
+      Assert.IsFalse(lBar.ActionControls[0].Selected, 'VCL clears selection when it closes the menu');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Closed main menu');
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Closed main menu item'));
+      Exit;
+    end;
+    if aScenario = 'Destroying' then
+    begin
+      lBar.Stop;
+      lBar.Destroying;
+      Assert.IsTrue(IsWindow(lBar.Handle), 'The retained object must still have its HWND');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Main menu during destruction');
+      Exit;
+    end;
 
+    if aScenario = 'Submenu' then
+    begin
+      lPopup.Start(lBar);
+    end else begin
+      lBar.ActionControls[0].Selected := False;
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Deselected main menu item'));
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu after deselection');
+      lBar.Stop;
+      lPopup.Start;
+    end;
     lPopup.ActionControls[0].Selected := True;
     Application.ProcessMessages;
     Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
     Assert.AreEqual<HRESULT>(S_OK,
       AccessibleObjectFromWindow(lPopup.Handle, OBJID_CLIENT, IID_IAccessible, lPopupAccessible));
     CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup with first item selected', True, 1);
+    if aScenario = 'Submenu' then
+    begin
+      Assert.IsTrue(lBar.ActionControls[0].Selected, 'The parent item must remain selected');
+      CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Main menu while the submenu holds focus');
+      Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Selected main menu item with open submenu'));
+      Exit;
+    end;
     Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 2, 'Unselected second popup item'));
     lPopup.ActionControls[1].Selected := True;
     Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 1, 'Deselected first popup item'));
@@ -1703,21 +2066,15 @@ begin
     Assert.IsFalse(MsaaChildIsFocused(lPopupAccessible, 2, 'Deselected second popup item'));
     CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup after deselection');
 
-    lBar.ActionControls[0].Selected := True;
-    Application.ProcessMessages;
-    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
-    Assert.AreEqual<HRESULT>(S_OK,
-      AccessibleObjectFromWindow(lBar.Handle, OBJID_CLIENT, IID_IAccessible, lMenuAccessible));
-    CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu with selected item', True, 1);
-    lBar.ActionControls[0].Selected := False;
-    Assert.IsFalse(MsaaChildIsFocused(lMenuAccessible, 1, 'Deselected main menu item'));
-    CheckMsaaFocus(lMenuAccessible, lBar.Handle, 'Action main menu after deselection');
-
     TAccessibilityManager.Uninstall;
     CheckMsaaFocus(lPopupAccessible, 0, 'Disconnected retained action popup');
     CheckMsaaFocus(lMenuAccessible, 0, 'Disconnected retained action main menu');
   finally
     TAccessibilityManager.Uninstall;
+    if lBar <> nil then
+    begin
+      lBar.Stop;
+    end;
     lForm.Free;
   end;
 end;
@@ -1797,7 +2154,7 @@ begin
   CheckMsaaFocus(lAccessible, 0, aContext + ' after disconnect');
 end;
 
-procedure TAccessibilityMsaaTests.MsaaFocusAgreesWithStateAcrossFrameworkObjects;
+procedure TAccessibilityMsaaTests.MsaaFocusAgreesWithStateAcrossFrameworkObjects(const aScenario: string);
 var
   lAdvGrid: TAdvStringGrid;
   lButton: TButton;
@@ -1830,7 +2187,16 @@ var
   end;
 
 begin
-  CheckActionMenuFocusInvariant;
+  if (aScenario = 'Toolbar') or (aScenario = 'InactiveToolbar') then
+  begin
+    CheckActionToolbarFocusInvariant(aScenario);
+    Exit;
+  end;
+  CheckActionMenuFocusInvariant(aScenario);
+  if aScenario <> 'Framework' then
+  begin
+    Exit;
+  end;
   lForm := TForm.Create(nil);
   lKinds := TStringList.Create;
   try

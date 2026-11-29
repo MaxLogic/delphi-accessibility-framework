@@ -50,6 +50,12 @@ type
     class function WindowControlOwnsFocus(aControl: TWinControl): Boolean; static;
   end;
 
+  // Only the affected grids pause item publication during a multi-step selection.
+  TAccessibilityGridSelectionEvents = record
+    class function Pause(aGrid, aPeer: TWinControl): IInterface; static;
+    class function IsPaused(aGrid: TWinControl): Boolean; static;
+  end;
+
   // Internal lifecycle hooks for the accessibility manager.
   TAccessibilityVclInvokeDispatch = record
     class procedure RunUninstall(aUninstall: TThreadMethod); static;
@@ -77,6 +83,17 @@ type
   TAccessibilityVclCheckBoxAccess = class(TCustomCheckBox);
   TAccessibilityVclControlAccess = class(TControl);
   TAccessibilityListBoxAccess = class(TCustomListBox);
+  TAccessibilityStringGridAccess = class(TStringGrid);
+
+  TGridSelectionEventPause = class(TInterfacedObject)
+  private
+    fGrid: TWinControl;
+    fPeer: TWinControl;
+    fPrevious: TGridSelectionEventPause;
+  public
+    constructor Create(aGrid, aPeer: TWinControl);
+    destructor Destroy; override;
+  end;
 
   TVclAdapterRttiPropertyCache = class
   private
@@ -1421,6 +1438,48 @@ begin
   end;
 
   Result := True;
+end;
+
+threadvar
+  gGridSelectionEventPause: TGridSelectionEventPause;
+
+constructor TGridSelectionEventPause.Create(aGrid, aPeer: TWinControl);
+begin
+  inherited Create;
+  fGrid := aGrid;
+  fPeer := aPeer;
+  fPrevious := gGridSelectionEventPause;
+  gGridSelectionEventPause := Self;
+end;
+
+destructor TGridSelectionEventPause.Destroy;
+begin
+  gGridSelectionEventPause := fPrevious;
+  inherited;
+end;
+
+class function TAccessibilityGridSelectionEvents.Pause(aGrid, aPeer: TWinControl): IInterface;
+begin
+  Result := TGridSelectionEventPause.Create(aGrid, aPeer);
+end;
+
+class function TAccessibilityGridSelectionEvents.IsPaused(aGrid: TWinControl): Boolean;
+var
+  lPause: TGridSelectionEventPause;
+begin
+  if aGrid <> nil then
+  begin
+    lPause := gGridSelectionEventPause;
+    while lPause <> nil do
+    begin
+      if (lPause.fGrid = aGrid) or (lPause.fPeer = aGrid) then
+      begin
+        Exit(True);
+      end;
+      lPause := lPause.fPrevious;
+    end;
+  end;
+  Result := False;
 end;
 
 class function TAccessibilityVclAdapters.ControlActionIsReachable(aControl: TControl): Boolean;
@@ -5332,8 +5391,22 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  fGrid.Col := fCol;
-  fGrid.Row := fRow;
+  if (fGrid.Row = fRow) and (GridUsesRowSelection(fGrid) or (fGrid.Col = fCol)) then
+  begin
+    Exit(S_OK);
+  end;
+
+  // Col and Row each call FocusCell. Call it once with both requested coordinates
+  // so VCL evaluates OnSelectCell and updates the editor for a single move.
+  TAccessibilityStringGridAccess(fGrid).FocusCell(fCol, fRow, True);
+  if IsDisconnected or not IsVisibleCell then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if (fGrid.Row <> fRow) or (not GridUsesRowSelection(fGrid) and (fGrid.Col <> fCol)) then
+  begin
+    Exit(E_FAIL);
+  end;
   Result := S_OK;
 end;
 
@@ -5583,12 +5656,20 @@ end;
 
 function TAccessibilityStringGridRowProvider.SelectCore: HResult;
 begin
-  if IsDisconnected or (fGrid = nil) or not IsVisibleRow then
+  if IsDisconnected or not GridUsesRowSelection(fGrid) or not IsVisibleRow then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   fGrid.Row := fRow;
+  if IsDisconnected or not GridUsesRowSelection(fGrid) or not IsVisibleRow then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if fGrid.Row <> fRow then
+  begin
+    Exit(E_FAIL);
+  end;
   Result := S_OK;
 end;
 

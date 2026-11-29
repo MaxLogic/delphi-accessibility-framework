@@ -85,11 +85,12 @@ type
     function ProviderBoolProperty(aPropertyId: PROPERTYID; aDefault: Boolean): Boolean;
     function ProviderIntProperty(aPropertyId: PROPERTYID; aDefault: Integer): Integer;
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
+    function ResolveActionBar(out aWindow: HWND): TCustomActionBar;
     function RootAccess: IAccessibilityProviderRootAccess;
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
-    function TryGetLogicalFocus(out aChildId: Integer): Boolean;
+    function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
   public
@@ -334,20 +335,32 @@ end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;
 var
+  lWindow: HWND;
+begin
+  Result := ResolveActionBar(lWindow);
+end;
+
+function TAccessibilityMsaaProvider.ResolveActionBar(out aWindow: HWND): TCustomActionBar;
+var
   lControl: TWinControl;
-  lHwnd: HWND;
+  lWindow: HWND;
 begin
   Result := nil;
+  aWindow := 0;
   // The manager exposes the selected action-bar item as a window-root provider.
   if (fRootAccess = nil) or (fDirectAccess = nil) or
     (ProviderIntProperty(UIA_ControlTypePropertyId, 0) <> UIA_MenuItemControlTypeId) or
-    not fDirectAccess.TryGetNativeWindowHandle(lHwnd) or
-    (GetWindowThreadProcessId(lHwnd, nil) <> GetCurrentThreadId) then
+    not fDirectAccess.TryGetNativeWindowHandle(lWindow) then
   begin
     Exit;
   end;
 
-  lControl := FindControl(lHwnd);
+  aWindow := lWindow;
+  if GetWindowThreadProcessId(lWindow, nil) <> GetCurrentThreadId then
+  begin
+    Exit;
+  end;
+  lControl := FindControl(lWindow);
   if (lControl is TCustomActionBar) and not (csDestroying in lControl.ComponentState) then
   begin
     Result := TCustomActionBar(lControl);
@@ -846,14 +859,14 @@ begin
   Result := S_OK;
 end;
 
-function ActionBarItemState(aItem: TCustomActionControl): Integer;
+function ActionBarItemState(aItem: TCustomActionControl; aFocused: Boolean): Integer;
 begin
   Result := STATE_SYSTEM_NORMAL;
   if not aItem.Separator then
   begin
     Result := STATE_SYSTEM_FOCUSABLE;
   end;
-  if aItem.Selected then
+  if aFocused then
   begin
     Result := Result or STATE_SYSTEM_FOCUSED;
   end;
@@ -871,38 +884,83 @@ begin
   end;
 end;
 
-function TAccessibilityMsaaProvider.TryGetLogicalFocus(out aChildId: Integer): Boolean;
+function FocusedActionBarItem(aBar: TCustomActionBar; out aAllowNativeFocus: Boolean): TActionClientItem;
 var
-  i: Integer;
+  lActiveWindow: HWND;
+  lForegroundWindow: HWND;
+  lMenu: TActionMenuBarAccess;
+  lRootMenu: TCustomActionMenuBar;
+begin
+  Result := nil;
+  aAllowNativeFocus := False;
+  if aBar = nil then
+  begin
+    Exit;
+  end;
+
+  lActiveWindow := GetActiveWindow;
+  lForegroundWindow := GetForegroundWindow;
+  if (lActiveWindow = 0) or ((lForegroundWindow <> 0) and (lActiveWindow <> lForegroundWindow)) then
+  begin
+    Exit;
+  end;
+  aAllowNativeFocus := True;
+
+  if not (aBar is TCustomActionMenuBar) then
+  begin
+    Exit;
+  end;
+
+  lMenu := TActionMenuBarAccess(aBar);
+  if lMenu.InMenuLoop then
+  begin
+    lRootMenu := lMenu.RootMenu;
+    aAllowNativeFocus := (lRootMenu <> nil) and not (csDestroying in lRootMenu.ComponentState) and
+      lRootMenu.InMenuLoop and (lRootMenu.PopupStack <> nil) and (lRootMenu.PopupStack.Peek = lMenu);
+    if aAllowNativeFocus then
+    begin
+      Result := lMenu.Selected;
+    end;
+  end else if (aBar is TCustomActionMainMenuBar) and
+    (GetAncestor(lMenu.Handle, GA_ROOT) = lActiveWindow) then
+  begin
+    // VCL selects the main-menu item and fires its focus event before the menu loop begins.
+    // CloseMenu clears this selection when the loop exits.
+    Result := lMenu.Selected;
+  end;
+end;
+
+function TAccessibilityMsaaProvider.TryGetLogicalFocus(out aChildId: Integer;
+  out aAllowNativeFocus: Boolean): Boolean;
+var
   lBar: TCustomActionBar;
-  lItem: TCustomActionControl;
+  lFocusedItem: TActionClientItem;
+  lWindow: HWND;
 begin
   aChildId := CHILDID_SELF;
-  lBar := ActionBar;
-  if lBar = nil then
+  lBar := ResolveActionBar(lWindow);
+  if lWindow = 0 then
   begin
+    aAllowNativeFocus := True;
     Exit(ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False));
   end;
 
-  // Child state comes from the live VCL selection. The action menu root's
-  // stored UIA focus flag describes the last published selection.
-  for i := 0 to Pred(TActionBarAccess(lBar).ItemCount) do
+  // An action root can outlive its bar. Never reuse the last published focus flag.
+  lFocusedItem := FocusedActionBarItem(lBar, aAllowNativeFocus);
+  Result := lFocusedItem <> nil;
+  if Result then
   begin
-    lItem := lBar.ActionControls[i];
-    if (lItem <> nil) and lItem.Selected then
-    begin
-      aChildId := Succ(i);
-      Exit(True);
-    end;
+    aChildId := Succ(lFocusedItem.Index);
   end;
-  Result := False;
 end;
 
 function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarState: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lFocusChildId: Integer;
+  lFocusedItem: TActionClientItem;
   lIsDirectSelected: Boolean;
   lIsSelected: BOOL;
   lItem: TCustomActionControl;
@@ -920,7 +978,8 @@ begin
     begin
       Exit(E_INVALIDARG);
     end;
-    pvarState := ActionBarItemState(lItem);
+    lFocusedItem := FocusedActionBarItem(lItem.ActionBar, lAllowNativeFocus);
+    pvarState := ActionBarItemState(lItem, (lFocusedItem <> nil) and (lFocusedItem = lItem.ActionClient));
     Exit(S_OK);
   end;
 
@@ -937,8 +996,9 @@ begin
     lState := lState or STATE_SYSTEM_FOCUSABLE;
   end;
 
-  if TryGetLogicalFocus(lFocusChildId) or ((lDirectAccess <> nil) and
-    lDirectAccess.TryGetNativeWindowHandle(lWindow) and (lWindow <> 0) and (GetFocus = lWindow)) then
+  if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) or
+    (lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+    (lWindow <> 0) and (GetFocus = lWindow)) then
   begin
     lState := lState or STATE_SYSTEM_FOCUSED;
   end;
@@ -1026,6 +1086,7 @@ end;
 
 function TAccessibilityMsaaProvider.Get_accFocus(out pvarChild: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lFocus: IRawElementProviderFragment;
   lFocusChildId: Integer;
@@ -1052,14 +1113,15 @@ begin
     Exit(S_OK);
   end;
 
-  if TryGetLogicalFocus(lFocusChildId) then
+  if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) then
   begin
     pvarChild := lFocusChildId;
     Exit(S_OK);
   end;
 
   lDirectAccess := DirectAccess;
-  if (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and (lWindow <> 0) then
+  if lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+    (lWindow <> 0) then
   begin
     lFocusWindow := GetFocus;
     if lFocusWindow = lWindow then

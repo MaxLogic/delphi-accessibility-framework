@@ -8,6 +8,7 @@ uses
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
     rpProviderDisconnect);
+  TIdleTeardownTarget = (ittUninstall, ittControl, ittListener);
   TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
     ioInstallFormWithApplication);
   TNativeLabelInput = (nliLabeledEdit, nliEdit, nliEditableCombo, nliComboChild, nliListCombo,
@@ -322,6 +323,13 @@ type
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeDisconnectedChildPublishesNoPropertyChanges')]
     procedure RuntimeDisconnectedChildPublishesNoPropertyChanges;
+    [TestCase('Idle uninstall', 'ittUninstall,False')]
+    [TestCase('Timer uninstall', 'ittUninstall,True')]
+    [TestCase('Idle control destruction', 'ittControl,False')]
+    [TestCase('Timer control destruction', 'ittControl,True')]
+    [TestCase('Timer listener uninstall', 'ittListener,True')]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleCallbackTeardown')]
+    procedure RuntimeIdlePropertyCallbackCanRetireProvider(aTarget: TIdleTeardownTarget; aUseTimer: Boolean);
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeIdleReplacementAllowsReinstall')]
     procedure RuntimeIdleReplacementAllowsReinstall;
@@ -361,6 +369,10 @@ type
     [Test]
     [Category('AccessibilityManager,RuntimeGridMutation')]
     procedure RuntimeAdvStringGridShapeMutationReconcilesOnce;
+    [TestCase('Destroy later form', 'True')]
+    [TestCase('Activate later form', 'False')]
+    [Category('AccessibilityManager,RuntimeProviderHierarchy,IdleCallbackTeardown')]
+    procedure RuntimeIdleStructureCallbackCanChangeLaterForms(aDestroy: Boolean);
     [Test]
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeAddedControlJoinsProviderHierarchy')]
     procedure RuntimeAddedControlJoinsProviderHierarchy;
@@ -791,6 +803,8 @@ const
   cHaltDuringInstallChild = '--include:ManagerEventShutdownHaltChild';
   // The child calls Halt with this code from an adapter callout of Install(Application).
   cHaltDuringInstallExitCode = 93;
+  cIdlePropertyCallout = 'Property';
+  cIdleStructureCallout = 'Structure';
   cReentryCalloutDisconnect = 'Disconnect';
   cReentryCalloutMappingRelease = 'MappingRelease';
   cReentryWatchCapacity = 1024;
@@ -833,6 +847,7 @@ type
     ['{40F38FD9-3290-4894-A855-082E2884C0C1}']
     function ActionMenuMapping: IRawElementProviderSimple;
     procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
+    procedure SetIdleObserver(const aObserver: TManagerTestCallout);
     function ClientsAreListeningCalls: Integer;
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectCalls: Integer;
@@ -877,6 +892,7 @@ type
     fActionMenuMapping: IRawElementProviderSimple;
     fActionMenuDisconnectTarget: IRawElementProviderSimple;
     fCalloutObserver: TManagerTestCallout;
+    fIdleObserver: TManagerTestCallout;
     fOnActionMenuReentry: TProc;
     fWatchPoint: TActionMenuReentryPoint;
     fDisconnectCalls: Integer;
@@ -914,6 +930,7 @@ type
     function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
     procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
+    procedure SetIdleObserver(const aObserver: TManagerTestCallout);
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function DisconnectCalls: Integer;
@@ -3401,6 +3418,10 @@ begin
   fCalloutObserver := aObserver;
 end;
 
+procedure TManagerTestUiaApi.SetIdleObserver(const aObserver: TManagerTestCallout);
+begin
+  fIdleObserver := aObserver;
+end;
 function TManagerTestUiaApi.DisconnectCalls: Integer;
 begin
   Result := fDisconnectCalls;
@@ -3578,6 +3599,10 @@ begin
   fLastPropertyChangedPropertyId := aPropertyId;
   fLastPropertyChangedOldValue := aOldValue;
   fLastPropertyChangedNewValue := aNewValue;
+  if Assigned(fIdleObserver) then
+  begin
+    fIdleObserver(cIdlePropertyCallout, 0, aProvider);
+  end;
   Result := S_OK;
 end;
 
@@ -3607,6 +3632,10 @@ begin
   Inc(fStructureChangedCalls);
   fLastStructureChangeProvider := aProvider;
   fLastStructureChangeType := aStructureChangeType;
+  if Assigned(fIdleObserver) then
+  begin
+    fIdleObserver(cIdleStructureCallout, 0, aProvider);
+  end;
   Result := S_OK;
 end;
 
@@ -8967,6 +8996,247 @@ begin
   Application.OnIdle(Application, lDone);
 end;
 
+procedure DispatchIdleMaintenanceTimer;
+const
+  cWatchdogMs = 5000;
+  cWatchdogId = $A191;
+var
+  lMessage: TMsg;
+  lWatchdog: UIntPtr;
+  lWindow: HWND;
+begin
+  lWindow := TAccessibilityManagerInternals.ListMaintenanceWindow;
+  Assert.IsTrue(lWindow <> 0, 'Installation must create the maintenance window.');
+  // A second timer bounds the wait without consuming any other window's timer messages.
+  lWatchdog := SetTimer(lWindow, cWatchdogId, cWatchdogMs, nil);
+  Assert.IsTrue(lWatchdog <> 0, 'Could not arm the test watchdog.');
+  try
+    Assert.IsTrue(Integer(GetMessage(lMessage, lWindow, WM_TIMER, WM_TIMER)) > 0);
+    Assert.IsTrue(lMessage.wParam <> lWatchdog, 'Native list navigation did not arm maintenance.');
+    DispatchMessage(lMessage); //PALOFF WARN44 dispatch result is irrelevant to observing the callback
+  finally
+    KillTimer(lWindow, lWatchdog); //PALOFF WARN44 the test watchdog is no longer needed
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdlePropertyCallbackCanRetireProvider(aTarget: TIdleTeardownTarget;
+  aUseTimer: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lCallsBefore: Integer;
+  lChildHook: TComponent;
+  lEdit: TEdit;
+  lForm: TForm;
+  lFormHook: TComponent;
+  lHookHeld: Boolean;
+  lHookProbe: TActionMenuHookLifetimeProbe;
+  lList: TListBox;
+  lOriginal: TWndMethod;
+  lRoot: IRawElementProviderSimple;
+  lTeardown: TProc;
+  lToreDown: Boolean;
+  lWinCallsAtReturn: Integer;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+  lHookProbe := TActionMenuHookLifetimeProbe.Create(nil);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Text := 'Initial value';
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Items.Add('First');
+    lList.Items.Add('Second');
+    lForm.HandleNeeded;
+    lEdit.HandleNeeded;
+    lList.HandleNeeded;
+    lList.ItemIndex := 0;
+    lOriginal := lForm.WindowProc;
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityManagerInternals.ReadInstalledWindowHooks(lForm, nil, lFormHook, lChildHook);
+    Assert.IsTrue(lFormHook <> nil);
+    lHookProbe.Watch(lFormHook);
+    lHookHeld := False;
+    lToreDown := False;
+    lWinCallsAtReturn := -1;
+    lTeardown :=
+      procedure
+      begin
+        if lToreDown then
+        begin
+          Exit;
+        end;
+        lToreDown := True;
+        if aTarget = ittControl then
+        begin
+          FreeAndNil(lEdit);
+        end else begin
+          TAccessibilityManager.Uninstall;
+        end;
+        lWinCallsAtReturn := lWinEvents.CallCount;
+        lHookHeld := lHookProbe.Hook <> nil;
+      end;
+
+    lEdit.Hint := 'Updated hint';
+    lEdit.Text := 'Updated value';
+    if aUseTimer then
+    begin
+      lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    end;
+    lCallsBefore := lApi.PropertyChangedCalls;
+    if aTarget = ittListener then
+    begin
+      lApi.WatchActionMenu(0, rpListener, lTeardown);
+    end else begin
+      lApi.SetIdleObserver(
+        procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+        begin
+          if aKind = cIdlePropertyCallout then
+          begin
+            lTeardown;
+          end;
+        end);
+    end;
+    if aUseTimer then
+    begin
+      DispatchIdleMaintenanceTimer;
+    end else begin
+      DispatchApplicationIdle;
+    end;
+
+    Assert.IsTrue(lToreDown, 'The synchronization callout must run.');
+    Assert.IsTrue(lHookHeld, 'The current form hook must outlive the callback.');
+    if aTarget = ittControl then
+    begin
+      Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+      Assert.AreEqual(0, lHookProbe.ReleaseCount);
+    end else begin
+      Assert.IsFalse(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+      Assert.IsTrue((TMethod(lOriginal).Code = TMethod(lForm.WindowProc).Code) and
+        (TMethod(lOriginal).Data = TMethod(lForm.WindowProc).Data));
+      Assert.AreEqual(1, lHookProbe.ReleaseCount, 'Release the detached hook once its pass ends.');
+    end;
+    Assert.AreEqual(lWinCallsAtReturn, lWinEvents.CallCount, 'Do not publish a WinEvent after teardown.');
+    if aTarget = ittListener then
+    begin
+      Assert.AreEqual(lCallsBefore, lApi.PropertyChangedCalls, 'Do not raise UIA after listener lookup retires the hook.');
+    end else begin
+      Assert.AreEqual(lCallsBefore + 1, lApi.PropertyChangedCalls, 'Stop at the property event that runs teardown.');
+    end;
+
+    lApi.SetIdleObserver(nil);
+    lApi.WatchActionMenu(0, rpListener, nil);
+    lApi.ResetClientsAreListeningCalls;
+    TAccessibilityProviderEvents.BeginEventBatch;
+    try
+      Assert.IsTrue(TAccessibilityProviderEvents.ClientsAreListening(lApi));
+      Assert.AreEqual(1, lApi.ClientsAreListeningCalls, 'The next batch must query its own listener state.');
+    finally
+      TAccessibilityProviderEvents.EndEventBatch;
+    end;
+  finally
+    lApi.SetIdleObserver(nil);
+    lApi.WatchActionMenu(0, rpListener, nil);
+    lForm.Free;
+    lHookProbe.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdleStructureCallbackCanChangeLaterForms(aDestroy: Boolean);
+var
+  lActivated: Boolean;
+  lApi: IManagerTestUiaApi;
+  lFirst: TForm;
+  lFirstRoot: IRawElementProviderSimple;
+  lLater: TForm;
+  lLaterRoot: IRawElementProviderSimple;
+  lSurvivor: TForm;
+  lSurvivorRoot: IRawElementProviderSimple;
+  lStructureEvents: TList<IRawElementProviderSimple>;
+
+  procedure AddLabel(aForm: TForm);
+  var
+    lLabel: TLabel;
+  begin
+    lLabel := TLabel.Create(aForm);
+    lLabel.Caption := 'Added at runtime';
+    lLabel.Parent := aForm;
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lStructureEvents := TList<IRawElementProviderSimple>.Create;
+  lFirst := TForm.Create(nil);
+  lLater := TForm.Create(nil);
+  lSurvivor := TForm.Create(nil);
+  try
+    lFirst.HandleNeeded;
+    lLater.HandleNeeded;
+    lSurvivor.HandleNeeded;
+    TAccessibilityManager.Install(lFirst);
+    TAccessibilityManager.Install(lLater);
+    TAccessibilityManager.Install(lSurvivor);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lFirst, lFirstRoot));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lLater, lLaterRoot));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lSurvivor, lSurvivorRoot));
+    AddLabel(lFirst);
+    AddLabel(lLater);
+    AddLabel(lSurvivor);
+
+    lActivated := False;
+    lApi.SetIdleObserver(
+      procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+      begin
+        if aKind <> cIdleStructureCallout then
+        begin
+          Exit;
+        end;
+        lStructureEvents.Add(aProvider);
+        if (aProvider = lFirstRoot) and (lStructureEvents.Count = 1) then
+        begin
+          if aDestroy then
+          begin
+            FreeAndNil(lLater);
+          end else begin
+            lActivated := lLater.SetFocusedControl(lLater) and (Screen.CustomForms[0] = lLater);
+          end;
+        end;
+      end);
+    DispatchApplicationIdle;
+    if aDestroy then
+    begin
+      Assert.IsTrue(lLater = nil);
+      Assert.AreEqual<NativeInt>(2, lStructureEvents.Count);
+      Assert.IsFalse(lStructureEvents.Contains(lLaterRoot), 'Skip the retired registration.');
+    end else begin
+      Assert.IsTrue(lActivated, 'Activation must move the later form to the front of Screen.CustomForms.');
+      Assert.AreEqual<NativeInt>(3, lStructureEvents.Count);
+      Assert.IsTrue(lStructureEvents.Contains(lLaterRoot), 'Visit the reordered form once.');
+    end;
+    Assert.IsTrue(lStructureEvents[0] = lFirstRoot);
+    Assert.IsTrue(lStructureEvents.Last = lSurvivorRoot, 'Finish the surviving form in the same pass.');
+    DispatchApplicationIdle;
+    Assert.AreEqual<NativeInt>(3 - Ord(aDestroy), lStructureEvents.Count, 'Do not repeat any completed reconciliation.');
+  finally
+    lApi.SetIdleObserver(nil);
+    lSurvivor.Free;
+    lLater.Free;
+    lFirst.Free;
+    lStructureEvents.Free;
+    ResetManager;
+  end;
+end;
 procedure TAccessibilityManagerTests.ApplicationDiscoversActiveFormUnderReplacement(aForward: Boolean);
 var
   lCallsBefore: Integer;

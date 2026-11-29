@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-29
+### Changed
+- Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
+
+### Fixed
+- Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
+
 ## 2026-11-24
 ### Fixed
 - UI Automation can retrieve the focused cell or row in a VCL string grid and follow focus into and out of its in-place editor. The opt-in TMS string grid adapter also exposes its focused cell. Hosted grids publish focus for the current item on keyboard and mouse entry and avoid a second announcement on navigation. A click within the focused grid announces the new current item. The grid itself receives focus when the current item cannot be exposed.

@@ -37,7 +37,23 @@ type
     [Test]
     procedure TextEditProviderExposesEditTypeAndTextHintHelp;
     [Test]
-    procedure TextEditValueFallsBackToTextHintWhenEmpty;
+    [Category('VclAdapters,A11y190')]
+    procedure EmptyEditValueKeepsTextHintInHelpText;
+    [Test]
+    [Category('VclAdapters,A11y190')]
+    procedure MaskedEditProviderProtectsLiveNameAndValue;
+    [Test]
+    [Category('VclAdapters,A11y190,A11y190Anonymous')]
+    procedure InitiallyMaskedAnonymousEditKeepsItsProvider;
+    [Test]
+    [Category('VclAdapters,A11y190')]
+    procedure EditValuesRoundTripVerbatim;
+    [Category('VclAdapters,A11y190')]
+    [TestCase('Read only', 'readonly')]
+    [TestCase('Disabled', 'disabled')]
+    [TestCase('Disabled ancestor', 'ancestor')]
+    [TestCase('Disabled native form', 'native')]
+    procedure EditSetValueRejectsIneligibleWrites(const aState: string);
     [Test]
     procedure TabSheetProviderBoundsMatchPageControlTabHeader;
     [Test]
@@ -2933,7 +2949,168 @@ begin
   end;
 end;
 
-procedure TAccessibilityVclAdaptersTests.TextEditValueFallsBackToTextHintWhenEmpty;
+procedure TAccessibilityVclAdaptersTests.MaskedEditProviderProtectsLiveNameAndValue;
+const
+  cMarker = 'SyntheticMaskedEditMarker';
+var
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lExpected: string;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lExpected := '';
+  if lExposed then
+  begin
+    lExpected := cMarker;
+  end;
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Name := 'ProtectedEdit';
+    lEdit.Parent := lForm;
+    lEdit.Text := cMarker;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(ControlProvider(lRoot, lEdit), IRawElementProviderFragment, lFragment));
+    Assert.AreEqual(cMarker, ValuePatternText(lFragment));
+
+    lEdit.PasswordChar := '*';
+    Assert.AreEqual(lExpected, ValuePatternText(lFragment));
+    Assert.IsTrue(ProviderBoolProperty(lFragment, UIA_IsPasswordPropertyId));
+    Assert.AreEqual(lExpected, ProviderStringProperty(lFragment, UIA_ValueValuePropertyId));
+    Assert.AreEqual(lExposed, Pos(cMarker, ProviderStringProperty(lFragment, UIA_NamePropertyId)) > 0);
+
+    lEdit.PasswordChar := #0;
+    lEdit.HandleNeeded;
+    SendMessage(lEdit.Handle, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual(lExpected, ValuePatternText(lFragment));
+    Assert.IsTrue(ProviderBoolProperty(lFragment, UIA_IsPasswordPropertyId));
+    SendMessage(lEdit.Handle, EM_SETPASSWORDCHAR, 0, 0);
+    Assert.AreEqual(cMarker, ValuePatternText(lFragment));
+    Assert.IsFalse(ProviderBoolProperty(lFragment, UIA_IsPasswordPropertyId));
+    Assert.AreEqual(cMarker, ProviderStringProperty(lFragment, UIA_NamePropertyId));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.InitiallyMaskedAnonymousEditKeepsItsProvider;
+const
+  cMarker = 'SyntheticInitiallyMaskedMarker';
+var
+  lEdit: TEdit;
+  lExpected: string;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lExpected := '';
+  if TAccessibilityEditProtection.ProcessAllowsReadback then
+  begin
+    lExpected := cMarker;
+  end;
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cMarker;
+    Assert.IsFalse(lEdit.HandleAllocated);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(ControlProvider(lRoot, lEdit), IRawElementProviderFragment, lFragment));
+    Assert.IsTrue(ProviderBoolProperty(lFragment, UIA_IsPasswordPropertyId));
+    Assert.AreEqual(lExpected, ValuePatternText(lFragment));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.EditValuesRoundTripVerbatim;
+const
+  cText = ' R&D team ';
+  cWhitespace = '   ';
+  cMultiline = ' R&D ' + #13#10 + ' team ';
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lMemo: TMemo;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Name := 'RawEdit';
+    lEdit.Parent := lForm;
+    lEdit.TextHint := 'Prompt';
+    lMemo := TMemo.Create(lForm);
+    lMemo.Name := 'RawMemo';
+    lMemo.Parent := lForm;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+
+    Assert.IsTrue(Supports(ControlProvider(lRoot, lEdit), IRawElementProviderFragment, lFragment));
+    Assert.AreEqual(S_OK, ValuePattern(lFragment).SetValue(PWideChar(cText)));
+    Assert.AreEqual(cText, lEdit.Text);
+    Assert.AreEqual(cText, ValuePatternText(lFragment));
+    lEdit.Text := cWhitespace;
+    Assert.AreEqual(cWhitespace, ValuePatternText(lFragment));
+
+    Assert.IsTrue(Supports(ControlProvider(lRoot, lMemo), IRawElementProviderFragment, lFragment));
+    Assert.AreEqual(S_OK, ValuePattern(lFragment).SetValue(PWideChar(cMultiline)));
+    Assert.AreEqual(cMultiline, lMemo.Text);
+    Assert.AreEqual(cMultiline, ValuePatternText(lFragment));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.EditSetValueRejectsIneligibleWrites(const aState: string);
+var
+  lEdit: TEdit;
+  lExpected: HRESULT;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lPanel: TPanel;
+  lReadOnly: BOOL;
+  lRoot: IAccessibilityProviderNode;
+  lStatus: HRESULT;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lPanel;
+    lEdit.Text := 'before';
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(ControlProvider(lRoot, lEdit), IRawElementProviderFragment, lFragment));
+    lEdit.ReadOnly := aState = 'readonly';
+    lEdit.Enabled := aState <> 'disabled';
+    lPanel.Enabled := aState <> 'ancestor';
+    if aState = 'native' then
+    begin
+      EnableWindow(lForm.Handle, False);
+    end;
+    lExpected := UIA_E_ELEMENTNOTENABLED;
+    if lEdit.ReadOnly then
+    begin
+      lExpected := UIA_E_INVALIDOPERATION;
+    end;
+
+    lStatus := ValuePattern(lFragment).SetValue('after');
+    Assert.AreEqual('before', lEdit.Text);
+    Assert.AreEqual(lExpected, lStatus);
+    Assert.AreEqual(aState = 'readonly', ProviderBoolProperty(lFragment, UIA_IsEnabledPropertyId));
+    Assert.AreEqual(S_OK, ValuePattern(lFragment).Get_IsReadOnly(lReadOnly));
+    Assert.IsTrue(lReadOnly);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.EmptyEditValueKeepsTextHintInHelpText;
 var
   lEdit: TEdit;
   lEditFragment: IRawElementProviderFragment;
@@ -2958,7 +3135,8 @@ begin
 
     Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lEditFragment));
     Assert.IsNotNull(lEditFragment);
-    Assert.AreEqual('customer, order, or finding', ValuePatternText(lEditFragment));
+    Assert.AreEqual('', ValuePatternText(lEditFragment));
+    Assert.AreEqual('customer, order, or finding', ProviderStringProperty(lEditFragment, UIA_HelpTextPropertyId));
   finally
     lForm.Free;
   end;

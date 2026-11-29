@@ -30,6 +30,9 @@ type
     [Test]
     procedure LogFileIsBoundedAndReportsDroppedRecords;
     [Test]
+    [Category('A11y190BoundaryLogging')]
+    procedure BoundaryDiagnosticOmitsApplicationExceptionMessage;
+    [Test]
     procedure LogFileWritesRunOnBackgroundThread;
     [Test]
     procedure QueueOverflowDropsRecordsWithoutWaitingForWriter;
@@ -767,9 +770,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.AreEqual(S_OK, lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lGridFragment));
@@ -816,9 +819,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -862,9 +865,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -910,9 +913,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -996,9 +999,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
     Assert.AreEqual(S_OK, lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lGridFragment));
@@ -1479,6 +1482,32 @@ begin
   finally
     CloseHandle(lProcess.hThread);
     CloseHandle(lProcess.hProcess);
+  end;
+end;
+
+procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticOmitsApplicationExceptionMessage;
+const
+  cProtectedText = 'masked-edit-value-in-application-error';
+var
+  lLogFile: string;
+  lLogText: string;
+begin
+  lLogFile := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lLogFile);
+    try
+      raise EInvalidOperation.Create(cProtectedText);
+    except
+      TAccessibilityDiagnostics.LogBoundaryException('UIA SetValue', ExceptObject);
+    end;
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    lLogText := ReadSharedLogText(lLogFile);
+    Assert.Contains(lLogText, 'UIA SetValue');
+    Assert.Contains(lLogText, 'EInvalidOperation');
+    Assert.IsFalse(lLogText.Contains(cProtectedText), 'A boundary diagnostic disclosed the application error text.');
+  finally
+    TAccessibilityDiagnostics.Disable;
+    TFile.Delete(lLogFile);
   end;
 end;
 

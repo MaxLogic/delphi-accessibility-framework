@@ -85,14 +85,14 @@ type
     function ProviderBoolProperty(aPropertyId: PROPERTYID; aDefault: Boolean): Boolean;
     function ProviderIntProperty(aPropertyId: PROPERTYID; aDefault: Integer): Integer;
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
+    function ResolveActionBar(out aWindow: HWND): TCustomActionBar;
     function RootAccess: IAccessibilityProviderRootAccess;
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
+    function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
-  protected
-    function HasKeyboardFocus: Boolean; virtual;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
@@ -128,19 +128,10 @@ type
 
   // The MSAA proxy uses this HWND to recognize the grid already present in the UIA tree.
   TAccessibilityHostedMsaaProvider = class(TAccessibilityMsaaProvider, IOleWindow)
-  protected
-    function HasKeyboardFocus: Boolean; override;
   public
     function GetWindow(out aWindow: HWND): HResult; stdcall;
     function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
   end;
-
-function TAccessibilityHostedMsaaProvider.HasKeyboardFocus: Boolean;
-var
-  lWindow: HWND;
-begin
-  Result := (GetWindow(lWindow) = S_OK) and (lWindow <> 0) and (GetFocus = lWindow);
-end;
 
 function TAccessibilityHostedMsaaProvider.GetWindow(out aWindow: HWND): HResult;
 var
@@ -351,20 +342,32 @@ end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;
 var
+  lWindow: HWND;
+begin
+  Result := ResolveActionBar(lWindow);
+end;
+
+function TAccessibilityMsaaProvider.ResolveActionBar(out aWindow: HWND): TCustomActionBar;
+var
   lControl: TWinControl;
-  lHwnd: HWND;
+  lWindow: HWND;
 begin
   Result := nil;
+  aWindow := 0;
   // The manager exposes the selected action-bar item as a window-root provider.
   if (fRootAccess = nil) or (fDirectAccess = nil) or
     (ProviderIntProperty(UIA_ControlTypePropertyId, 0) <> UIA_MenuItemControlTypeId) or
-    not fDirectAccess.TryGetNativeWindowHandle(lHwnd) or
-    (GetWindowThreadProcessId(lHwnd, nil) <> GetCurrentThreadId) then
+    not fDirectAccess.TryGetNativeWindowHandle(lWindow) then
   begin
     Exit;
   end;
 
-  lControl := FindControl(lHwnd);
+  aWindow := lWindow;
+  if GetWindowThreadProcessId(lWindow, nil) <> GetCurrentThreadId then
+  begin
+    Exit;
+  end;
+  lControl := FindControl(lWindow);
   if (lControl is TCustomActionBar) and not (csDestroying in lControl.ComponentState) then
   begin
     Result := TCustomActionBar(lControl);
@@ -949,14 +952,14 @@ begin
   end;
 end;
 
-function ActionBarItemState(aItem: TCustomActionControl): Integer;
+function ActionBarItemState(aItem: TCustomActionControl; aFocused: Boolean): Integer;
 begin
   Result := STATE_SYSTEM_NORMAL;
   if not aItem.Separator then
   begin
     Result := STATE_SYSTEM_FOCUSABLE;
   end;
-  if aItem.Selected then
+  if aFocused then
   begin
     Result := Result or STATE_SYSTEM_FOCUSED;
   end;
@@ -974,17 +977,87 @@ begin
   end;
 end;
 
-function TAccessibilityMsaaProvider.HasKeyboardFocus: Boolean;
+function FocusedActionBarItem(aBar: TCustomActionBar; out aAllowNativeFocus: Boolean): TActionClientItem;
+var
+  lActiveWindow: HWND;
+  lForegroundWindow: HWND;
+  lMenu: TCustomActionMenuBar;
+  lRootMenu: TCustomActionMenuBar;
 begin
-  Result := ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False);
+  Result := nil;
+  aAllowNativeFocus := False;
+  if aBar = nil then
+  begin
+    Exit;
+  end;
+
+  lActiveWindow := GetActiveWindow;
+  lForegroundWindow := GetForegroundWindow;
+  if (lActiveWindow = 0) or ((lForegroundWindow <> 0) and (lActiveWindow <> lForegroundWindow)) then
+  begin
+    Exit;
+  end;
+  aAllowNativeFocus := True;
+
+  if not (aBar is TCustomActionMenuBar) then
+  begin
+    Exit;
+  end;
+
+  lMenu := aBar as TCustomActionMenuBar;
+  if lMenu.InMenuLoop then
+  begin
+    lRootMenu := lMenu.RootMenu;
+    aAllowNativeFocus := (lRootMenu <> nil) and not (csDestroying in lRootMenu.ComponentState) and
+      lRootMenu.InMenuLoop and (lRootMenu.PopupStack <> nil) and (lRootMenu.PopupStack.Peek = lMenu);
+    if aAllowNativeFocus then
+    begin
+      Result := TActionMenuBarAccess(lMenu).Selected; //PALOFF STWA6 access class preserves the runtime type
+    end;
+  end else if (aBar is TCustomActionMainMenuBar) and
+    (GetAncestor(lMenu.Handle, GA_ROOT) = lActiveWindow) then
+  begin
+    // VCL selects the main-menu item and fires its focus event before the menu loop begins.
+    // CloseMenu clears this selection when the loop exits.
+    Result := TActionMenuBarAccess(lMenu).Selected; //PALOFF STWA6 access class preserves the runtime type
+  end;
+end;
+
+function TAccessibilityMsaaProvider.TryGetLogicalFocus(out aChildId: Integer;
+  out aAllowNativeFocus: Boolean): Boolean;
+var
+  lBar: TCustomActionBar;
+  lFocusedItem: TActionClientItem;
+  lWindow: HWND;
+begin
+  aChildId := CHILDID_SELF;
+  lBar := ResolveActionBar(lWindow);
+  if lWindow = 0 then
+  begin
+    aAllowNativeFocus := True;
+    Exit(ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False));
+  end;
+
+  // An action root can outlive its bar. Never reuse the last published focus flag.
+  lFocusedItem := FocusedActionBarItem(lBar, aAllowNativeFocus);
+  Result := lFocusedItem <> nil;
+  if Result then
+  begin
+    aChildId := Succ(lFocusedItem.Index);
+  end;
 end;
 
 function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarState: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lDirectPassword: Integer;
+  lFocusChildId: Integer;
+  lFocusedItem: TActionClientItem;
   lHasToggleState: Boolean;
   lIsDirectSelected: Boolean;
+  lIsPassword: Boolean;
   lIsSelected: BOOL;
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
@@ -992,6 +1065,7 @@ var
   lToggleProvider: IToggleProvider;
   lToggleState: ToggleState;
   lPreviousFailures: NativeUInt;
+  lWindow: HWND;
 begin
   try
     pvarState := Unassigned;
@@ -1002,13 +1076,26 @@ begin
       begin
         Exit(E_INVALIDARG);
       end;
-      pvarState := ActionBarItemState(lItem);
+      lFocusedItem := FocusedActionBarItem(lItem.ActionBar, lAllowNativeFocus);
+      pvarState := ActionBarItemState(lItem, (lFocusedItem <> nil) and (lFocusedItem = lItem.ActionClient));
       Exit(S_OK);
     end;
 
     lState := STATE_SYSTEM_NORMAL;
     lDirectAccess := DirectAccess;
     lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
+    if lDirectAccess <> nil then
+    begin
+      lIsPassword := lDirectAccess.TryGetIntegerProperty(UIA_IsPasswordPropertyId, lDirectPassword) and
+        (lDirectPassword <> 0);
+    end else begin
+      lIsPassword := (lControlType = UIA_EditControlTypeId) and ProviderBoolProperty(UIA_IsPasswordPropertyId, False);
+    end;
+    if lIsPassword then
+    begin
+      lState := lState or STATE_SYSTEM_PROTECTED;
+    end;
+
     if not ProviderBoolProperty(UIA_IsEnabledPropertyId, True) then
     begin
       lState := lState or STATE_SYSTEM_UNAVAILABLE;
@@ -1019,7 +1106,9 @@ begin
       lState := lState or STATE_SYSTEM_FOCUSABLE;
     end;
 
-    if HasKeyboardFocus then
+    if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) or
+      (lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+      (lWindow <> 0) and (GetFocus = lWindow)) then
     begin
       lState := lState or STATE_SYSTEM_FOCUSED;
     end;
@@ -1131,15 +1220,21 @@ end;
 
 function TAccessibilityMsaaProvider.Get_accFocus(out pvarChild: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
+  lDirectAccess: IAccessibilityProviderDirectAccess;
   lFocus: IRawElementProviderFragment;
+  lFocusChildId: Integer;
   lFocusedItems: IAccessibilityFocusedItemProvider;
   lFocusName: string;
   lFocusProvider: IRawElementProviderSimple;
-  lRoot: IRawElementProviderFragmentRoot;
+  lFocusWindow: HWND;
+  lNativeFocus: IAccessible;
   lPreviousFailures: NativeUInt;
+  lRoot: IRawElementProviderFragmentRoot;
+  lWindow: HWND;
 begin
   try
-    pvarChild := CHILDID_SELF;
+    pvarChild := Unassigned;
     if (fProvider <> nil) and Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
       lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName) and (lFocusProvider <> nil) then
     begin
@@ -1153,9 +1248,42 @@ begin
         lPreviousFailures, 'MSAA GetFocus', True) and (lFocus <> nil) then
     begin
       pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple));
+      Exit(S_OK);
     end;
 
-    Result := S_OK;
+    if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) then
+    begin
+      pvarChild := lFocusChildId;
+      Exit(S_OK);
+    end;
+
+    lDirectAccess := DirectAccess;
+    if lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+      (lWindow <> 0) then
+    begin
+      lFocusWindow := GetFocus;
+      if lFocusWindow = lWindow then
+      begin
+        pvarChild := CHILDID_SELF;
+        Exit(S_OK);
+      end;
+
+      if (lFocusWindow <> 0) and IsChild(lWindow, lFocusWindow) then
+      begin
+        // Match the standard MSAA client object's fallback for a focused descendant HWND.
+        Result := AccessibleObjectFromWindow(lFocusWindow, OBJID_WINDOW, IID_IAccessible, lNativeFocus);
+        if Result = S_OK then
+        begin
+          if lNativeFocus = nil then
+          begin
+            Exit(E_FAIL);
+          end;
+          pvarChild := DispatchVariant(lNativeFocus);
+        end;
+        Exit;
+      end;
+    end;
+    Result := S_FALSE;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
     TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accFocus', ExceptObject);

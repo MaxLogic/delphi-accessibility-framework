@@ -2,12 +2,19 @@
 
 ## 2026-11-29
 ### Changed
+- Masked text is hidden by default in framework UI Automation, MSAA, change events, tooltips announced by the framework, and the agent bridge. This includes composite controls that forward the text of a masked child edit and the bridge’s selected text for a masked combo box. `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT=1` or `true` enables process-wide readback when the framework loads. A full bridge request with `"includeMaskedText":true` exposes the value in that response. Either option can disclose passwords to clients or output logs.
+- Framework edit Value reflects the exact control text, including empty text and significant whitespace. `TextHint` remains in HelpText. Bridge append preserves the original text. Framework UI Automation rejects writes to read-only edits. Framework UI Automation and MSAA report edits and combo boxes disabled by an ancestor as disabled, and UI Automation rejects writes to those controls.
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
+- TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
-- UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook.
-- During grid detachment or window recreation, UI Automation can still hit-test sibling controls and sees no visible grid children until the grid has a window again. Nested provider failures keep the original exception details in diagnostics.
+- UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook. Boundary diagnostics omit application exception messages that can contain control text.
+- MSAA reports a VCL action menu's focused item in the active menu or submenu. A toolbar button or closed menu item that retains its selection no longer claims keyboard focus.
+- UI Automation selects VCL string grid cells in a single move. VCL and opt-in TMS grid adapters report rejected selections and unavailable targets. TMS grids preserve synchronized selections and disjunct rows. In those configurations, a UIA request can call `OnCellChanging` twice. The adapter reports and logs a rollback failure if it cannot restore the original grid state.
+- Retained string grid providers clear their focus when another window takes it. MSAA reports the focused framework item, including the active action menu item, or falls back to the focused window. An unfocused subtree returns an empty result. UI Automation can move keyboard focus to an eligible hosted grid.
+- During grid detachment or window recreation, UI Automation can still hit-test sibling controls and sees no visible grid children until the grid has a window again. Nested provider failures produce a single diagnostic record.
 - Destroying a tracked control retires its scanner hook, including when a new control reuses the same address.
 
 ## 2026-11-24
@@ -426,7 +433,7 @@
 - Focused controls now raise UIA notifications for hint text and `TEdit.TextHint`, and grid current-cell changes raise UIA focus/selection wiring for the new current cell.
 - Windowed input focus now raises a UIA focus-changed event from the installed child provider, restoring keyboard tab announcements for associated-label inputs.
 - `TEdit` providers now use the UIA Edit control type and include `TextHint` placeholder text in help text.
-- Empty `TEdit` providers now expose `TextHint` through UIA ValuePattern as a placeholder fallback.
+- Empty `TEdit` providers exposed `TextHint` through UIA ValuePattern as a placeholder fallback. The 2026-11-29 behavior change removed that fallback from Value.
 - `TPageControl` tab-header hit testing now prioritizes the actual tab header under the mouse, so the active tab page no longer masks sibling tab buttons.
 - Keyboard focus on windowed inputs now emits a classic MSAA focus WinEvent on the default runtime path, improving NVDA announcements when it enters through MSAA instead of UIA.
 - Windowed VCL providers now expose their native HWND so screen readers can resolve installed child providers from native controls.

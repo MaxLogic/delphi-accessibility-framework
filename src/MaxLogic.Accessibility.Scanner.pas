@@ -76,6 +76,21 @@ type
     function ResolveAdapter(aControl: TControl): IAccessibilityControlAdapter;
   end;
 
+  TAccessibilityEditProtection = record
+  public
+    class function CanMask(aControl: TControl): Boolean; static;
+    class function IsMasked(aControl: TControl): Boolean; static;
+    class function MustCheckStoredName(aControl: TControl): Boolean; static;
+    class function ProcessAllowsReadback: Boolean; static;
+    class function ReadEditText(aControl: TControl): string; static;
+    class function ReadMaskedEditText(aControl: TControl): string; static;
+    class function ReadMaskAndName(aControl: TControl; const aNode: IAccessibilityScanNode;
+      out aName: string): Boolean; static;
+    class function SafeHint(aControl: TControl; const aHint: string): string; static;
+    class function ProtectText(aControl: TControl; const aText: string; aRedact: Boolean;
+      aAllowSafeText: Boolean = False): string; static;
+  end;
+
   TAccessibilityTextExtractor = record
   public
     class function Extract(aControl: TControl): TAccessibilityTextInfo; static;
@@ -93,9 +108,11 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Generics.Defaults, System.SysUtils, System.Types, System.TypInfo,
-  Winapi.Messages, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Text;
+  System.Actions, System.Classes, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
+  System.TypInfo, System.Variants,
+  Winapi.Messages, Winapi.Windows,
+  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, Vcl.ToolWin,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
 type
   TSortedChildEntry = record
@@ -122,6 +139,50 @@ type
   end;
 
   TScannerControlAccess = class(TControl);
+  TScannerEditAccess = class(TCustomEdit);
+  TScannerWinControlAccess = class(TWinControl);
+
+  TScanEditNameNotifications = class(TComponent)
+  private
+    fControls: TDictionary<TControl, Byte>;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    constructor Create(aOwner: TComponent); override;
+    destructor Destroy; override;
+    function HasCapacity: Boolean;
+    function IsLive(aControl: TControl): Boolean;
+    procedure Watch(aControl: TControl);
+    function MayExposeName(aControl: TControl): Boolean;
+    function SafeHelpText(aControl: TControl; const aHelpText: string): string;
+  end;
+
+  IScanEditNames = interface
+    ['{D81A6B4E-247D-4BA1-B850-A301469DEF2D}']
+    function HasCapacity: Boolean;
+    function IsLive(aControl: TControl): Boolean;
+    procedure Watch(aControl: TControl);
+    function MayExposeName(aControl: TControl): Boolean;
+    function SafeHelpText(aControl: TControl; const aHelpText: string): string;
+  end;
+
+  TScanEditNames = class(TInterfacedObject, IScanEditNames)
+  private
+    fNotifications: TScanEditNameNotifications;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function HasCapacity: Boolean;
+    function IsLive(aControl: TControl): Boolean;
+    procedure Watch(aControl: TControl);
+    function MayExposeName(aControl: TControl): Boolean;
+    function SafeHelpText(aControl: TControl; const aHelpText: string): string;
+  end;
+  IScannedNameForMask = interface
+    ['{107C7E90-39D0-48D6-996D-F2263A6E0A19}']
+    function NameForMask(aMasked: Boolean): string;
+  end;
+
   TScannerLabelAccess = class(TCustomLabel);
 
   TRttiPropertyCache = class
@@ -134,16 +195,18 @@ type
   end;
 
   TAccessibilityScanNode = class(TInterfacedObject, IAccessibilityScanNode,
-    IAccessibilityScanNodeLabelRelationship)
+    IAccessibilityScanNodeLabelRelationship, IScannedNameForMask)
   private
     fAssociatedLabelControl: TControl;
     fChildren: TList<IAccessibilityScanNode>;
     fControl: TControl;
+    fEditNames: IScanEditNames;
     fHelpText: string;
     fName: string;
+    fWatchName: Boolean;
   public
     constructor Create(aControl: TControl; const aName: string; const aHelpText: string;
-      aAssociatedLabelControl: TControl);
+      aAssociatedLabelControl: TControl; const aEditNames: IScanEditNames = nil; aWatchName: Boolean = False);
     function AssociatedLabelControl: TControl;
     destructor Destroy; override;
     procedure AddChild(const aChild: IAccessibilityScanNode);
@@ -152,6 +215,7 @@ type
     function Control: TControl;
     function HelpText: string;
     function Name: string;
+    function NameForMask(aMasked: Boolean): string;
   end;
 
   TAccessibilityScanTree = class(TInterfacedObject, IAccessibilityScanTree)
@@ -438,7 +502,8 @@ begin
   Result := True;
 end;
 
-function SortedChildren(aParent: TWinControl): TArray<TControl>; forward;
+function SortedChildren(aParent: TWinControl; aOwnerOrder: TDictionary<TComponent, Integer> = nil):
+  TArray<TControl>; forward;
 
 procedure CollectLabelRelationshipState(aParent: TWinControl; //PALOFF WARN19 bounded VCL parent/child tree walk
   aState: TList<TScannerLabelRelationshipState>);
@@ -533,7 +598,7 @@ begin
     if (aState[i].Hint <> lControl.Hint) or (aState[i].IsLabel <> lIsLabel) or
       (lRelationshipControl and
       ((aState[i].ActiveVisible <> ControlIsInActiveVisibleTree(lControl)) or
-      not EqualRect(aState[i].Bounds, lControl.BoundsRect) or
+      not System.Types.EqualRect(aState[i].Bounds, lControl.BoundsRect) or
       (aState[i].FocusControl <> lFocusControl) or (aState[i].Parent <> lControl.Parent) or
       (aState[i].Text <> lText))) then
     begin
@@ -661,15 +726,15 @@ begin
     lFocusControl := ReadObjectProperty(aChildren[i], 'FocusControl', aCache);
     if lFocusControl is TControl then
     begin
-      Result[lCount].FocusControl := TControl(lFocusControl);
+      Result[lCount].FocusControl := lFocusControl as TControl;
       if aFocusLabels = nil then
       begin
         aFocusLabels := TDictionary<TControl, TScannerLabelCandidate>.Create;
       end;
 
-      if not aFocusLabels.ContainsKey(TControl(lFocusControl)) then //PALOFF STWA6 guarded by is TControl
+      if not aFocusLabels.ContainsKey(Result[lCount].FocusControl) then
       begin
-        aFocusLabels.Add(TControl(lFocusControl), Result[lCount]); //PALOFF STWA6 guarded by is TControl
+        aFocusLabels.Add(Result[lCount].FocusControl, Result[lCount]);
       end;
     end;
 
@@ -679,8 +744,13 @@ begin
   SetLength(Result, lCount);
 end;
 
-function ControlSortKey(aControl: TControl; aFallbackIndex: Integer): Integer;
+function ControlSortKey(aControl: TControl; aFallbackIndex: Integer;
+  aOwnerOrder: TDictionary<TComponent, Integer>): Integer;
 begin
+  if (aOwnerOrder <> nil) and aOwnerOrder.TryGetValue(aControl, Result) then
+  begin
+    Exit;
+  end;
   if aControl.Owner <> nil then
   begin
     Result := aControl.ComponentIndex;
@@ -714,7 +784,7 @@ begin
   Result := 0;
 end;
 
-function SortedChildren(aParent: TWinControl): TArray<TControl>;
+function SortedChildren(aParent: TWinControl; aOwnerOrder: TDictionary<TComponent, Integer>): TArray<TControl>;
 var
   i: Integer;
   lEntries: TArray<TSortedChildEntry>;
@@ -728,7 +798,7 @@ begin
   for i := 0 to Pred(aParent.ControlCount) do
   begin
     Result[i] := aParent.Controls[i];
-    lSortKey := ControlSortKey(Result[i], i);
+    lSortKey := ControlSortKey(Result[i], i, aOwnerOrder);
     if (i > 0) and (lSortKey < lPreviousSortKey) then
     begin
       lIsSorted := False;
@@ -749,7 +819,7 @@ begin
   begin
     lEntries[i].Control := Result[i];
     lEntries[i].OriginalIndex := i;
-    lEntries[i].SortKey := ControlSortKey(lEntries[i].Control, i);
+    lEntries[i].SortKey := ControlSortKey(lEntries[i].Control, i, aOwnerOrder);
   end;
 
   TArray.Sort<TSortedChildEntry>(lEntries, TComparer<TSortedChildEntry>.Construct(CompareSortedChildEntry));
@@ -758,21 +828,6 @@ begin
   begin
     Result[i] := lEntries[i].Control;
   end;
-end;
-
-function ContainsTextInputControl(const aChildren: TArray<TControl>): Boolean;
-var
-  i: Integer;
-begin
-  for i := 0 to High(aChildren) do
-  begin
-    if IsTextInputControl(aChildren[i]) then
-    begin
-      Exit(True);
-    end;
-  end;
-
-  Result := False;
 end;
 
 function TAccessibilityTextInfo.IsEmpty: Boolean;
@@ -861,7 +916,616 @@ begin
   end;
 end;
 
-function ExtractText(aControl: TControl; aCache: TRttiPropertyCache): TAccessibilityTextInfo;
+type
+  TMaskProperties = record
+    PasswordChar: TRttiProperty;
+    Password: TRttiProperty;
+    IsPassword: TRttiProperty;
+    PasswordMode: TRttiProperty;
+    TextValue: TRttiProperty;
+    HasMaskProperty: Boolean;
+  end;
+
+var
+  gExposeMaskedText: Boolean;
+  gMaskProperties: TDictionary<TClass, TMaskProperties>;
+  gMaskRtti: TRttiContext;
+
+function ReadMaskedTextOption: Boolean;
+var
+  lSetting: string;
+begin
+  lSetting := System.SysUtils.GetEnvironmentVariable('MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT');
+  Result := (lSetting = '1') or SameText(lSetting, 'true');
+end;
+
+function FindBooleanMaskProperty(aType: TRttiType; const aName: string): TRttiProperty;
+begin
+  Result := aType.GetProperty(aName);
+  if (Result <> nil) and ((Result.PropertyType = nil) or (Result.PropertyType.Handle <> TypeInfo(Boolean))) then
+  begin
+    Result := nil;
+  end;
+end;
+
+function FindTextProperty(aType: TRttiType): TRttiProperty;
+const
+  cNames: array[0..3] of string = ('Text', 'EditText', 'EditValue', 'Value');
+var
+  lName: string;
+begin
+  for lName in cNames do
+  begin
+    Result := aType.GetProperty(lName);
+    if (Result <> nil) and Result.IsReadable and (Result.PropertyType <> nil) and
+      (Result.PropertyType.TypeKind in [tkString, tkLString, tkWString, tkUString, tkVariant]) then
+    begin
+      Exit;
+    end;
+  end;
+  Result := nil;
+end;
+
+function MaskProperties(aControl: TControl): TMaskProperties;
+var
+  lClass: TClass;
+  lType: TRttiType;
+begin
+  lClass := aControl.ClassType;
+  if gMaskProperties.TryGetValue(lClass, Result) then
+  begin
+    Exit;
+  end;
+
+  Result := Default(TMaskProperties);
+  lType := gMaskRtti.GetType(lClass);
+  if lType <> nil then
+  begin
+    if (lClass <> TEdit) and (lClass <> TMemo) then
+    begin
+      Result.PasswordChar := lType.GetProperty('PasswordChar');
+    end;
+    if (Result.PasswordChar <> nil) and ((Result.PasswordChar.PropertyType = nil) or
+      not (Result.PasswordChar.PropertyType.TypeKind in [tkChar, tkWChar, tkString, tkLString, tkWString, tkUString])) then
+    begin
+      Result.PasswordChar := nil;
+    end;
+    Result.Password := FindBooleanMaskProperty(lType, 'Password');
+    Result.IsPassword := FindBooleanMaskProperty(lType, 'IsPassword');
+    Result.PasswordMode := FindBooleanMaskProperty(lType, 'PasswordMode');
+    Result.TextValue := FindTextProperty(lType);
+    Result.HasMaskProperty := (Result.PasswordChar <> nil) or (Result.Password <> nil) or
+      (Result.IsPassword <> nil) or (Result.PasswordMode <> nil);
+  end;
+
+  gMaskProperties.Add(lClass, Result);
+end;
+
+function PasswordCharIsSet(aControl: TControl; aProperty: TRttiProperty): Boolean;
+var
+  lValue: TValue;
+  lText: string;
+  i: Integer;
+begin
+  if aProperty = nil then
+  begin
+    Exit(False);
+  end;
+  lValue := aProperty.GetValue(aControl);
+  if lValue.Kind in [tkChar, tkWChar] then
+  begin
+    Exit(lValue.AsOrdinal <> 0);
+  end;
+  lText := lValue.AsString;
+  for i := 1 to Length(lText) do
+  begin
+    if lText[i] <> #0 then
+    begin
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function PasswordFlagIsSet(aControl: TControl; aProperty: TRttiProperty): Boolean;
+begin
+  Result := (aProperty <> nil) and aProperty.GetValue(aControl).AsBoolean;
+end;
+
+function HasMaskedProperty(aControl: TControl; const aProperties: TMaskProperties): Boolean;
+begin
+  try
+    Result := PasswordCharIsSet(aControl, aProperties.PasswordChar) or
+      PasswordFlagIsSet(aControl, aProperties.Password) or PasswordFlagIsSet(aControl, aProperties.IsPassword) or
+      PasswordFlagIsSet(aControl, aProperties.PasswordMode);
+  except
+    // A failing mask getter provides no basis for disclosing the control's text.
+    Result := True;
+  end;
+end;
+
+function AllocatedControlHandle(aControl: TControl): HWND;
+begin
+  Result := 0;
+  if aControl is TWinControl then
+  begin
+    Result := TScannerWinControlAccess(aControl).WindowHandle;
+  end;
+end;
+
+function IsNativeEdit(aHwnd: HWND): Boolean;
+var
+  lClassName: array[0..31] of Char;
+begin
+  Result := (RealGetWindowClass(aHwnd, lClassName, Length(lClassName)) = 4) and
+    (CompareStringOrdinal(lClassName, 4, 'Edit', 4, Ord(True)) = CSTR_EQUAL);
+end;
+
+function WindowReportsPasswordChar(aHwnd: HWND): Boolean;
+var
+  lWindowProc: Pointer;
+begin
+  // Dispatch on the owning thread. The character can remain set with ES_PASSWORD clear.
+  lWindowProc := Pointer(GetWindowLongPtr(aHwnd, GWLP_WNDPROC));
+  Result := (lWindowProc = nil) or (CallWindowProc(lWindowProc, aHwnd, EM_GETPASSWORDCHAR, 0, 0) <> 0);
+end;
+
+function ChildWindowIsMasked(aHwnd: HWND): Boolean;
+var
+  lSelectionEnd: DWORD;
+  lSelectionStart: DWORD;
+  lWindowProc: Pointer;
+begin
+  lWindowProc := Pointer(GetWindowLongPtr(aHwnd, GWLP_WNDPROC));
+  if (lWindowProc = nil) or (CallWindowProc(lWindowProc, aHwnd, EM_GETPASSWORDCHAR, 0, 0) <> 0) then
+  begin
+    Exit(True);
+  end;
+  if (GetWindowLongPtr(aHwnd, GWL_STYLE) and ES_PASSWORD) = 0 then
+  begin
+    Exit(False);
+  end;
+  // Other windows reuse the ES_PASSWORD bit. An edit supplies both selection indices.
+  lSelectionStart := High(DWORD);
+  lSelectionEnd := High(DWORD);
+  CallWindowProc(lWindowProc, aHwnd, EM_GETSEL, WPARAM(@lSelectionStart), LPARAM(@lSelectionEnd));
+  Result := (lSelectionStart <> High(DWORD)) and (lSelectionEnd <> High(DWORD));
+end;
+
+function ControlWindowIsMasked(aHwnd: HWND; aControl: TControl): Boolean;
+begin
+  Result := (GetWindowThreadProcessId(aHwnd, nil) = GetCurrentThreadId) and
+    ((((GetWindowLongPtr(aHwnd, GWL_STYLE) and ES_PASSWORD) <> 0) and
+      ((aControl is TCustomEdit) or IsNativeEdit(aHwnd))) or WindowReportsPasswordChar(aHwnd));
+end;
+
+function CanInspectComposite(aControl: TControl; const aProperties: TMaskProperties): Boolean;
+begin
+  Result := (aControl is TWinControl) and (aProperties.TextValue <> nil) and
+    not (csAcceptsControls in aControl.ControlStyle);
+end;
+
+function HasMaskedCompositeChild(aParent: TWinControl; aHandle: HWND): Boolean;
+const
+  cMaxCompositeChildren = 16;
+  cMaxCompositeDepth = 2;
+var
+  lCount: Integer;
+  lMasked: Boolean;
+  lThreadId: DWORD;
+  lFirstChild: HWND;
+
+  function InspectChildren(aParentControl: TWinControl; aChildHandle: HWND; aDepth: Integer): Boolean;
+  var
+    i, j: Integer;
+    lChild: TControl;
+    lChildWinControl: TWinControl;
+    lKnownCount: Integer;
+    lFirstGrandchild: HWND;
+    lKnownHandles: array[0..cMaxCompositeChildren - 1] of HWND;
+    lKnownHandle: HWND;
+    lProperties: TMaskProperties;
+  begin
+    lKnownCount := 0;
+    if aParentControl <> nil then
+    begin
+      Inc(lCount, aParentControl.ControlCount);
+      if lCount > cMaxCompositeChildren then
+      begin
+        Exit(False);
+      end;
+      for i := 0 to Pred(aParentControl.ControlCount) do
+      begin
+        lChild := aParentControl.Controls[i];
+        lChildWinControl := nil;
+        lKnownHandle := 0;
+        if lChild is TWinControl then
+        begin
+          lChildWinControl := lChild as TWinControl;
+          lKnownHandle := TScannerWinControlAccess(lChildWinControl).WindowHandle;
+          if lKnownHandle <> 0 then
+          begin
+            lKnownHandles[lKnownCount] := lKnownHandle;
+            Inc(lKnownCount);
+            if GetWindowThreadProcessId(lKnownHandle, nil) <> lThreadId then
+            begin
+              Continue;
+            end;
+          end;
+        end;
+        if not lMasked then
+        begin
+          if (lChild.ClassType <> TEdit) and (lChild.ClassType <> TMemo) then
+          begin
+            lProperties := MaskProperties(lChild);
+            lMasked := lProperties.HasMaskProperty and HasMaskedProperty(lChild, lProperties);
+          end;
+          if not lMasked and (lChild is TCustomEdit) then
+          begin
+            lMasked := (TScannerEditAccess(lChild).PasswordChar <> #0) or
+              ((lKnownHandle <> 0) and ((GetWindowLongPtr(lKnownHandle, GWL_STYLE) and ES_PASSWORD) <> 0));
+          end;
+          if not lMasked and (lKnownHandle <> 0) then
+          begin
+            if lChild is TCustomEdit then
+            begin
+              lMasked := WindowReportsPasswordChar(lKnownHandle);
+            end else if not (lChild is TCustomListBox) then
+            begin
+              lMasked := ChildWindowIsMasked(lKnownHandle);
+            end;
+          end;
+        end;
+        if (aDepth < cMaxCompositeDepth) and (lChildWinControl <> nil) then
+        begin
+          lFirstGrandchild := 0;
+          if lKnownHandle <> 0 then
+          begin
+            lFirstGrandchild := GetWindow(lKnownHandle, GW_CHILD);
+          end;
+          if ((lFirstGrandchild <> 0) or (lChildWinControl.ControlCount <> 0)) and
+            not InspectChildren(lChildWinControl, lFirstGrandchild, Succ(aDepth)) then
+          begin
+            Exit(False);
+          end;
+        end;
+      end;
+    end;
+
+    while aChildHandle <> 0 do
+    begin
+      j := 0;
+      while (j < lKnownCount) and (aChildHandle <> lKnownHandles[j]) do
+      begin
+        Inc(j);
+      end;
+      if j = lKnownCount then
+      begin
+        Inc(lCount);
+        if lCount > cMaxCompositeChildren then
+        begin
+          Exit(False);
+        end;
+        if GetWindowThreadProcessId(aChildHandle, nil) = lThreadId then
+        begin
+          lMasked := lMasked or ChildWindowIsMasked(aChildHandle);
+          if aDepth < cMaxCompositeDepth then
+          begin
+            lFirstGrandchild := GetWindow(aChildHandle, GW_CHILD);
+            if (lFirstGrandchild <> 0) and not InspectChildren(nil, lFirstGrandchild, Succ(aDepth)) then
+            begin
+              Exit(False);
+            end;
+          end;
+        end;
+      end;
+      aChildHandle := GetWindow(aChildHandle, GW_HWNDNEXT);
+    end;
+    Result := True;
+  end;
+
+begin
+  lThreadId := GetCurrentThreadId;
+  if GetWindowThreadProcessId(aHandle, nil) <> lThreadId then
+  begin
+    Exit(False);
+  end;
+  lFirstChild := GetWindow(aHandle, GW_CHILD);
+  if lFirstChild = 0 then
+  begin
+    Exit(False);
+  end;
+  lCount := 0;
+  lMasked := False;
+  Result := InspectChildren(aParent, lFirstChild, 1) and lMasked;
+end;
+
+class function TAccessibilityEditProtection.CanMask(aControl: TControl): Boolean;
+var
+  lProperties: TMaskProperties;
+begin
+  if aControl = nil then
+  begin
+    Exit(False);
+  end;
+  if aControl is TCustomEdit then
+  begin
+    Exit(True);
+  end;
+  lProperties := MaskProperties(aControl);
+  Result := lProperties.HasMaskProperty or CanInspectComposite(aControl, lProperties);
+end;
+
+class function TAccessibilityEditProtection.IsMasked(aControl: TControl): Boolean;
+var
+  lHandle: HWND;
+  lProperties: TMaskProperties;
+begin
+  if aControl = nil then
+  begin
+    Exit(False);
+  end;
+  if (aControl.ClassType = TButton) or (aControl.ClassType = TPageControl) then
+  begin
+    // These stock windows cannot host password text themselves or act as text composites.
+    Exit(False);
+  end;
+  if (aControl.ClassType = TEdit) or (aControl.ClassType = TMemo) then
+  begin
+    lHandle := AllocatedControlHandle(aControl);
+    Exit((TScannerEditAccess(aControl).PasswordChar <> #0) or
+      ((lHandle <> 0) and ControlWindowIsMasked(lHandle, aControl)));
+  end;
+  lProperties := MaskProperties(aControl);
+  if (lProperties.HasMaskProperty and HasMaskedProperty(aControl, lProperties)) or
+    ((aControl is TCustomEdit) and (TScannerEditAccess(aControl).PasswordChar <> #0)) then
+  begin
+    Exit(True);
+  end;
+  lHandle := AllocatedControlHandle(aControl);
+  if lHandle = 0 then
+  begin
+    Exit(False);
+  end;
+  if (aControl.ClassType <> TComboBox) and not (aControl is TCustomListBox) and
+    ControlWindowIsMasked(lHandle, aControl) then
+  begin
+    Exit(True);
+  end;
+  Result := CanInspectComposite(aControl, lProperties) and HasMaskedCompositeChild(aControl as TWinControl, lHandle);
+end;
+
+class function TAccessibilityEditProtection.MustCheckStoredName(aControl: TControl): Boolean;
+var
+  lProperties: TMaskProperties;
+begin
+  if gExposeMaskedText or (aControl = nil) then
+  begin
+    Exit(False);
+  end;
+  if aControl is TCustomEdit then
+  begin
+    Exit(True);
+  end;
+  lProperties := MaskProperties(aControl);
+  Result := lProperties.HasMaskProperty or
+    ((aControl is TWinControl) and not (aControl is TCustomListBox));
+end;
+
+class function TAccessibilityEditProtection.ReadEditText(aControl: TControl): string;
+var
+  lBuffer: array[0..63] of Char;
+  lLength: Integer;
+begin
+  // Stock edits can return short text without a separate WM_GETTEXTLENGTH call.
+  if (aControl.ClassType = TEdit) and (AllocatedControlHandle(aControl) <> 0) then
+  begin
+    FillChar(lBuffer, SizeOf(lBuffer), 0);
+    lLength := aControl.GetTextBuf(lBuffer, Length(lBuffer));
+    if (lLength >= 0) and (lLength < High(lBuffer) - 1) then
+    begin
+      SetString(Result, PChar(@lBuffer[0]), lLength);
+      Exit;
+    end;
+  end;
+  Result := TScannerControlAccess(aControl).Text;
+end;
+
+class function TAccessibilityEditProtection.ReadMaskedEditText(aControl: TControl): string;
+var
+  lProperty: TRttiProperty;
+  lValue: TValue;
+  lVariant: Variant;
+begin
+  Result := '';
+  if aControl = nil then
+  begin
+    Exit;
+  end;
+  if (aControl is TCustomEdit) or (aControl is TCustomComboBox) then
+  begin
+    Exit(ReadEditText(aControl));
+  end;
+
+  lProperty := MaskProperties(aControl).TextValue;
+  if lProperty = nil then
+  begin
+    Exit;
+  end;
+  lValue := lProperty.GetValue(aControl);
+  if lValue.Kind <> tkVariant then
+  begin
+    Exit(lValue.AsString);
+  end;
+  lVariant := lValue.AsVariant;
+  if VarIsStr(lVariant) then
+  begin
+    Result := VarToStr(lVariant);
+  end;
+end;
+
+class function TAccessibilityEditProtection.ReadMaskAndName(aControl: TControl;
+  const aNode: IAccessibilityScanNode; out aName: string): Boolean;
+var
+  lScannedName: IScannedNameForMask;
+begin
+  Result := IsMasked(aControl);
+  aName := '';
+  if (aNode <> nil) and (aControl <> nil) then
+  begin
+    // The bridge can use the same live check for the value and the stored stock edit name.
+    if (aControl.ClassType = TEdit) and (aNode.Control = aControl) and Supports(aNode, IScannedNameForMask,
+      lScannedName) then
+    begin
+      aName := lScannedName.NameForMask(Result);
+    end else begin
+      aName := aNode.Name;
+    end;
+  end;
+end;
+
+class function TAccessibilityEditProtection.ProcessAllowsReadback: Boolean;
+begin
+  Result := gExposeMaskedText;
+end;
+
+function RemoveHintTextAlias(aControl: TControl; const aHint: string): string;
+var
+  lValue: string;
+begin
+  if aHint = '' then
+  begin
+    Exit('');
+  end;
+
+  // Application instructions still belong in HelpText. A hint echoing the edit does not.
+  try
+    lValue := TAccessibilityText.Clean(TAccessibilityEditProtection.ReadMaskedEditText(aControl));
+  except
+    // If the control cannot supply its protected value, the candidate text cannot be proven safe.
+    Exit('');
+  end;
+  if (lValue <> '') and (Pos(lValue, aHint) > 0) then
+  begin
+    Exit('');
+  end;
+  Result := aHint;
+end;
+
+class function TAccessibilityEditProtection.ProtectText(aControl: TControl; const aText: string;
+  aRedact, aAllowSafeText: Boolean): string;
+begin
+  if not aRedact or (aText = '') then
+  begin
+    Exit(aText);
+  end;
+  Result := '';
+  if aAllowSafeText then
+  begin
+    Result := RemoveHintTextAlias(aControl, aText);
+  end;
+end;
+
+class function TAccessibilityEditProtection.SafeHint(aControl: TControl; const aHint: string): string;
+begin
+  Result := ProtectText(aControl, aHint, (aHint <> '') and not gExposeMaskedText and IsMasked(aControl), True);
+end;
+
+constructor TScanEditNameNotifications.Create(aOwner: TComponent);
+begin
+  inherited Create(aOwner);
+  fControls := TDictionary<TControl, Byte>.Create;
+end;
+
+destructor TScanEditNameNotifications.Destroy;
+begin
+  inherited Destroy;
+  fControls.Free;
+end;
+
+procedure TScanEditNameNotifications.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent is TControl) then
+  begin
+    fControls.Remove(TControl(aComponent));
+  end;
+end;
+
+function TScanEditNameNotifications.HasCapacity: Boolean;
+const
+  cMaxWatchedControls = 32;
+begin
+  // VCL scans a component's notification list when it adds or removes an entry.
+  Result := fControls.Count < cMaxWatchedControls;
+end;
+
+procedure TScanEditNameNotifications.Watch(aControl: TControl);
+begin
+  if not (csDestroying in aControl.ComponentState) and fControls.TryAdd(aControl, 0) then
+  begin
+    aControl.FreeNotification(Self);
+  end;
+end;
+
+function TScanEditNameNotifications.IsLive(aControl: TControl): Boolean;
+begin
+  Result := fControls.ContainsKey(aControl) and not (csDestroying in aControl.ComponentState);
+end;
+
+function TScanEditNameNotifications.MayExposeName(aControl: TControl): Boolean;
+begin
+  Result := IsLive(aControl) and not TAccessibilityEditProtection.IsMasked(aControl);
+end;
+
+function TScanEditNameNotifications.SafeHelpText(aControl: TControl; const aHelpText: string): string;
+begin
+  Result := '';
+  if fControls.ContainsKey(aControl) and not (csDestroying in aControl.ComponentState) then
+  begin
+    Result := TAccessibilityEditProtection.SafeHint(aControl, aHelpText);
+  end;
+end;
+
+constructor TScanEditNames.Create;
+begin
+  inherited Create;
+  fNotifications := TScanEditNameNotifications.Create(nil);
+end;
+
+destructor TScanEditNames.Destroy;
+begin
+  fNotifications.Free;
+  inherited Destroy;
+end;
+
+function TScanEditNames.HasCapacity: Boolean;
+begin
+  Result := fNotifications.HasCapacity;
+end;
+
+function TScanEditNames.IsLive(aControl: TControl): Boolean;
+begin
+  Result := fNotifications.IsLive(aControl);
+end;
+
+procedure TScanEditNames.Watch(aControl: TControl);
+begin
+  fNotifications.Watch(aControl);
+end;
+
+function TScanEditNames.MayExposeName(aControl: TControl): Boolean;
+begin
+  Result := fNotifications.MayExposeName(aControl);
+end;
+
+function TScanEditNames.SafeHelpText(aControl: TControl; const aHelpText: string): string;
+begin
+  Result := fNotifications.SafeHelpText(aControl, aHelpText);
+end;
+
+function ExtractText(aControl: TControl; aCache: TRttiPropertyCache; aMasked: Boolean; out aEditTextName: Boolean):
+  TAccessibilityTextInfo;
 var
   lAction: TObject;
   lActionHintName: string;
@@ -870,19 +1534,50 @@ var
   lHint: string;
   lIconOnly: Boolean;
   lLabelText: string;
+  lRedactEdit: Boolean;
   lText: string;
   lTextHint: string;
 begin
   Result := Default(TAccessibilityTextInfo);
+  aEditTextName := False;
   if aControl = nil then
   begin
     Exit;
   end;
 
+  lRedactEdit := not gExposeMaskedText and aMasked;
+  // Stock TEdit has no AccessibleName, Caption or EditLabel. With no other naming inputs,
+  // use the same text/name fallbacks without performing three RTTI lookups on every edit.
+  if (aControl.ClassType = TEdit) and (aControl.Hint = '') and (TEdit(aControl).TextHint = '') and
+    (TScannerControlAccess(aControl).Action = nil) then
+  begin
+    if not lRedactEdit then
+    begin
+      lText := TAccessibilityText.Clean(TAccessibilityEditProtection.ReadEditText(aControl));
+      if lText <> '' then
+      begin
+        if not TAccessibilityText.IsIconFontOnly(lText) then
+        begin
+          Result.Name := lText;
+          aEditTextName := not gExposeMaskedText;
+        end;
+        Exit;
+      end;
+    end;
+    Result.Name := TAccessibilityText.Clean(aControl.Name);
+    Exit;
+  end;
+
   Result.Name := ReadStringProperty(aControl, 'AccessibleName', aCache);
   lHint := ReadStringProperty(aControl, 'Hint', aCache);
-  TAccessibilityText.SplitHint(lHint, lActionHintName, Result.HelpText);
   lTextHint := ReadStringProperty(aControl, 'TextHint', aCache);
+  if lRedactEdit then
+  begin
+    Result.Name := TAccessibilityEditProtection.ProtectText(aControl, Result.Name, True, True);
+    lHint := TAccessibilityEditProtection.ProtectText(aControl, lHint, True, True);
+    lTextHint := TAccessibilityEditProtection.ProtectText(aControl, lTextHint, True, True);
+  end;
+  TAccessibilityText.SplitHint(lHint, lActionHintName, Result.HelpText);
   if lTextHint <> '' then
   begin
     if Result.HelpText = '' then
@@ -903,7 +1598,13 @@ begin
   if lAction is TContainedAction then
   begin
     Result.Name := TAccessibilityText.Clean(TContainedAction(lAction).Caption);
-    TAccessibilityText.SplitHint(TContainedAction(lAction).Hint, lActionHintName, lHelpText);
+    lHint := TContainedAction(lAction).Hint;
+    if lRedactEdit then
+    begin
+      Result.Name := TAccessibilityEditProtection.ProtectText(aControl, Result.Name, True, True);
+      lHint := TAccessibilityEditProtection.ProtectText(aControl, TAccessibilityText.Clean(lHint), True, True);
+    end;
+    TAccessibilityText.SplitHint(lHint, lActionHintName, lHelpText);
     if lHelpText <> '' then
     begin
       Result.HelpText := lHelpText;
@@ -921,13 +1622,18 @@ begin
   end;
 
   lIconOnly := False;
-  lCaption := ReadStringProperty(aControl, 'Caption', aCache);
+  lCaption := '';
+  if not lRedactEdit then
+  begin
+    lCaption := ReadStringProperty(aControl, 'Caption', aCache);
+  end;
   if lCaption <> '' then
   begin
     lIconOnly := TAccessibilityText.IsIconFontOnly(lCaption);
     if not lIconOnly then
     begin
       Result.Name := lCaption;
+      aEditTextName := TAccessibilityEditProtection.MustCheckStoredName(aControl);
       Exit;
     end;
   end;
@@ -943,14 +1649,18 @@ begin
     end;
   end;
 
-  lText := ReadStringProperty(aControl, 'Text', aCache);
-  if lText <> '' then
+  if not lRedactEdit then
   begin
-    lIconOnly := lIconOnly or TAccessibilityText.IsIconFontOnly(lText);
-    if not TAccessibilityText.IsIconFontOnly(lText) then
+    lText := ReadStringProperty(aControl, 'Text', aCache);
+    if lText <> '' then
     begin
-      Result.Name := lText;
-      Exit;
+      lIconOnly := lIconOnly or TAccessibilityText.IsIconFontOnly(lText);
+      if not TAccessibilityText.IsIconFontOnly(lText) then
+      begin
+        Result.Name := lText;
+        aEditTextName := TAccessibilityEditProtection.MustCheckStoredName(aControl);
+        Exit;
+      end;
     end;
   end;
 
@@ -970,19 +1680,27 @@ begin
 end;
 
 class function TAccessibilityTextExtractor.Extract(aControl: TControl): TAccessibilityTextInfo;
+var
+  lEditTextName: Boolean;
 begin
-  Result := ExtractText(aControl, nil);
+  Result := ExtractText(aControl, nil, not gExposeMaskedText and TAccessibilityEditProtection.IsMasked(aControl),
+    lEditTextName);
 end;
 
 constructor TAccessibilityScanNode.Create(aControl: TControl; const aName: string; const aHelpText: string;
-  aAssociatedLabelControl: TControl);
+  aAssociatedLabelControl: TControl; const aEditNames: IScanEditNames; aWatchName: Boolean);
 begin
   inherited Create;
   fAssociatedLabelControl := aAssociatedLabelControl;
   fControl := aControl;
   fName := aName;
   fHelpText := aHelpText;
-  fChildren := TList<IAccessibilityScanNode>.Create;
+  fEditNames := aEditNames;
+  fWatchName := aWatchName;
+  if fEditNames <> nil then
+  begin
+    fEditNames.Watch(aControl);
+  end;
 end;
 
 function TAccessibilityScanNode.AssociatedLabelControl: TControl;
@@ -998,16 +1716,28 @@ end;
 
 procedure TAccessibilityScanNode.AddChild(const aChild: IAccessibilityScanNode);
 begin
+  if fChildren = nil then
+  begin
+    fChildren := TList<IAccessibilityScanNode>.Create;
+  end;
   fChildren.Add(aChild);
 end;
 
 function TAccessibilityScanNode.Child(aIndex: Integer): IAccessibilityScanNode;
 begin
+  if fChildren = nil then
+  begin
+    ErrorArgumentOutOfRange(aIndex, -1, Self);
+  end;
   Result := fChildren[aIndex];
 end;
 
 function TAccessibilityScanNode.ChildCount: Integer;
 begin
+  if fChildren = nil then
+  begin
+    Exit(0);
+  end;
   Result := fChildren.Count;
 end;
 
@@ -1018,11 +1748,29 @@ end;
 
 function TAccessibilityScanNode.HelpText: string;
 begin
+  if (fHelpText <> '') and (fEditNames <> nil) then
+  begin
+    Exit(fEditNames.SafeHelpText(fControl, fHelpText));
+  end;
   Result := fHelpText;
 end;
 
 function TAccessibilityScanNode.Name: string;
 begin
+  if fWatchName and not fEditNames.MayExposeName(fControl) then
+  begin
+    Exit('');
+  end;
+
+  Result := fName;
+end;
+
+function TAccessibilityScanNode.NameForMask(aMasked: Boolean): string;
+begin
+  if fWatchName and (aMasked or not fEditNames.IsLive(fControl)) then
+  begin
+    Exit('');
+  end;
   Result := fName;
 end;
 
@@ -1385,20 +2133,20 @@ end;
 function CreateControlInfo(aControl: TControl; const aRegistry: IAccessibilityAdapterRegistry;
   const aLabels: TArray<TScannerLabelCandidate>;
   aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; aCache: TRttiPropertyCache;
-  out aAssociatedLabelControl: TControl):
-  TAccessibilityControlInfo;
+  aMasked, aTextInput: Boolean; out aAssociatedLabelControl: TControl; out aEditTextName: Boolean): TAccessibilityControlInfo;
 var
   lAdapter: IAccessibilityControlAdapter;
   lAssociatedLabel: TScannerLabelCandidate;
   lText: TAccessibilityTextInfo;
 begin
   aAssociatedLabelControl := nil;
-  lText := ExtractText(aControl, aCache);
-  if IsTextInputControl(aControl) and TryFindAssociatedLabel(aControl, aLabels, aFocusLabels,
+  lText := ExtractText(aControl, aCache, aMasked, aEditTextName);
+  if aTextInput and TryFindAssociatedLabel(aControl, aLabels, aFocusLabels,
     lAssociatedLabel) then
   begin
     lText.Name := lAssociatedLabel.Text;
     aAssociatedLabelControl := lAssociatedLabel.Control;
+    aEditTextName := False;
   end;
 
   lAdapter := nil;
@@ -1410,6 +2158,7 @@ begin
   if lAdapter <> nil then
   begin
     Result := lAdapter.CreateInfo(aControl, lText);
+    aEditTextName := aEditTextName and (Result.Name = lText.Name);
     if not Result.IncludeInTree then
     begin
       aAssociatedLabelControl := nil;
@@ -1417,12 +2166,12 @@ begin
     Exit;
   end;
 
-  if (aControl is TWinControl) and TWinControl(aControl).TabStop and not IsTextInputControl(aControl) then
+  if (aControl is TWinControl) and TWinControl(aControl).TabStop and not aTextInput then
   begin
     Exit(TAccessibilityControlInfo.Omit);
   end;
 
-  if lText.IsEmpty then
+  if lText.IsEmpty and not aMasked then
   begin
     Result := TAccessibilityControlInfo.Omit;
     aAssociatedLabelControl := nil;
@@ -1432,40 +2181,59 @@ begin
 end;
 
 procedure ScanControlChildren(aParent: TWinControl; const aParentNode: TAccessibilityScanNode;
-  const aRegistry: IAccessibilityAdapterRegistry; aCache: TRttiPropertyCache);
+  const aRegistry: IAccessibilityAdapterRegistry; aCache: TRttiPropertyCache;
+  aOwnerOrder: TDictionary<TComponent, Integer>; var aEditNames: IScanEditNames);
 var
   i: Integer;
   lAssociatedLabelControl: TControl;
+  lChild: TControl;
   lChildren: TArray<TControl>;
+  lEditNames: IScanEditNames;
+  lEditTextName: Boolean;
   lFocusLabels: TDictionary<TControl, TScannerLabelCandidate>;
   lInfo: TAccessibilityControlInfo;
   lLabels: TArray<TScannerLabelCandidate>;
+  lLabelsPrepared: Boolean;
+  lMasked: Boolean;
   lNextParent: TAccessibilityScanNode;
+  lTextInput: Boolean;
 begin
-  lChildren := SortedChildren(aParent);
+  lChildren := SortedChildren(aParent, aOwnerOrder);
   lFocusLabels := nil;
-  if ContainsTextInputControl(lChildren) then
-  begin
-    lLabels := BuildLabelCandidates(lChildren, lFocusLabels, aCache);
-  end else begin
-    lLabels := [];
-  end;
+  lLabelsPrepared := False;
   try
     for i := 0 to High(lChildren) do
     begin
-      lInfo := CreateControlInfo(lChildren[i], aRegistry, lLabels, lFocusLabels, aCache,
-        lAssociatedLabelControl);
+      lChild := lChildren[i];
+      lMasked := TAccessibilityEditProtection.IsMasked(lChild);
+      lTextInput := IsTextInputControl(lChild) or lMasked;
+      if lTextInput and not lLabelsPrepared then
+      begin
+        lLabels := BuildLabelCandidates(lChildren, lFocusLabels, aCache);
+        lLabelsPrepared := True;
+      end;
+      lInfo := CreateControlInfo(lChild, aRegistry, lLabels, lFocusLabels, aCache, lMasked, lTextInput,
+        lAssociatedLabelControl, lEditTextName);
       lNextParent := aParentNode;
       if lInfo.IncludeInTree then
       begin
+        lEditNames := nil;
+        if lEditTextName or ((lInfo.HelpText <> '') and TAccessibilityEditProtection.MustCheckStoredName(lInfo.Control)) then
+        begin
+          if (aEditNames = nil) or not aEditNames.HasCapacity then
+          begin
+            aEditNames := TScanEditNames.Create;
+          end;
+          lEditNames := aEditNames;
+        end;
         lNextParent := TAccessibilityScanNode.Create(lInfo.Control, lInfo.Name, lInfo.HelpText,
-          lAssociatedLabelControl);
+          lAssociatedLabelControl, lEditNames, lEditTextName);
         aParentNode.AddChild(lNextParent); //PALOFF WARN53 graph owns concrete nodes behind interfaces
       end;
 
       if lChildren[i] is TWinControl then
       begin
-        ScanControlChildren(TWinControl(lChildren[i]), lNextParent, aRegistry, aCache);
+        ScanControlChildren(TWinControl(lChildren[i]), lNextParent, aRegistry, aCache, aOwnerOrder, aEditNames);
       end;
     end;
   finally
@@ -1481,8 +2249,13 @@ end;
 
 class function TAccessibilityScanner.ScanForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry):
   IAccessibilityScanTree;
+const
+  cMinimumIndexedComponents = 64;
 var
+  i: Integer;
   lCache: TRttiPropertyCache;
+  lEditNames: IScanEditNames;
+  lOwnerOrder: TDictionary<TComponent, Integer>;
   lRoot: TAccessibilityScanNode;
 begin
   if aForm = nil then
@@ -1493,10 +2266,21 @@ begin
   lRoot := TAccessibilityScanNode.Create(aForm, TAccessibilityText.Clean(aForm.Caption),
     TAccessibilityText.Clean(aForm.Hint), nil);
   lCache := TRttiPropertyCache.Create;
+  lOwnerOrder := nil;
   try
-    ScanControlChildren(aForm, lRoot, aRegistry, lCache);
+    // ComponentIndex searches the owner's whole component list. Snapshot that order once for large forms.
+    if aForm.ComponentCount >= cMinimumIndexedComponents then
+    begin
+      lOwnerOrder := TDictionary<TComponent, Integer>.Create(aForm.ComponentCount);
+      for i := 0 to Pred(aForm.ComponentCount) do
+      begin
+        lOwnerOrder.Add(aForm.Components[i], i);
+      end;
+    end;
+    ScanControlChildren(aForm, lRoot, aRegistry, lCache, lOwnerOrder, lEditNames);
     Result := TAccessibilityScanTree.Create(lRoot, 1); //PALOFF WARN53 scan tree owns the concrete root
   finally
+    lOwnerOrder.Free;
     lCache.Free;
   end;
 end;
@@ -1507,9 +2291,14 @@ begin
 end;
 
 initialization
+  gExposeMaskedText := ReadMaskedTextOption;
+  gMaskRtti := TRttiContext.Create;
+  gMaskProperties := TDictionary<TClass, TMaskProperties>.Create;
 
 finalization
   TAccessibilityScanner.ReleaseRetainedControlHooks;
   FreeAndNil(gRetainedHooks);
+  gMaskProperties.Free;
+  gMaskRtti.Free;
 
 end.

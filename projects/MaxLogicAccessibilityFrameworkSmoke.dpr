@@ -698,9 +698,10 @@ begin
     lGrid.Cells[3, 3] := 'Hidden far cell';
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.ActiveControl := lGrid;
     lForm.HandleNeeded;
     lGrid.HandleNeeded;
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Require(GetFocus = lGrid.Handle, 'The grid fixture must own keyboard focus.');
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
@@ -908,9 +909,10 @@ begin
     lGrid.HideRow(12);
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.ActiveControl := lGrid;
     lForm.HandleNeeded;
     lGrid.HandleNeeded;
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Require(GetFocus = lGrid.Handle, 'The grid fixture must own keyboard focus.');
 
     lApi := TProbeUiaApi.Create;
     TAccessibilityManagerInternals.SetUiaApi(lApi);

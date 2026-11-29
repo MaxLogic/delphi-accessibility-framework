@@ -104,6 +104,14 @@ type
     [Test]
     [Category('A11Y195')]
     procedure HostedGridKeepsCurrentItemWhenInplaceEditorHasFocus;
+    [Category('StringGridAccessibility,Grid,A11Y216')]
+    [TestCase('VCL row', 'True,False')]
+    [TestCase('VCL cell', 'False,False')]
+    [TestCase('TMS cell', 'False,True')]
+    procedure HostedGridTransfersFocusToRootWhenCurrentRowScrollsOut(aRowSelect, aUseTms: Boolean);
+    [Test]
+    [Category('StringGridAccessibility,Grid,A11Y216')]
+    procedure RowSelectionModeChangeDisconnectsRemovedRows;
     [Test]
     procedure GridProviderHitTestingFindsNewlyVisibleCellAfterScroll;
     [Test]
@@ -116,7 +124,7 @@ implementation
 
 uses
   System.Classes, System.IOUtils, System.StrUtils, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.OleAcc, Winapi.Windows,
+  Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
   AdvGrid, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
@@ -125,6 +133,29 @@ uses
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 type
+  TGridScrollUiaRecorder = class(TInterfacedObject, IAccessibilityUiaApi)
+  private
+    fDisconnectTarget: IRawElementProviderSimple;
+    fFocusEvents: Integer;
+    fFocusTarget: IRawElementProviderSimple;
+    fNotifications: Integer;
+    fTargetDisconnects: Integer;
+  public
+    function ClientsAreListening: Boolean;
+    function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+    function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
+    function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
+    function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
+      const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
+    function RaiseNotification(const aProvider: IRawElementProviderSimple; aNotificationKind: NotificationKind;
+      aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
+      const aActivityId: WideString): HRESULT;
+    function RaiseStructureChanged(const aProvider: IRawElementProviderSimple; aStructureChangeType: StructureChangeType;
+      const aRuntimeId: TArray<Integer>): HRESULT;
+    function ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
+      const aProvider: IRawElementProviderSimple): LRESULT;
+  end;
+
   TGridModeSelectionProbe = class
   public
     Attempts: Integer;
@@ -148,6 +179,63 @@ type
   public
     procedure ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
   end;
+
+function TGridScrollUiaRecorder.ClientsAreListening: Boolean;
+begin
+  Result := True;
+end;
+
+function TGridScrollUiaRecorder.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+begin
+  if aProvider = fDisconnectTarget then
+  begin
+    Inc(fTargetDisconnects);
+  end;
+  Result := S_OK;
+end;
+
+function TGridScrollUiaRecorder.HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
+begin
+  aProvider := nil;
+  Result := S_FALSE;
+end;
+
+function TGridScrollUiaRecorder.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
+  aEventId: EVENTID): HRESULT;
+begin
+  if aEventId = UIA_AutomationFocusChangedEventId then
+  begin
+    Inc(fFocusEvents);
+    fFocusTarget := aProvider;
+  end;
+  Result := S_OK;
+end;
+
+function TGridScrollUiaRecorder.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
+  aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
+begin
+  Result := S_OK;
+end;
+
+function TGridScrollUiaRecorder.RaiseNotification(const aProvider: IRawElementProviderSimple;
+  aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing;
+  const aDisplayString, aActivityId: WideString): HRESULT;
+begin
+  Inc(fNotifications);
+  Result := S_OK;
+end;
+
+function TGridScrollUiaRecorder.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
+  aStructureChangeType: StructureChangeType; const aRuntimeId: TArray<Integer>): HRESULT;
+begin
+  Result := S_OK;
+end;
+
+function TGridScrollUiaRecorder.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
+  const aProvider: IRawElementProviderSimple): LRESULT;
+begin
+  Result := 0;
+end;
 
 procedure TGridModeSelectionProbe.VclSelect(aSender: TObject; aCol, aRow: Longint;
   var aCanSelect: Boolean);
@@ -234,12 +322,18 @@ begin
   aGrid.HandleNeeded;
 end;
 
-procedure CreateScrollableGridFixture(out aForm: TForm; out aGrid: TStringGrid);
+procedure CreateScrollableGridFixture(out aForm: TForm; out aGrid: TStringGrid;
+  aUseTms: Boolean = False);
 begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
 
-  aGrid := TStringGrid.Create(aForm);
+  if aUseTms then
+  begin
+    aGrid := TAdvStringGrid.Create(aForm);
+  end else begin
+    aGrid := TStringGrid.Create(aForm);
+  end;
   aGrid.Name := 'ScrollableGrid';
   aGrid.Parent := aForm;
   aGrid.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(165), ScaleValue(75));
@@ -1778,6 +1872,192 @@ begin
       lOtherForm.Free;
     end;
   finally
+    lForm.Free;
+  end;
+end;
+
+procedure ProcessGridScrollMessages;
+var
+  lDone: Boolean;
+begin
+  Application.ProcessMessages;
+  lDone := True;
+  if Assigned(Application.OnIdle) then
+  begin
+    Application.OnIdle(Application, lDone);
+  end;
+  Application.ProcessMessages;
+end;
+
+function GridFragmentHasFocus(const aFragment: IRawElementProviderFragment): Boolean;
+var
+  lResult: HRESULT;
+  lValue: OleVariant;
+begin
+  lResult := SimpleProvider(aFragment).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue);
+  if lResult = UIA_E_ELEMENTNOTAVAILABLE then
+  begin
+    Assert.IsTrue(VarIsEmpty(lValue));
+    Exit(False);
+  end;
+  Assert.AreEqual<HRESULT>(S_OK, lResult);
+  Result := Boolean(lValue);
+end;
+
+procedure AssertOnlyGridFragmentHasFocus(const aGrid, aItem: IRawElementProviderFragment);
+var
+  lChild: IRawElementProviderFragment;
+  lFocusedCount: Integer;
+begin
+  Assert.AreEqual(aItem = nil, GridFragmentHasFocus(aGrid), 'Grid root keyboard focus.');
+  lFocusedCount := 0;
+  lChild := FirstChildFragment(aGrid);
+  while lChild <> nil do
+  begin
+    if GridFragmentHasFocus(lChild) then
+    begin
+      Assert.IsTrue(lChild = aItem, 'Only the current grid item can have keyboard focus.');
+      Inc(lFocusedCount);
+    end;
+    lChild := NavigateFragment(lChild, NavigateDirection_NextSibling);
+  end;
+  Assert.AreEqual<Integer>(Ord(aItem <> nil), lFocusedCount, 'Number of grid items reporting keyboard focus.');
+end;
+
+procedure TStringGridAccessibilityTests.HostedGridTransfersFocusToRootWhenCurrentRowScrollsOut(
+  aRowSelect, aUseTms: Boolean);
+var
+  i: Integer;
+  lApi: IAccessibilityUiaApi;
+  lFocus: IRawElementProviderFragment;
+  lFocusEvents: Integer;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lNotifications: Integer;
+  lRecorder: TGridScrollUiaRecorder;
+  lRestored: IRawElementProviderFragment;
+  lRetained: IRawElementProviderFragment;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  CreateScrollableGridFixture(lForm, lGrid, aUseTms);
+  lRecorder := TGridScrollUiaRecorder.Create;
+  lApi := lRecorder;
+  try
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lGrid.Cells[1, 1] := 'Current row';
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    ProcessGridScrollMessages;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    lGridFragment := FirstChildFragment(FragmentFromSimple(lFormProvider));
+    Assert.IsTrue(Supports(lGridFragment, IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lRetained));
+    Assert.IsNotNull(lRetained);
+    AssertOnlyGridFragmentHasFocus(lGridFragment, lRetained);
+    lRecorder.fDisconnectTarget := SimpleProvider(lRetained);
+    lFocusEvents := lRecorder.fFocusEvents;
+    lNotifications := lRecorder.fNotifications;
+
+    for i := 1 to 5 do
+    begin
+      lGrid.Perform(WM_VSCROLL, SB_LINEDOWN, 0);
+      ProcessGridScrollMessages;
+    end;
+    Assert.AreEqual(1, lGrid.Row, 'Scrolling must preserve the current row.');
+    Assert.IsFalse(CellIsVisible(lGrid, 1, 1), 'The current cell must be outside the viewport.');
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    Assert.IsFalse(GridFragmentHasFocus(lRetained), 'The scrolled-out item must give up focus.');
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+    Assert.IsNull(lFocus, 'The root must not recreate the scrolled-out item for focus.');
+
+    AssertOnlyGridFragmentHasFocus(lGridFragment, nil);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+      SimpleProvider(lRetained).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+    Assert.IsTrue(VarIsEmpty(lValue), 'The removed item must clear its property result.');
+    Assert.AreEqual<Integer>(Ord(aRowSelect), lRecorder.fTargetDisconnects, 'UIA disconnect calls for the pruned item.');
+    Assert.AreEqual(lFocusEvents, lRecorder.fFocusEvents, 'Scroll out must not publish focus.');
+    Assert.AreEqual(lNotifications, lRecorder.fNotifications, 'Scroll out must not send a notification.');
+
+    for i := 1 to 5 do
+    begin
+      lGrid.Perform(WM_VSCROLL, SB_LINEUP, 0);
+      ProcessGridScrollMessages;
+    end;
+    Assert.AreEqual(1, lGrid.Row);
+    Assert.IsTrue(CellIsVisible(lGrid, 1, 1));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lRestored));
+    Assert.IsNotNull(lRestored);
+    Assert.IsFalse(lRestored = lRetained, 'The restored viewport must expose a fresh provider.');
+    AssertOnlyGridFragmentHasFocus(lGridFragment, lRestored);
+    Assert.AreEqual(lFocusEvents, lRecorder.fFocusEvents, 'Scroll in must not publish focus.');
+    Assert.AreEqual(lNotifications, lRecorder.fNotifications, 'Scroll in must not send a notification.');
+
+    lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    ProcessGridScrollMessages;
+    Assert.AreEqual(2, lGrid.Row);
+    Assert.AreEqual(lFocusEvents + 1, lRecorder.fFocusEvents, 'A real move must publish focus exactly once.');
+    Assert.AreEqual(lNotifications, lRecorder.fNotifications, 'Hosted grid navigation must not send a notification.');
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    Assert.IsTrue(SimpleProvider(lFocus) = lRecorder.fFocusTarget, 'The event must identify the current item.');
+    AssertOnlyGridFragmentHasFocus(lGridFragment, lFocus);
+    Assert.IsFalse(GridFragmentHasFocus(lRestored), 'The previous item must give up focus after the move.');
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lRecorder.fDisconnectTarget := nil;
+    lRecorder.fFocusTarget := nil;
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.RowSelectionModeChangeDisconnectsRemovedRows;
+var
+  lApi: IAccessibilityUiaApi;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lRecorder: TGridScrollUiaRecorder;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRow: IRawElementProviderFragment;
+  lTree: IAccessibilityProviderNode;
+begin
+  CreateScrollableGridFixture(lForm, lGrid);
+  lRecorder := TGridScrollUiaRecorder.Create;
+  lApi := lRecorder;
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lForm.Show;
+    lGrid.SetFocus;
+    lTree := TAccessibilityVclProviderBuilder.BuildForm(lForm, TAccessibilityVclAdapters.CreateDefaultRegistry, lApi);
+    lGridFragment := FirstChildFragment(lTree.FragmentProvider);
+    Assert.IsTrue(Supports(lGridFragment, IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lRow));
+    Assert.IsNotNull(lRow);
+    Assert.AreEqual('TStringGridRow', ProviderStringProperty(lRow, UIA_ClassNamePropertyId));
+    lRecorder.fDisconnectTarget := SimpleProvider(lRow);
+
+    lGrid.Options := lGrid.Options - [goRowSelect];
+    FirstChildFragment(lGridFragment);
+    Assert.AreEqual(1, lRecorder.fTargetDisconnects, 'Clearing row providers must disconnect the removed row.');
+  finally
+    lRecorder.fDisconnectTarget := nil;
     lForm.Free;
   end;
 end;

@@ -25,6 +25,8 @@ type
   TAccessibilityAdvStringGridAccess = class(TAdvStringGrid);
   TAccessibilityPeerStringGridAccess = class(TStringGrid);
 
+  TGridSelectionAxis = (saRow, saColumn);
+
   TGridSelectionSnapshot = class(TComponent)
   private
     fGrid: TStringGrid;
@@ -32,14 +34,15 @@ type
     fSelection: TGridRect;
     fSelectionBounds: TRect;
     fSelectedRows: TArray<Integer>;
+    fViewport: TPoint;
     function RestoreDisjunctRows(aGrid: TAdvStringGrid): Boolean;
+    function RestoreSelection: Boolean;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
     constructor Create(aGrid: TStringGrid); reintroduce;
     function Restore: Boolean;
     property Grid: TStringGrid read fGrid;
-    property Position: TPoint read fPosition;
   end;
 
   TAdvStringGridAdapter = class(TInterfacedObject, IAccessibilityControlAdapter, IAccessibilityVclProviderAdapter)
@@ -63,7 +66,10 @@ type
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function IsCurrentSelection: Boolean;
     function SelectCore: HResult;
-    function SelectWithTmsSettings: HResult;
+    function MoveSelectionAxis(const aChain: TObjectList<TGridSelectionSnapshot>; aAxis: TGridSelectionAxis;
+      aTarget: Integer): HResult;
+    function SelectionTargetExists: Boolean;
+    function SelectWithRollback(aUseCoordinateSetters: Boolean): HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
@@ -172,6 +178,7 @@ begin
   fGrid := aGrid;
   fGrid.FreeNotification(Self);
   fPosition := Point(fGrid.Col, fGrid.Row);
+  fViewport := Point(fGrid.LeftCol, fGrid.TopRow);
   fSelection := fGrid.Selection;
   fSelectionBounds := TRect(fSelection);
   // The Selection getter normalizes the rectangle. The setter expects anchor, then current cell.
@@ -248,6 +255,58 @@ end;
 
 function TGridSelectionSnapshot.Restore: Boolean;
 var
+  lAdvGrid: TAdvStringGrid;
+  lMoveRowOnScroll: Boolean;
+  lRestoredSelection: Boolean;
+  lScrollHorizontal: Boolean;
+  lScrollVertical: Boolean;
+begin
+  if fGrid = nil then
+  begin
+    Exit(False);
+  end;
+
+  lMoveRowOnScroll := False;
+  lScrollHorizontal := False;
+  lScrollVertical := False;
+  if fGrid is TAdvStringGrid then
+  begin
+    lAdvGrid := fGrid as TAdvStringGrid;
+    lScrollHorizontal := lAdvGrid.SyncGrid.ScrollHorizontal;
+    lScrollVertical := lAdvGrid.SyncGrid.ScrollVertical;
+    lMoveRowOnScroll := lAdvGrid.Navigation.MoveRowOnScroll;
+    // The grids can have distinct viewports even in a cyclic synchronization chain.
+    lAdvGrid.SyncGrid.ScrollHorizontal := False;
+    lAdvGrid.SyncGrid.ScrollVertical := False;
+    lAdvGrid.Navigation.MoveRowOnScroll := False;
+  end;
+  try
+    lRestoredSelection := RestoreSelection;
+    if (fGrid = nil) or (fViewport.X >= fGrid.ColCount) or (fViewport.Y >= fGrid.RowCount) then
+    begin
+      Exit(False);
+    end;
+    fGrid.LeftCol := fViewport.X;
+    if fGrid = nil then
+    begin
+      Exit(False);
+    end;
+    fGrid.TopRow := fViewport.Y;
+    Result := lRestoredSelection and (fGrid <> nil) and (fGrid.Col = fPosition.X) and (fGrid.Row = fPosition.Y) and
+      (TRect(fGrid.Selection) = fSelectionBounds) and (fGrid.LeftCol = fViewport.X) and (fGrid.TopRow = fViewport.Y);
+  finally
+    if fGrid is TAdvStringGrid then
+    begin
+      lAdvGrid := fGrid as TAdvStringGrid;
+      lAdvGrid.Navigation.MoveRowOnScroll := lMoveRowOnScroll;
+      lAdvGrid.SyncGrid.ScrollVertical := lScrollVertical;
+      lAdvGrid.SyncGrid.ScrollHorizontal := lScrollHorizontal;
+    end;
+  end;
+end;
+
+function TGridSelectionSnapshot.RestoreSelection: Boolean;
+var
   lRestoredRows: Boolean;
 begin
   if (fGrid = nil) or (fPosition.X >= fGrid.ColCount) or (fPosition.Y >= fGrid.RowCount) then
@@ -261,7 +320,8 @@ begin
     begin
       TAccessibilityAdvStringGridAccess(fGrid).GotoCellInt(fPosition.X, fPosition.Y);
     end else begin
-      TAccessibilityPeerStringGridAccess(fGrid).MoveColRow(fPosition.X, fPosition.Y, True, True);
+      // VCL's coordinate setters use FocusCell, which also updates the editor and calls OnClick.
+      TAccessibilityPeerStringGridAccess(fGrid).FocusCell(fPosition.X, fPosition.Y, True);
     end;
   end;
 
@@ -471,16 +531,8 @@ begin
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
-      begin
-        if fGridProvider = nil then
-        begin
-          aValue := False;
-        end else begin
-          lCurrentCell := fGridProvider.CurrentProviderCell;
-          aValue := fGridProvider.GridOwnsFocus and
-            (lCurrentCell.X = fCol) and (lCurrentCell.Y = fRow);
-        end;
-      end;
+      aValue := (fGridProvider <> nil) and fGridProvider.GridOwnsFocus and
+        fGridProvider.TryGetFocusableCell(lCurrentCell) and (lCurrentCell.X = fCol) and (lCurrentCell.Y = fRow);
   else
     Result := inherited DoGetPropertyValue(aPropertyId, aValue);
   end;
@@ -654,12 +706,30 @@ begin
   begin
     Exit(fGrid.Row = fRow);
   end;
-
   lCurrentCell := fGridProvider.CurrentProviderCell;
   Result := (lCurrentCell.Y = fRow) and (lCurrentCell.X = fCol);
 end;
 
+function SynchronizedPeer(aGrid: TStringGrid): TStringGrid;
+var
+  lAdvGrid: TAdvStringGrid;
+begin
+  Result := nil;
+  if aGrid is TAdvStringGrid then
+  begin
+    lAdvGrid := aGrid as TAdvStringGrid;
+    if lAdvGrid.SyncGrid.SelectionRow or lAdvGrid.SyncGrid.SelectionColumn or
+      lAdvGrid.SyncGrid.ScrollVertical or lAdvGrid.SyncGrid.ScrollHorizontal then
+    begin
+      Result := lAdvGrid.SyncGrid.Grid;
+    end;
+  end;
+end;
+
 function TAccessibilityAdvStringGridCellProvider.SelectCore: HResult;
+var
+  lHasPeer: Boolean;
+  lUseCoordinateSetters: Boolean;
 begin
   if IsDisconnected or (fGrid = nil) or not IsVisibleCell then
   begin
@@ -670,114 +740,216 @@ begin
     Exit(S_OK);
   end;
 
-  if fGrid.MouseActions.DisjunctRowSelect or ((fGrid.SyncGrid.Grid <> nil) and
-    (fGrid.SyncGrid.SelectionRow or fGrid.SyncGrid.SelectionColumn)) then
+  lHasPeer := SynchronizedPeer(fGrid) <> nil;
+  lUseCoordinateSetters := fGrid.MouseActions.DisjunctRowSelect or
+    (lHasPeer and (fGrid.SyncGrid.SelectionRow or fGrid.SyncGrid.SelectionColumn));
+  Result := SelectWithRollback(lUseCoordinateSetters);
+end;
+
+function GridCoordinate(aGrid: TStringGrid; aAxis: TGridSelectionAxis): Integer;
+begin
+  if aAxis = saRow then
   begin
-    Exit(SelectWithTmsSettings);
+    Exit(aGrid.Row);
   end;
 
-  // GotoCellInt validates both coordinates together, unlike the two setters.
-  TAccessibilityAdvStringGridAccess(fGrid).GotoCellInt(fCol, fRow);
-  if IsDisconnected or not IsVisibleCell then
+  Result := aGrid.Col;
+end;
+
+function TAccessibilityAdvStringGridCellProvider.MoveSelectionAxis(
+  const aChain: TObjectList<TGridSelectionSnapshot>; aAxis: TGridSelectionAxis; aTarget: Integer): HResult;
+var
+  i: Integer;
+  lAdvGrid: TAdvStringGrid;
+  lExpected: Integer;
+  lGrid: TStringGrid;
+  lNewRequest: Boolean;
+  lPrevious: TArray<Integer>;
+begin
+  SetLength(lPrevious, aChain.Count);
+  for i := 0 to Pred(aChain.Count) do
+  begin
+    lGrid := aChain[i].Grid;
+    if lGrid = nil then
+    begin
+      Exit(E_FAIL);
+    end;
+    lPrevious[i] := GridCoordinate(lGrid, aAxis);
+  end;
+
+  if aAxis = saRow then
+  begin
+    fGrid.Row := aTarget;
+  end else begin
+    fGrid.Col := aTarget;
+  end;
+  if aChain[0].Grid = nil then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
-  if not IsCurrentSelection then
+
+  // A TMS setter forwards the resulting coordinate if it received a different request.
+  // Each peer can reject that coordinate or stop forwarding when it has already reached it.
+  for i := 0 to Pred(aChain.Count) do
   begin
-    Exit(E_FAIL);
+    lGrid := aChain[i].Grid;
+    if lGrid = nil then
+    begin
+      Exit(E_FAIL);
+    end;
+    lExpected := aTarget;
+    if (i > 0) and (aAxis = saRow) and (lGrid is TAdvStringGrid) then
+    begin
+      lExpected := Max(aTarget, lGrid.FixedRows);
+      lNewRequest := lPrevious[i] <> lExpected;
+    end else begin
+      lNewRequest := lPrevious[i] <> aTarget;
+      if (aAxis = saColumn) and (goRowSelect in lGrid.Options) then
+      begin
+        lExpected := lGrid.FixedCols;
+      end;
+    end;
+    if GridCoordinate(lGrid, aAxis) <> lExpected then
+    begin
+      Exit(E_FAIL);
+    end;
+    if not lNewRequest or (i = Pred(aChain.Count)) or not (lGrid is TAdvStringGrid) then
+    begin
+      Break;
+    end;
+    lAdvGrid := lGrid as TAdvStringGrid;
+    if ((aAxis = saRow) and not lAdvGrid.SyncGrid.SelectionRow) or
+      ((aAxis = saColumn) and not lAdvGrid.SyncGrid.SelectionColumn) then
+    begin
+      Break;
+    end;
+    if lAdvGrid.SyncGrid.Grid <> aChain[i + 1].Grid then
+    begin
+      Exit(E_FAIL);
+    end;
+    aTarget := lExpected;
   end;
+
   Result := S_OK;
 end;
 
-function TAccessibilityAdvStringGridCellProvider.SelectWithTmsSettings: HResult;
+function RestoreSelectionChain(const aChain: TObjectList<TGridSelectionSnapshot>): Boolean;
 var
-  lEventPause: IInterface;
-  lOriginal: TGridSelectionSnapshot;
-  lPeer: TGridSelectionSnapshot;
-  lPeerGrid: TStringGrid;
-  lPeerRow: Integer;
-  lSyncRow: Boolean;
-  lSyncCol: Boolean;
-  lSourceRestored: Boolean;
+  i: Integer;
   lPeerRestored: Boolean;
+  lRestored: Boolean;
+  lSourceRestored: Boolean;
 begin
-  lOriginal := TGridSelectionSnapshot.Create(fGrid);
-  lPeer := nil;
-  try
-    lSyncRow := (fGrid.SyncGrid.Grid <> nil) and fGrid.SyncGrid.SelectionRow and (fGrid.Row <> fRow);
-    lSyncCol := (fGrid.SyncGrid.Grid <> nil) and fGrid.SyncGrid.SelectionColumn and
-      (fGrid.Col <> fCol) and not (goRowSelect in fGrid.Options);
-    lPeerGrid := nil;
-    if lSyncRow or lSyncCol then
-    begin
-      lPeerGrid := fGrid.SyncGrid.Grid;
-      lPeer := TGridSelectionSnapshot.Create(lPeerGrid);
-    end;
-    lEventPause := TAccessibilityGridSelectionEvents.Pause(fGrid, lPeerGrid);
-
-    Result := E_FAIL;
+  lSourceRestored := False;
+  lPeerRestored := True;
+  for i := 0 to Pred(aChain.Count) do
+  begin
     try
-      // Preserve TMS's disjunct selection and peer synchronization. Stop at the first rejected axis.
-      fGrid.Row := fRow;
-      if IsDisconnected or not IsVisibleCell then
-      begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
-      end;
-      if fGrid.Row <> fRow then
-      begin
-        Exit;
-      end;
-      if lSyncRow then
-      begin
-        if lPeer.Grid = nil then
-        begin
-          Exit;
-        end;
-        lPeerRow := fRow;
-        if lPeer.Grid is TAdvStringGrid then
-        begin
-          lPeerRow := Max(lPeerRow, lPeer.Grid.FixedRows);
-        end;
-        if lPeer.Grid.Row <> lPeerRow then
-        begin
-          Exit;
-        end;
-      end;
+      lRestored := aChain[i].Restore;
+    except
+      TAccessibilityDiagnostics.LogBoundaryException('TMS grid selection rollback', ExceptObject);
+      lRestored := False;
+    end;
+    if (i > 0) and (aChain[i].Grid = nil) then
+    begin
+      TAccessibilityDiagnostics.Log(Format('TMS grid selection rollback skipped destroyed peer %d', [i + 1]));
+      Continue;
+    end;
+    if not lRestored then
+    begin
+      TAccessibilityDiagnostics.Log(Format('TMS grid selection rollback failed at grid %d', [i + 1]));
+    end;
+    if i = 0 then
+    begin
+      lSourceRestored := lRestored;
+    end else begin
+      lPeerRestored := lPeerRestored and lRestored;
+    end;
+  end;
+  Result := lSourceRestored and lPeerRestored;
+  if not Result then
+  begin
+    TAccessibilityDiagnostics.Log(Format('TMS grid selection rollback failed (source restored=%s, peer restored=%s)',
+      [BoolToStr(lSourceRestored, True), BoolToStr(lPeerRestored, True)]));
+  end;
+end;
 
-      if not (goRowSelect in fGrid.Options) then
+function TAccessibilityAdvStringGridCellProvider.SelectionTargetExists: Boolean;
+var
+  lRealCell: TPoint;
+begin
+  if (fCol >= fGrid.ColCount) or (fRow >= fGrid.RowCount) then
+  begin
+    Exit(False);
+  end;
+  lRealCell := fGridProvider.RealCell(fCol, fRow);
+  Result := not fGrid.IsHiddenColumn(lRealCell.X) and not fGrid.IsHiddenRow(fGrid.RealRowIndex(fRow));
+end;
+
+function TAccessibilityAdvStringGridCellProvider.SelectWithRollback(aUseCoordinateSetters: Boolean): HResult;
+var
+  lAffected: TList<TWinControl>;
+  lChain: TObjectList<TGridSelectionSnapshot>;
+  lCommitted: Boolean;
+  lEventPause: IInterface;
+  lGrid: TStringGrid;
+  lGridNode: IAccessibilityProviderNode;
+begin
+  lGridNode := fGridProvider;
+  lChain := TObjectList<TGridSelectionSnapshot>.Create;
+  try
+    lAffected := TList<TWinControl>.Create;
+    try
+      lGrid := fGrid;
+      while (lGrid <> nil) and not lAffected.Contains(lGrid) do
       begin
-        fGrid.Col := fCol;
+        lChain.Add(TGridSelectionSnapshot.Create(lGrid));
+        lAffected.Add(lGrid);
+        lGrid := SynchronizedPeer(lGrid);
       end;
-      if IsDisconnected or not IsVisibleCell then
+      lEventPause := TAccessibilityGridSelectionEvents.Pause(lAffected.ToArray);
+    finally
+      lAffected.Free;
+    end;
+
+    lCommitted := False;
+    try
+      if aUseCoordinateSetters then
       begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
-      end;
-      if lSyncCol and ((lPeer.Grid = nil) or
-        (not (goRowSelect in lPeer.Grid.Options) and (lPeer.Grid.Col <> fCol))) then
-      begin
-        Exit;
-      end;
-      if IsCurrentSelection then
-      begin
+        Result := MoveSelectionAxis(lChain, saRow, fRow);
+        if Result = S_OK then
+        begin
+          if not (goRowSelect in fGrid.Options) then
+          begin
+            Result := MoveSelectionAxis(lChain, saColumn, fCol);
+          end;
+        end;
+      end else begin
+        // GotoCellInt validates both coordinates together, unlike the two setters.
+        TAccessibilityAdvStringGridAccess(fGrid).GotoCellInt(fCol, fRow);
         Result := S_OK;
       end;
-    finally
-      if Result <> S_OK then
+      if Result = S_OK then
       begin
-        lSourceRestored := lOriginal.Restore;
-        lPeerRestored := (lPeer = nil) or lPeer.Restore;
-        if not (lSourceRestored and lPeerRestored) then
+        // A callback can prune this provider by scrolling. The live selection still determines the result.
+        if (lChain[0].Grid = nil) or lGridNode.IsDisconnected or not SelectionTargetExists then
         begin
-          TAccessibilityDiagnostics.Log(Format('TMS grid selection rollback failed (source restored=%s, peer restored=%s)',
-            [BoolToStr(lSourceRestored, True), BoolToStr(lPeerRestored, True)]));
-          Result := E_ABORT;
+          Result := UIA_E_ELEMENTNOTAVAILABLE;
+        end else if not ((fGrid.Row = fRow) and (fGrid.Col = fCol)) and not IsCurrentSelection then
+        begin
+          Result := E_FAIL;
         end;
+      end;
+      lCommitted := Result = S_OK;
+    finally
+      if not lCommitted and not RestoreSelectionChain(lChain) then
+      begin
+        Result := E_ABORT;
       end;
     end;
   finally
     lEventPause := nil;
-    lPeer.Free;
-    lOriginal.Free;
+    lChain.Free;
   end;
 end;
 
@@ -1009,7 +1181,7 @@ end;
 function TAccessibilityAdvStringGridProvider.TryGetFocusableCell(out aCell: TPoint): Boolean;
 begin
   aCell := CurrentProviderCell;
-  Result := IsAccessibleCell(aCell.X, aCell.Y);
+  Result := IsVisibleCell(aCell.X, aCell.Y);
 end;
 
 function TAccessibilityAdvStringGridProvider.DoSetFocus: HResult;

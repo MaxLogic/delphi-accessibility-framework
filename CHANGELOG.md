@@ -5,10 +5,12 @@
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
+- TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
 - UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook.
 - MSAA reports a VCL action menu's focused item in the active menu or submenu. A toolbar button or closed menu item that retains its selection no longer claims keyboard focus.
-- UI Automation selects VCL string grid cells in a single move. VCL and opt-in TMS grid adapters report rejected selections and unavailable targets. TMS grids preserve synchronized selections and disjunct rows. In those configurations, a UIA request can call `OnCellChanging` twice. If either move is rejected, the adapter attempts to restore both grids and reports and logs a rollback failure.
+- UI Automation selects VCL string grid cells in a single move. VCL and opt-in TMS grid adapters report rejected selections and unavailable targets. TMS grids preserve synchronized selections and disjunct rows. In those configurations, a UIA request can call `OnCellChanging` twice. The adapter reports and logs a rollback failure if it cannot restore the original grid state.
 - Retained string grid providers clear their focus when another window takes it. MSAA reports the focused framework item, including the active action menu item, or falls back to the focused window. An unfocused subtree returns an empty result. UI Automation can move keyboard focus to an eligible hosted grid.
 
 ## 2026-11-24

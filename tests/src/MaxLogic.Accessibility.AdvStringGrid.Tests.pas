@@ -49,6 +49,29 @@ type
     [TestCase('Source focused', 'False')]
     [TestCase('Peer focused', 'True')]
     procedure RejectedTmsSelectionDoesNotPublishIntermediateCell(aFocusPeer: Boolean);
+    [Category('AdvStringGridAccessibility,A11Y198,A11Y220')]
+    [TestCase('Source row veto', '1,False,False,False')]
+    [TestCase('Source column veto', '2,False,False,False')]
+    [TestCase('Tail row veto', '1,True,False,False')]
+    [TestCase('Tail column veto', '2,True,False,False')]
+    [TestCase('Cyclic chain column veto', '2,False,True,False')]
+    [TestCase('Column handler raises', '2,False,False,True')]
+    procedure RejectedTmsSelectionRestoresSynchronizationChain(aVetoOn: Integer;
+      aVetoAtTail, aCycle, aRaise: Boolean);
+    [Category('AdvStringGridAccessibility,A11Y198,A11Y220')]
+    [TestCase('Accepted', 'False')]
+    [TestCase('Rejected', 'True')]
+    procedure TmsSynchronizationNotifiesVclPeerOnMoveAndRestore(aVeto: Boolean);
+    [Category('AdvStringGridAccessibility,A11Y220')]
+    [TestCase('Accepted', 'False')]
+    [TestCase('Rejected', 'True')]
+    procedure TmsSelectionReportsOutcomeWhenPeerScrollsTargetOut(aVeto: Boolean);
+    [Test]
+    [Category('AdvStringGridAccessibility,A11Y220')]
+    procedure TmsSelectionRestoresViewportWhenCallbackScrollsAndRejects;
+    [Test]
+    [Category('AdvStringGridAccessibility,A11Y220')]
+    procedure TmsRejectionRestoresSurvivingGridsWhenTailIsDestroyed;
     [Test]
     [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
     procedure OptInProviderContainsSelectionHandlerFailure;
@@ -96,13 +119,24 @@ type
   TAdvGridSelectionProbe = class
   private
     fAttempts: TArray<TPoint>;
+    fDestroyOnSelection: TAdvStringGrid;
     fVeto: Boolean;
     fVetoOn: Integer;
     fVetoRestore: Boolean;
     fNotifyGrid: TAdvStringGrid;
+    fRaiseOn: Integer;
+    fScrollOnVeto: Boolean;
   public
     procedure ObserveSelection(aSender: TObject; aOldRow, aOldCol, aNewRow, aNewCol: Integer;
       var aCanChange: Boolean);
+  end;
+
+  TVclPeerSelectionProbe = class
+  private
+    fCalls: TArray<string>;
+  public
+    procedure ObserveClick(aSender: TObject);
+    procedure ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
   end;
 
   TGridSelectionFailure = class
@@ -144,6 +178,11 @@ procedure TAdvGridSelectionProbe.ObserveSelection(aSender: TObject; aOldRow, aOl
   var aCanChange: Boolean);
 begin
   fAttempts := fAttempts + [Point(aNewCol, aNewRow)];
+  FreeAndNil(fDestroyOnSelection);
+  if Length(fAttempts) = fRaiseOn then
+  begin
+    raise Exception.Create('Synthetic synchronized grid selection failure.');
+  end;
   if (fNotifyGrid <> nil) and (Length(fAttempts) = fVetoOn) then
   begin
     // Application callbacks can notify the framework before TMS returns from the second setter.
@@ -151,6 +190,24 @@ begin
   end;
   aCanChange := not fVeto and (Length(fAttempts) <> fVetoOn) and
     not (fVetoRestore and (aNewCol = 1) and (aNewRow = 1));
+  if not aCanChange and fScrollOnVeto and (aSender is TAdvStringGrid) then
+  begin
+    (aSender as TAdvStringGrid).LeftCol := 4;
+  end;
+end;
+
+procedure TVclPeerSelectionProbe.ObserveClick(aSender: TObject);
+var
+  lGrid: TStringGrid;
+begin
+  Assert.IsTrue(aSender is TStringGrid);
+  lGrid := aSender as TStringGrid;
+  fCalls := fCalls + [Format('click %d,%d', [lGrid.Col, lGrid.Row])];
+end;
+
+procedure TVclPeerSelectionProbe.ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
+begin
+  fCalls := fCalls + [Format('select %d,%d', [aCol, aRow])];
 end;
 
 constructor TAdvStringGridTestUiaApi.Create(aListen: Boolean);
@@ -1238,6 +1295,331 @@ begin
     lPeerForm.Free;
     lProbe.Free;
     lPeerProbe.Free;
+  end;
+end;
+
+procedure EnableSelectionAndScrollSync(aGrid, aPeer: TAdvStringGrid);
+begin
+  aGrid.SyncGrid.Grid := aPeer;
+  aGrid.SyncGrid.SelectionRow := True;
+  aGrid.SyncGrid.SelectionColumn := True;
+  aGrid.SyncGrid.ScrollVertical := True;
+  aGrid.SyncGrid.ScrollHorizontal := True;
+end;
+
+function GridPositionAndView(aGrid: TStringGrid): string;
+begin
+  Result := Format('cell %d,%d view %d,%d', [aGrid.Col, aGrid.Row, aGrid.LeftCol, aGrid.TopRow]);
+end;
+
+procedure TAdvStringGridAccessibilityTests.TmsSelectionReportsOutcomeWhenPeerScrollsTargetOut(aVeto: Boolean);
+const
+  cSourceBefore = 'cell 1,1 view 1,1';
+  cPeerBefore = 'cell 5,12 view 4,11';
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lPeer: TAdvStringGrid;
+  lPeerForm: TForm;
+  lProbe: TAdvGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HRESULT;
+  lSelectionItem: ISelectionItemProvider;
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lPeerForm := nil;
+  lProbe := TAdvGridSelectionProbe.Create;
+  try
+    CreateScrollableAdvGridFixture(lPeerForm, lPeer);
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lPeer.Height := ScaleValue(75);
+    lPeer.ColCount := 12;
+    lPeer.RowCount := 60;
+    lPeer.Col := 5;
+    lPeer.Row := 12;
+    lPeer.LeftCol := 4;
+    lPeer.TopRow := 11;
+    EnableSelectionAndScrollSync(lGrid, lPeer);
+    EnableSelectionAndScrollSync(lPeer, lGrid);
+    if aVeto then
+    begin
+      lProbe.fVetoOn := 1;
+      lGrid.OnCellChanging := lProbe.ObserveSelection;
+    end;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.IsTrue(AdvCellIsVisible(lGrid, 2, 2));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+    Assert.AreEqual(cSourceBefore, GridPositionAndView(lGrid));
+    Assert.AreEqual(cPeerBefore, GridPositionAndView(lPeer));
+
+    lResult := lSelectionItem.Select;
+    if aVeto then
+    begin
+      Assert.AreEqual<HRESULT>(E_FAIL, lResult);
+      Assert.AreEqual(cSourceBefore, GridPositionAndView(lGrid), 'Restore the source selection and viewport.');
+      Assert.AreEqual(cPeerBefore, GridPositionAndView(lPeer), 'Restore the peer selection and viewport.');
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, lResult);
+      Assert.AreEqual(2, lGrid.Col, 'Keep the accepted source column.');
+      Assert.AreEqual(2, lGrid.Row, 'Keep the accepted source row.');
+      Assert.AreEqual(2, lPeer.Col, 'Keep the accepted peer column.');
+      Assert.AreEqual(2, lPeer.Row, 'Keep the accepted peer row.');
+    end;
+  finally
+    lForm.Free;
+    lPeerForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.TmsSelectionRestoresViewportWhenCallbackScrollsAndRejects;
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lProbe: TAdvGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lSelectionItem: ISelectionItemProvider;
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridSelectionProbe.Create;
+  try
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lProbe.fVetoOn := 1;
+    lProbe.fScrollOnVeto := True;
+    lGrid.OnCellChanging := lProbe.ObserveSelection;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.IsTrue(AdvCellIsVisible(lGrid, 2, 2));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+
+    Assert.AreEqual<HRESULT>(E_FAIL, lSelectionItem.Select);
+    Assert.AreEqual<NativeInt>(1, Length(lProbe.fAttempts), 'The request must reach the application callback.');
+    Assert.AreEqual('cell 1,1 view 1,1', GridPositionAndView(lGrid), 'Restore the selection and viewport.');
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.TmsRejectionRestoresSurvivingGridsWhenTailIsDestroyed;
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lPeer: TAdvStringGrid;
+  lPeerForm: TForm;
+  lProbe: TAdvGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HRESULT;
+  lSelectionItem: ISelectionItemProvider;
+  lTail: TAdvStringGrid;
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lPeerForm := nil;
+  lProbe := TAdvGridSelectionProbe.Create;
+  try
+    CreateScrollableAdvGridFixture(lPeerForm, lPeer);
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lPeer.RowCount := 24;
+    lPeer.Col := 2;
+    lPeer.Row := 12;
+    lPeer.LeftCol := 1;
+    lPeer.TopRow := 11;
+    // TMS clears its sync reference when a peer owned by the same form is destroyed.
+    lTail := TAdvStringGrid.Create(lPeerForm);
+    lTail.Parent := lPeerForm;
+    lTail.RowCount := 24;
+    lTail.Col := 2;
+    lTail.Row := 21;
+    EnableSelectionAndScrollSync(lGrid, lPeer);
+    EnableSelectionAndScrollSync(lPeer, lTail);
+    lProbe.fDestroyOnSelection := lTail;
+    lPeer.OnCellChanging := lProbe.ObserveSelection;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+    lResult := lSelectionItem.Select;
+    Assert.IsNull(lProbe.fDestroyOnSelection, 'The selection callback must destroy the tail.');
+    Assert.AreEqual('cell 1,1 view 1,1', GridPositionAndView(lGrid));
+    Assert.AreEqual('cell 2,12 view 1,11', GridPositionAndView(lPeer));
+    Assert.AreEqual<HRESULT>(E_FAIL, lResult, 'A destroyed peer does not make restoration of survivors fail.');
+  finally
+    lForm.Free;
+    lPeerForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.RejectedTmsSelectionRestoresSynchronizationChain(aVetoOn: Integer;
+  aVetoAtTail, aCycle, aRaise: Boolean);
+var
+  lCell: IRawElementProviderSimple;
+  lExpected: HRESULT;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lPeer: TAdvStringGrid;
+  lPeerForm: TForm;
+  lProbe: TAdvGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HRESULT;
+  lSelectionItem: ISelectionItemProvider;
+  lTail: TAdvStringGrid;
+  lTailForm: TForm;
+
+  procedure ConfigurePeer(aPeer: TAdvStringGrid; aCol, aRow: Integer);
+  begin
+    aPeer.Height := ScaleValue(75);
+    aPeer.ColCount := 12;
+    aPeer.RowCount := 60;
+    aPeer.Col := aCol;
+    aPeer.Row := aRow;
+    aPeer.LeftCol := Pred(aCol);
+    aPeer.TopRow := Pred(aRow);
+  end;
+
+  function PositionAndView(aGrid: TStringGrid): string;
+  begin
+    Result := Format('cell %d,%d view %d,%d', [aGrid.Col, aGrid.Row, aGrid.LeftCol, aGrid.TopRow]);
+  end;
+
+  function ChainState: string;
+  begin
+    Result := PositionAndView(lGrid) + ' / ' + PositionAndView(lPeer) + ' / ' + PositionAndView(lTail);
+  end;
+
+const
+  cOriginal = 'cell 1,1 view 1,1 / cell 5,12 view 4,11 / cell 7,21 view 6,20';
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lPeerForm := nil;
+  lTailForm := nil;
+  lProbe := TAdvGridSelectionProbe.Create;
+  try
+    CreateScrollableAdvGridFixture(lPeerForm, lPeer);
+    CreateScrollableAdvGridFixture(lTailForm, lTail);
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    ConfigurePeer(lPeer, 5, 12);
+    ConfigurePeer(lTail, 7, 21);
+    lGrid.SyncGrid.Grid := lPeer;
+    lGrid.SyncGrid.SelectionRow := True;
+    lGrid.SyncGrid.SelectionColumn := True;
+    lGrid.SyncGrid.ScrollVertical := True;
+    lGrid.SyncGrid.ScrollHorizontal := True;
+    lPeer.SyncGrid.Grid := lTail;
+    lPeer.SyncGrid.SelectionRow := True;
+    lPeer.SyncGrid.SelectionColumn := True;
+    lPeer.SyncGrid.ScrollVertical := True;
+    lPeer.SyncGrid.ScrollHorizontal := True;
+    if aCycle then
+    begin
+      lTail.SyncGrid.Grid := lGrid;
+      lTail.SyncGrid.SelectionRow := True;
+      lTail.SyncGrid.SelectionColumn := True;
+      lTail.SyncGrid.ScrollVertical := True;
+    end;
+    lExpected := E_FAIL;
+    if aRaise then
+    begin
+      lProbe.fRaiseOn := aVetoOn;
+      lExpected := E_UNEXPECTED;
+    end else begin
+      lProbe.fVetoOn := aVetoOn;
+    end;
+    if aVetoAtTail then
+    begin
+      lTail.OnCellChanging := lProbe.ObserveSelection;
+    end else begin
+      lGrid.OnCellChanging := lProbe.ObserveSelection;
+    end;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+    Assert.AreEqual(cOriginal, ChainState, 'Each grid must start with an independent viewport.');
+    lResult := lSelectionItem.Select;
+    Assert.AreEqual(cOriginal, ChainState, 'Rollback must restore the selection and viewport of every grid.');
+    Assert.AreEqual<HRESULT>(lExpected, lResult, 'Report the callback failure wherever it occurred in the chain.');
+  finally
+    lForm.Free;
+    lPeerForm.Free;
+    lTailForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.TmsSynchronizationNotifiesVclPeerOnMoveAndRestore(aVeto: Boolean);
+var
+  lCell: IRawElementProviderSimple;
+  lExpected: HRESULT;
+  lExpectedCalls: string;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lPeer: TStringGrid;
+  lPeerProbe: TVclPeerSelectionProbe;
+  lProbe: TAdvGridSelectionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lSelectionItem: ISelectionItemProvider;
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridSelectionProbe.Create;
+  lPeerProbe := TVclPeerSelectionProbe.Create;
+  try
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lPeer := TStringGrid.Create(lForm);
+    lPeer.Parent := lForm;
+    lPeer.Col := 1;
+    lPeer.Row := 1;
+    lGrid.SyncGrid.Grid := lPeer;
+    lGrid.SyncGrid.SelectionRow := True;
+    lGrid.SyncGrid.SelectionColumn := True;
+    lPeer.OnSelectCell := lPeerProbe.ObserveSelection;
+    lPeer.OnClick := lPeerProbe.ObserveClick;
+    lExpected := S_OK;
+    lExpectedCalls := 'select 1,2 / click 1,2 / select 2,2 / click 2,2';
+    if aVeto then
+    begin
+      lProbe.fVetoOn := 2;
+      lGrid.OnCellChanging := lProbe.ObserveSelection;
+      lExpected := E_FAIL;
+      lExpectedCalls := 'select 1,2 / click 1,2 / select 1,1 / click 1,1';
+    end;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lCell));
+    Assert.IsTrue(Supports(lCell, ISelectionItemProvider, lSelectionItem));
+    Assert.AreEqual<HRESULT>(lExpected, lSelectionItem.Select);
+    Assert.AreEqual(lExpectedCalls, string.Join(' / ', lPeerProbe.fCalls),
+      'The VCL peer must notify selection and click handlers in the same order for both moves.');
+  finally
+    lForm.Free;
+    lPeerProbe.Free;
+    lProbe.Free;
   end;
 end;
 

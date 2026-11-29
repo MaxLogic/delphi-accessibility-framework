@@ -52,7 +52,8 @@ type
 
   // Only the affected grids pause item publication during a multi-step selection.
   TAccessibilityGridSelectionEvents = record
-    class function Pause(aGrid, aPeer: TWinControl): IInterface; static;
+    class function Pause(aGrid, aPeer: TWinControl): IInterface; overload; static;
+    class function Pause(const aGrids: TArray<TWinControl>): IInterface; overload; static;
     class function IsPaused(aGrid: TWinControl): Boolean; static;
   end;
 
@@ -87,11 +88,10 @@ type
 
   TGridSelectionEventPause = class(TInterfacedObject)
   private
-    fGrid: TWinControl;
-    fPeer: TWinControl;
+    fGrids: TArray<TWinControl>;
     fPrevious: TGridSelectionEventPause;
   public
-    constructor Create(aGrid, aPeer: TWinControl);
+    constructor Create(const aGrids: TArray<TWinControl>);
     destructor Destroy; override;
   end;
 
@@ -1443,11 +1443,10 @@ end;
 threadvar
   gGridSelectionEventPause: TGridSelectionEventPause;
 
-constructor TGridSelectionEventPause.Create(aGrid, aPeer: TWinControl);
+constructor TGridSelectionEventPause.Create(const aGrids: TArray<TWinControl>);
 begin
   inherited Create;
-  fGrid := aGrid;
-  fPeer := aPeer;
+  fGrids := aGrids;
   fPrevious := gGridSelectionEventPause;
   gGridSelectionEventPause := Self;
 end;
@@ -1460,11 +1459,17 @@ end;
 
 class function TAccessibilityGridSelectionEvents.Pause(aGrid, aPeer: TWinControl): IInterface;
 begin
-  Result := TGridSelectionEventPause.Create(aGrid, aPeer);
+  Result := Pause([aGrid, aPeer]);
+end;
+
+class function TAccessibilityGridSelectionEvents.Pause(const aGrids: TArray<TWinControl>): IInterface;
+begin
+  Result := TGridSelectionEventPause.Create(aGrids);
 end;
 
 class function TAccessibilityGridSelectionEvents.IsPaused(aGrid: TWinControl): Boolean;
 var
+  lGrid: TWinControl;
   lPause: TGridSelectionEventPause;
 begin
   if aGrid <> nil then
@@ -1472,9 +1477,12 @@ begin
     lPause := gGridSelectionEventPause;
     while lPause <> nil do
     begin
-      if (lPause.fGrid = aGrid) or (lPause.fPeer = aGrid) then
+      for lGrid in lPause.fGrids do
       begin
-        Exit(True);
+        if lGrid = aGrid then
+        begin
+          Exit(True);
+        end;
       end;
       lPause := lPause.fPrevious;
     end;
@@ -5400,8 +5408,9 @@ begin
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
-      aValue := (fGridProvider <> nil) and fGridProvider.GridOwnsFocus and
-        (fGrid.Col = fCol) and (fGrid.Row = fRow);
+      aValue := (fGridProvider <> nil) and (fGrid.Col = fCol) and (fGrid.Row = fRow) and
+        not GridUsesRowSelection(fGrid) and fGridProvider.GridOwnsFocus and
+        ControlIsInActiveVisibleTree(fGrid) and fGridProvider.CanExposeFocusedItem;
   else
     Result := inherited DoGetPropertyValue(aPropertyId, aValue);
   end;
@@ -5717,7 +5726,8 @@ begin
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleRow;
     UIA_HasKeyboardFocusPropertyId:
-      aValue := (fGridProvider <> nil) and fGridProvider.GridOwnsFocus and (fGrid.Row = fRow);
+      aValue := (fGridProvider <> nil) and (fGrid.Row = fRow) and GridUsesRowSelection(fGrid) and
+        fGridProvider.GridOwnsFocus and fGridProvider.CanExposeFocusedItem;
   else
     Result := inherited DoGetPropertyValue(aPropertyId, aValue);
   end;
@@ -5939,8 +5949,8 @@ begin
     begin
       if fRows.TryGetValue(lRow, lRowProvider) then
       begin
-        RemoveChildNode(lRowProvider, False);
         fRows.Remove(lRow);
+        RemoveChildNode(lRowProvider, True);
       end;
     end;
   finally
@@ -6231,8 +6241,8 @@ begin
       begin
         if fRows.TryGetValue(lRow, lRowProvider) then
         begin
-          RemoveChildNode(lRowProvider, False);
           fRows.Remove(lRow);
+          RemoveChildNode(lRowProvider, True);
         end;
       end;
     end;
@@ -6413,8 +6423,7 @@ begin
   begin
     Exit(GridRowIsVisible(fGrid, fGrid.Row));
   end;
-  Result := (fGrid.Col >= 0) and (fGrid.Col < fGrid.ColCount) and (fGrid.Row >= 0) and
-    (fGrid.Row < fGrid.RowCount);
+  Result := IsVisibleCell(fGrid.Col, fGrid.Row);
 end;
 
 function TAccessibilityStringGridProvider.DoSetFocus: HResult;

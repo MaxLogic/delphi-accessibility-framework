@@ -2193,7 +2193,7 @@ begin
 end;
 
 function CheckMsaaProviderFocusTree(const aProvider: IRawElementProviderSimple; const aAccessible: IAccessible;
-  const aScenario, aFocusedName: string; const aKinds: TStrings): IAccessible;
+  const aScenario, aFocusedName: string; const aKinds: TStrings; const aFocusedKind: string = ''): IAccessible;
 var
   i: Integer;
   lAccess: IAccessibilityProviderDirectAccess;
@@ -2224,7 +2224,7 @@ begin
     lWindow := 0;
   end;
   lLogicalSelf := (lWindow = 0) and (aFocusedName <> '') and
-    (aAccessible.Get_accName(CHILDID_SELF, lName) = S_OK) and (string(lName) = aFocusedName);
+    ((aFocusedKind = '') or (lKind = aFocusedKind)) and (aAccessible.Get_accName(CHILDID_SELF, lName) = S_OK) and (string(lName) = aFocusedName);
 
   Assert.IsTrue(Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess), lKind);
   Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChildCount(lChildCount), lContext + ' child count');
@@ -2233,7 +2233,7 @@ begin
     Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(Pred(i), lChildProvider), lContext + ' provider child');
     Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChild(i, lChildDispatch), lContext + ' accessible child');
     lChild := AccessibleFromDispatch(lChildDispatch);
-    lChildFocus := CheckMsaaProviderFocusTree(lChildProvider, lChild, aScenario, aFocusedName, aKinds);
+    lChildFocus := CheckMsaaProviderFocusTree(lChildProvider, lChild, aScenario, aFocusedName, aKinds, aFocusedKind);
     if lChildFocus <> nil then
     begin
       Result := lChildFocus;
@@ -2288,14 +2288,16 @@ var
   lSpeedButton: TSpeedButton;
   lStatus: TStatusBar;
 
-  procedure CheckTree(aFocusedWindow: TWinControl; const aFocusedName: string = '');
+  procedure CheckTree(aFocusedWindow: TWinControl; const aFocusedName: string = '';
+    const aFocusedKind: string = '');
   var
     lFound: IAccessible;
   begin
     Winapi.Windows.SetFocus(aFocusedWindow.Handle);
     Assert.AreEqual<HWND>(aFocusedWindow.Handle, GetFocus, aFocusedWindow.ClassName);
     lFound := CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
-      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), aFocusedWindow.ClassName, aFocusedName, lKinds);
+      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), aFocusedWindow.ClassName, aFocusedName,
+      lKinds, aFocusedKind);
     Assert.AreEqual(aFocusedName <> '', lFound <> nil, aFocusedName);
   end;
 
@@ -2396,7 +2398,7 @@ begin
     Assert.IsNotNull(CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
       TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), 'Grid editor', 'VCL focus cell', lKinds));
     lCellGrid.EditorMode := False;
-    CheckTree(lRowGrid, 'VCL focus row');
+    CheckTree(lRowGrid, 'VCL focus row', 'TAccessibilityStringGridRowProvider');
     CheckTree(lAdvGrid, 'TMS focus cell');
     CheckTree(lEdit);
     for lKind in ['TAccessibilityVclFormProviderRoot', 'TAccessibilityVclControlProvider',

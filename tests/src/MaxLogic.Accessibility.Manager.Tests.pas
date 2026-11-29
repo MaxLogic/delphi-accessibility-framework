@@ -453,6 +453,22 @@ type
     [TestCase('Row selection', 'true')]
     procedure HostedGridEntryPublishesFocusForTheCurrentItem(aRowSelect: Boolean);
     [Test]
+    [Category('ManagerFocusRouting,A11Y195')]
+    [TestCase('VCL cell', 'False,False,Entry')]
+    [TestCase('VCL row', 'False,True,Entry')]
+    [TestCase('TMS cell', 'True,False,Entry')]
+    [TestCase('Disabled', 'False,False,Disabled')]
+    [TestCase('Hidden', 'True,False,Hidden')]
+    [TestCase('TabStop off', 'True,False,TabStop')]
+    [TestCase('Redirected', 'False,False,Redirected')]
+    [TestCase('Disabled parent VCL', 'False,False,DisabledParent')]
+    [TestCase('Disabled parent TMS', 'True,False,DisabledParent')]
+    [TestCase('Handler exception', 'False,False,Exception')]
+    [TestCase('VCL virtual row', 'False,True,Virtual')]
+    [TestCase('VCL virtual cell', 'False,False,Virtual')]
+    [TestCase('TMS virtual cell', 'True,False,Virtual')]
+    procedure HostedGridFragmentSetFocusReportsActualOutcome(aUseTms, aRowSelect: Boolean; const aCase: string);
+    [Test]
     [Category('WindowRoots,ManagerFocusRouting')]
     [TestCase('VCL cell', 'false,false,false')]
     [TestCase('VCL row', 'true,false,false')]
@@ -1451,6 +1467,11 @@ type
   public
     function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+  end;
+
+  TFailingFocusGrid = class(TStringGrid)
+  public
+    procedure SetFocus; override;
   end;
 
   THiddenColumnMappingGrid = class(TAdvStringGrid)
@@ -3730,6 +3751,11 @@ procedure TFocusTransitionProbe.CloseModal(aSender: TObject);
 begin
   Inc(fModalResultCount);
   PostMessage((aSender as TForm).Handle, WM_CLOSE, 0, 0);
+end;
+
+procedure TFailingFocusGrid.SetFocus;
+begin
+  raise EInvalidOperation.Create('Hosted grid test focus failure');
 end;
 
 procedure TFocusTransitionProbe.RedirectFocus(aSender: TObject);
@@ -11775,6 +11801,154 @@ begin
   end;
 end;
 
+procedure TAccessibilityManagerTests.HostedGridFragmentSetFocusReportsActualOutcome(aUseTms, aRowSelect: Boolean;
+  const aCase: string);
+var
+  lApi: IManagerTestUiaApi;
+  lEdit: TEdit;
+  lEventCount: Integer;
+  lExpected: HRESULT;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lLogFile: string;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNotificationCount: Integer;
+  lPanel: TPanel;
+  lProbe: TFocusTransitionProbe;
+  lRoot: IRawElementProviderFragmentRoot;
+  lTarget: IRawElementProviderFragment;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lLogFile := '';
+  lProbe := nil;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    if aCase = 'Exception' then
+    begin
+      lGrid := TFailingFocusGrid.Create(lForm);
+    end else if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lPanel := nil;
+    if aCase = 'DisabledParent' then
+    begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Parent := lForm;
+      lGrid.Parent := lPanel;
+    end else begin
+      lGrid.Parent := lForm;
+    end;
+    lGrid.TabStop := True;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.Show;
+    lEdit.SetFocus;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.IsTrue(Supports(lFormProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragmentRoot, lRoot));
+    lTarget := FragmentFromSimple(lGridProvider);
+
+    lExpected := S_OK;
+    if aCase = 'Disabled' then
+    begin
+      lGrid.Enabled := False;
+      lExpected := UIA_E_ELEMENTNOTENABLED;
+    end else if lPanel <> nil then
+    begin
+      lPanel.Enabled := False;
+      Assert.IsTrue(lGrid.Enabled, 'The grid itself must remain enabled.');
+      lExpected := UIA_E_ELEMENTNOTENABLED;
+    end else if aCase = 'Hidden' then
+    begin
+      lGrid.Visible := False;
+      lExpected := UIA_E_ELEMENTNOTAVAILABLE;
+    end else if aCase = 'TabStop' then
+    begin
+      lGrid.TabStop := False;
+      lExpected := UIA_E_NOTSUPPORTED;
+    end else if aCase = 'Redirected' then
+    begin
+      lProbe := TFocusTransitionProbe.Create(lEdit);
+      lGrid.OnEnter := lProbe.RedirectFocus;
+      lExpected := E_FAIL;
+    end else if aCase = 'Exception' then
+    begin
+      lLogFile := TPath.GetTempFileName;
+      TAccessibilityDiagnostics.Configure(lLogFile);
+      lExpected := E_FAIL;
+    end else if aCase = 'Virtual' then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lTarget.Navigate(NavigateDirection_FirstChild, lFocus));
+      Assert.IsNotNull(lFocus);
+      lTarget := lFocus;
+      lExpected := UIA_E_NOTSUPPORTED;
+    end;
+
+    lEventCount := lApi.EventCalls;
+    lNotificationCount := lApi.NotificationCalls;
+    Assert.AreEqual<HRESULT>(lExpected, lTarget.SetFocus);
+    if lExpected = S_OK then
+    begin
+      Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'Successful provider SetFocus must transfer HWND focus.');
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+      Assert.IsNotNull(lFocus);
+      Inc(lEventCount);
+      Assert.AreEqual(lEventCount, lApi.EventCalls);
+      Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+      Assert.IsTrue(lApi.LastEventProvider = (lFocus as IRawElementProviderSimple));
+      Assert.AreEqual<HRESULT>(S_OK, lTarget.SetFocus);
+    end else begin
+      Assert.AreEqual<HWND>(lEdit.Handle, GetFocus, 'A failed focus transfer must leave this fixture on the edit.');
+    end;
+    if aCase = 'Exception' then
+    begin
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      TAccessibilityDiagnostics.Disable;
+      Assert.Contains(TFile.ReadAllText(lLogFile, TEncoding.UTF8),
+        'EInvalidOperation: Hosted grid test focus failure');
+    end else begin
+      if lProbe <> nil then
+      begin
+        Assert.AreEqual(1, lProbe.Redirects, 'The application must have redirected focus.');
+      end;
+      Assert.AreEqual(lEventCount, lApi.EventCalls);
+      Assert.AreEqual(lNotificationCount, lApi.NotificationCalls);
+    end;
+  finally
+    ResetManager;
+    lForm.Free;
+    lProbe.Free;
+    if lLogFile <> '' then
+    begin
+      TAccessibilityDiagnostics.Disable;
+      TFile.Delete(lLogFile);
+    end;
+  end;
+end;
+
 function THiddenColumnMappingGrid.RealColIndex(ACol: Integer): Integer;
 begin
   // Exercise a custom mapping with no accessible current column. Stock HideColumns
@@ -16130,8 +16304,9 @@ begin
     lGrid.Cells[1, 2] := 'Contoso';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     lGrid.Row := 2;
@@ -16170,13 +16345,13 @@ begin
     lGrid.Cells[1, 2] := 'Contoso';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);
@@ -16283,14 +16458,14 @@ begin
     lGrid.Cells[2, 2] := 'Waiting';
     lGrid.Col := 0;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lExpectedName := 'Order: #24019' + sLineBreak + sLineBreak + 'Customer: Contoso' + sLineBreak +
       sLineBreak + 'Status: Waiting';
 
     TAccessibilityManager.Install(lForm);
     lApi.ResetClientsAreListeningCalls;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);
@@ -16337,13 +16512,13 @@ begin
     lGrid.Cells[2, 2] := 'Waiting';
     lGrid.Col := 0;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
 
@@ -16498,8 +16673,9 @@ begin
     lGrid.Cells[1, 2] := 'Contoso TMS';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
     lGrid.Row := 2;
@@ -16539,13 +16715,13 @@ begin
     lGrid.Cells[1, 2] := 'Contoso TMS';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);

@@ -45,7 +45,9 @@ type
     class function ControlActionIsReachable(aControl: TControl): Boolean; static;
     class function CreateDefaultRegistry: IAccessibilityAdapterRegistry; static;
     class procedure RegisterDefaultAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
+    class function SetHostedGridFocus(aGrid: TWinControl): HResult; static;
     class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
+    class function WindowControlOwnsFocus(aControl: TWinControl): Boolean; static;
   end;
 
   // Internal lifecycle hooks for the accessibility manager.
@@ -411,6 +413,7 @@ type
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function DoSetFocus: HResult; override;
   public
     constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TStringGrid; aCol: Integer;
       aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
@@ -438,6 +441,7 @@ type
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function DoSetFocus: HResult; override;
   public
     constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TStringGrid; aRow: Integer;
       const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
@@ -503,6 +507,7 @@ type
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function DoSetFocus: HResult; override;
     procedure PrepareChildrenForNavigation; override;
   public
     constructor Create(aGrid: TStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
@@ -1480,6 +1485,76 @@ begin
     end;
     lHwnd := GetAncestor(lHwnd, GA_PARENT);
   end;
+end;
+
+function WindowOwnsFocus(aWindow: HWND): Boolean;
+var
+  lFocus: HWND;
+begin
+  lFocus := GetFocus;
+  Result := (lFocus <> 0) and ((lFocus = aWindow) or IsChild(aWindow, lFocus));
+end;
+
+class function TAccessibilityVclAdapters.WindowControlOwnsFocus(aControl: TWinControl): Boolean;
+begin
+  Result := (aControl <> nil) and aControl.HandleAllocated and WindowOwnsFocus(aControl.Handle);
+end;
+
+class function TAccessibilityVclAdapters.SetHostedGridFocus(aGrid: TWinControl): HResult;
+var
+  lParent: TWinControl;
+  lWindow: HWND;
+begin
+  if aGrid = nil then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if not aGrid.Enabled then
+  begin
+    Exit(UIA_E_ELEMENTNOTENABLED);
+  end;
+  if not ControlActionIsReachable(aGrid) then
+  begin
+    lParent := aGrid.Parent;
+    while lParent <> nil do
+    begin
+      if not lParent.Enabled then
+      begin
+        Exit(UIA_E_ELEMENTNOTENABLED);
+      end;
+      lParent := lParent.Parent;
+    end;
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if not aGrid.TabStop then
+  begin
+    Exit(UIA_E_NOTSUPPORTED);
+  end;
+
+  lWindow := aGrid.Handle;
+  if not WindowOwnsFocus(lWindow) then
+  begin
+    try
+      aGrid.SetFocus;
+    except
+      on E: Exception do
+      begin
+        // Translate application focus exceptions at the UI Automation boundary.
+        if TAccessibilityDiagnostics.Enabled then
+        begin
+          TAccessibilityDiagnostics.Log('Hosted grid SetFocus failed: ' + E.ClassName + ': ' + E.Message);
+        end;
+        Exit(E_FAIL);
+      end;
+    end;
+  end;
+
+  // An application focus handler can redirect the transfer or destroy the target.
+  if not WindowOwnsFocus(lWindow) then
+  begin
+    Exit(E_FAIL);
+  end;
+  Result := S_OK;
 end;
 
 function GridRowIsVisible(aGrid: TStringGrid; aRow: Integer): Boolean;
@@ -5106,6 +5181,11 @@ begin
   end;
 end;
 
+function TAccessibilityStringGridCellProvider.DoSetFocus: HResult;
+begin
+  Result := UIA_E_NOTSUPPORTED;
+end;
+
 function TAccessibilityStringGridCellProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
   out aValue: OleVariant): Boolean;
 begin
@@ -5369,6 +5449,11 @@ begin
   begin
     Exit(Self as ISelectionItemProvider);
   end;
+end;
+
+function TAccessibilityStringGridRowProvider.DoSetFocus: HResult;
+begin
+  Result := UIA_E_NOTSUPPORTED;
 end;
 
 function TAccessibilityStringGridRowProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
@@ -6046,6 +6131,11 @@ begin
     (fGrid.Row < fGrid.RowCount);
 end;
 
+function TAccessibilityStringGridProvider.DoSetFocus: HResult;
+begin
+  Result := TAccessibilityVclAdapters.SetHostedGridFocus(fGrid);
+end;
+
 function TAccessibilityStringGridProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
   Boolean;
 begin
@@ -6296,29 +6386,8 @@ begin
 end;
 
 function TAccessibilityStringGridProvider.GridOwnsFocus: Boolean;
-var
-  lActiveControl: TWinControl;
-  lForm: TCustomForm;
 begin
-  Result := False;
-  if fGrid = nil then
-  begin
-    Exit;
-  end;
-
-  if fGrid.Focused then
-  begin
-    Exit(True);
-  end;
-
-  lForm := GetParentForm(fGrid);
-  if lForm = nil then
-  begin
-    Exit;
-  end;
-
-  lActiveControl := lForm.ActiveControl;
-  Result := (lActiveControl = fGrid) or ((lActiveControl <> nil) and fGrid.ContainsControl(lActiveControl));
+  Result := TAccessibilityVclAdapters.WindowControlOwnsFocus(fGrid);
 end;
 
 function TAccessibilityStringGridProvider.IsVisibleCell(aCol: Integer; aRow: Integer): Boolean;

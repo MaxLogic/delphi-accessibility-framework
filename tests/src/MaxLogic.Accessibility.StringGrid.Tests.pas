@@ -66,6 +66,14 @@ type
     [Test]
     procedure GridProviderDoesNotClaimFocusWhenAnotherControlIsActive;
     [Test]
+    [Category('A11Y195')]
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    procedure RetainedHostedGridLosesFocusWhenAnotherFormTakesFocus(aUseTms: Boolean);
+    [Test]
+    [Category('A11Y195')]
+    procedure HostedGridKeepsCurrentItemWhenInplaceEditorHasFocus;
+    [Test]
     procedure GridProviderHitTestingFindsNewlyVisibleCellAfterScroll;
     [Test]
     procedure GridProviderPrunesLazyCellsWhenTheyScrollOutOfView;
@@ -81,7 +89,8 @@ uses
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
   AdvGrid, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
+  MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 function ScaleValue(aValue: Integer): Integer;
@@ -1276,7 +1285,9 @@ var
 begin
   CreateGridFixture(lForm, lGrid);
   try
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
 
@@ -1304,7 +1315,9 @@ begin
     lGrid.Options := lGrid.Options + [goRowSelect];
     lGrid.Col := 1;
     lGrid.Row := 2;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
 
@@ -1341,7 +1354,9 @@ begin
     lGrid.Options := lGrid.Options + [goRowSelect];
     lGrid.Col := 1;
     lGrid.Row := 2;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lRoot := FragmentRoot(lProvider);
     lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
@@ -1400,6 +1415,89 @@ begin
 
     Assert.AreEqual(S_OK, lRoot.GetFocus(lFocus));
     Assert.IsNull(lFocus);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.RetainedHostedGridLosesFocusWhenAnotherFormTakesFocus(aUseTms: Boolean);
+var
+  lCell: IRawElementProviderFragment;
+  lEdit: TEdit;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lOtherForm: TForm;
+  lProvider: IAccessibilityProviderNode;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid, aUseTms);
+  try
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aUseTms then
+    begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+
+    lOtherForm := TForm.Create(nil);
+    try
+      lEdit := TEdit.Create(lOtherForm);
+      lEdit.Parent := lOtherForm;
+      lOtherForm.Show;
+      lEdit.SetFocus;
+      Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+      Assert.IsTrue(lForm.ActiveControl = lGrid, 'The outgoing form must still remember the grid.');
+
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+      Assert.IsNull(lFocus, 'The retained grid must report no focused fragment.');
+      Assert.AreEqual<HRESULT>(S_OK,
+        (lCell as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+      Assert.IsFalse(Boolean(lValue), 'The retained cell must lose keyboard focus.');
+    finally
+      lOtherForm.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.HostedGridKeepsCurrentItemWhenInplaceEditorHasFocus;
+var
+  lCell: IRawElementProviderFragment;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IRawElementProviderFragmentRoot;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IRawElementProviderFragmentRoot, lRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lCell));
+    Assert.IsNotNull(lCell);
+
+    lGrid.EditorMode := True;
+    Assert.IsTrue(IsChild(lGrid.Handle, GetFocus), 'The VCL in-place editor must own the focused HWND.');
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+    Assert.IsTrue(lCell = lFocus, 'The hosted grid should still resolve its current item.');
+    Assert.AreEqual<HRESULT>(S_OK,
+      (lCell as IRawElementProviderSimple).GetPropertyValue(UIA_HasKeyboardFocusPropertyId, lValue));
+    Assert.IsTrue(Boolean(lValue));
   finally
     lForm.Free;
   end;

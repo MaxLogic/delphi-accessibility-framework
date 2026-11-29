@@ -742,9 +742,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.AreEqual(S_OK, lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lGridFragment));
@@ -791,9 +791,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -837,9 +837,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -885,9 +885,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 2;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lProvider.RawElementProvider, IRawElementProviderFragmentRoot, lRoot));
@@ -971,9 +971,9 @@ begin
     end;
     lGrid.Col := 2;
     lGrid.Row := 1;
-    lForm.HandleNeeded;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
     Assert.AreEqual(S_OK, lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lGridFragment));

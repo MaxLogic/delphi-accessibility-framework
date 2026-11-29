@@ -1031,7 +1031,8 @@ var
 begin
   CreateHiddenBaseColumnMergedAdvGridFixture(lForm, lGrid);
   try
-    lForm.ActiveControl := lGrid;
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lGrid.Col := 1;
     lGrid.Row := 1;
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
@@ -1059,6 +1060,7 @@ begin
     Assert.IsTrue(SameProvider(lCellFragment, lFocus), 'Focus should resolve to the column representative.');
     lSelected := SelectedFragment(lGridFragment);
     Assert.IsTrue(SameProvider(lCellFragment, lSelected), 'Selection should resolve to the column representative.');
+    Assert.IsFalse(IsWindowVisible(lGrid.Handle), 'The hit test fixture must be independent of desktop stacking.');
     lPoint := ScreenAdvCellCenter(lGrid, 1, 1);
     Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
     Assert.IsNotNull(lHit);
@@ -1091,7 +1093,8 @@ var
 begin
   CreateHiddenBaseRowMergedAdvGridFixture(lForm, lGrid);
   try
-    lForm.ActiveControl := lGrid;
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lGrid.Col := 1;
     lGrid.Row := 1;
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
@@ -1124,6 +1127,7 @@ begin
     Assert.IsTrue(SameProvider(lCellFragment, lFocus), 'Focus should resolve to the row representative.');
     lSelected := SelectedFragment(lGridFragment);
     Assert.IsTrue(SameProvider(lCellFragment, lSelected), 'Selection should resolve to the row representative.');
+    Assert.IsFalse(IsWindowVisible(lGrid.Handle), 'The hit test fixture must be independent of desktop stacking.');
     lPoint := ScreenAdvCellCenter(lGrid, 1, 1);
     Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
     Assert.IsNotNull(lHit);
@@ -1233,7 +1237,8 @@ var
 begin
   CreateAdvGridFixture(lForm, lGrid);
   try
-    lForm.ActiveControl := lGrid;
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
     lRoot := FragmentRoot(lProvider);
 

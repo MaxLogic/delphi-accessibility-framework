@@ -44,6 +44,7 @@ type
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function DoSetFocus: HResult; override;
   public
     constructor Create(aGridProvider: TAccessibilityAdvStringGridProvider; aGrid: TAdvStringGrid; aCol: Integer;
       aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
@@ -119,6 +120,7 @@ type
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function DoSetFocus: HResult; override;
     procedure PrepareChildrenForNavigation; override;
   public
     constructor Create(aGrid: TAdvStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
@@ -298,6 +300,11 @@ begin
   begin
     Exit(Self as ISelectionItemProvider);
   end;
+end;
+
+function TAccessibilityAdvStringGridCellProvider.DoSetFocus: HResult;
+begin
+  Result := UIA_E_NOTSUPPORTED;
 end;
 
 function TAccessibilityAdvStringGridCellProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
@@ -688,6 +695,11 @@ begin
   Result := IsAccessibleCell(aCell.X, aCell.Y);
 end;
 
+function TAccessibilityAdvStringGridProvider.DoSetFocus: HResult;
+begin
+  Result := TAccessibilityVclAdapters.SetHostedGridFocus(fGrid);
+end;
+
 function TAccessibilityAdvStringGridProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
   out aValue: OleVariant): Boolean;
 var
@@ -987,29 +999,8 @@ begin
 end;
 
 function TAccessibilityAdvStringGridProvider.GridOwnsFocus: Boolean;
-var
-  lActiveControl: TWinControl;
-  lForm: TCustomForm;
 begin
-  Result := False;
-  if fGrid = nil then
-  begin
-    Exit;
-  end;
-
-  if fGrid.Focused then
-  begin
-    Exit(True);
-  end;
-
-  lForm := GetParentForm(fGrid);
-  if lForm = nil then
-  begin
-    Exit;
-  end;
-
-  lActiveControl := lForm.ActiveControl;
-  Result := (lActiveControl = fGrid) or ((lActiveControl <> nil) and fGrid.ContainsControl(lActiveControl));
+  Result := TAccessibilityVclAdapters.WindowControlOwnsFocus(fGrid);
 end;
 
 function TAccessibilityAdvStringGridProvider.HitCell(const aPoint: TPoint; aCol: Integer;

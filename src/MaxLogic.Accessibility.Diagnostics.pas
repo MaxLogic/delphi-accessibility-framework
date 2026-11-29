@@ -54,6 +54,8 @@ type
     SortedChildrenSortCount: Integer;
   end;
 
+  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape);
+
   TAccessibilityProviderHotspotMetrics = record
   public
     Enabled: Boolean;
@@ -114,6 +116,7 @@ type
     ProviderNotificationLastElapsedTicks: Int64;
     ProviderNotificationTotalElapsedTicks: Int64;
     ProviderEventBatchCount: Integer;
+    IdleProbeCounts: array[TAccessibilityIdleProbe] of Integer;
     SupplementalUiaEventCount: Integer;
     SupplementalUiaAutomationEventCount: Integer;
     SupplementalUiaFocusEventCount: Integer;
@@ -219,6 +222,7 @@ type
       static;
     class procedure RecordProviderNotification(aElapsedTicks: Int64); static;
     class procedure RecordProviderEventBatch; static;
+    class procedure RecordIdleProbe(aProbe: TAccessibilityIdleProbe); static;
     class procedure RecordSupplementalMsaaEvent(aEvent: Cardinal); static;
     class procedure RecordSupplementalUiaAutomationEvent(aEventId: Integer); static;
     class procedure RecordSupplementalUiaNotificationEvent; static;
@@ -945,6 +949,11 @@ begin
     IntToStr(ProviderNotificationLastElapsedTicks) + ',"providerNotificationTotalElapsedTicks":' +
     IntToStr(ProviderNotificationTotalElapsedTicks) + ',"providerEventBatchCount":' +
     IntToStr(ProviderEventBatchCount) + SupplementalEventFanoutToJson(Self) +
+    ',"idleFormMarkerProbeCount":' + IntToStr(IdleProbeCounts[aipFormMarker]) +
+    ',"idleLabelStateProbeCount":' + IntToStr(IdleProbeCounts[aipLabelState]) +
+    ',"idlePropertySnapshotProbeCount":' + IntToStr(IdleProbeCounts[aipPropertySnapshot]) +
+    ',"idleGridNameProbeCount":' + IntToStr(IdleProbeCounts[aipGridName]) +
+    ',"idleGridShapeProbeCount":' + IntToStr(IdleProbeCounts[aipGridShape]) +
     ',"managerHookLookupCount":' + IntToStr(ManagerHookLookupCount) +
     ',"managerHookLookupProbeCount":' + IntToStr(ManagerHookLookupProbeCount) +
     ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +
@@ -1514,6 +1523,24 @@ begin
         gProviderHotspotMetrics.ProviderNotificationLastElapsedTicks := aElapsedTicks;
         Inc(gProviderHotspotMetrics.ProviderNotificationTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
       end;
+    end;
+  finally
+    TMonitor.Exit(gDiagnosticsLock);
+  end;
+end;
+
+class procedure TAccessibilityDiagnostics.RecordIdleProbe(aProbe: TAccessibilityIdleProbe);
+begin
+  if not gProviderHotspotMetricsEnabled then
+  begin
+    Exit;
+  end;
+
+  TMonitor.Enter(gDiagnosticsLock);
+  try
+    if gProviderHotspotMetricsEnabled then
+    begin
+      Inc(gProviderHotspotMetrics.IdleProbeCounts[aProbe]);
     end;
   finally
     TMonitor.Exit(gDiagnosticsLock);

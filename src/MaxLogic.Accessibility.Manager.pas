@@ -33,7 +33,7 @@ type
     // Returns the native label naming setting for subsequent form installations. Defaults to True.
     class function NativeLabelNames: Boolean; static;
     class procedure Run(aApplication: TApplication); static;
-    // Enables or disables native names from explicit labels for subsequent form installations.
+    // Enables or disables native label names for subsequent form installations.
     class procedure SetNativeLabelNames(aEnabled: Boolean); static;
     // Display a VCL balloon for an explicit action and announce it when it appears.
     class procedure ShowBalloonHint(aControl: TControl; aHint: TCustomHint); static;
@@ -90,6 +90,7 @@ type
   TNativeLabelNameEntry = record
     Control: TWinControl;
     Hwnd: HWND;
+    IsCollection: Boolean;
     Text: string;
     AppliedText: string;
   end;
@@ -2450,7 +2451,7 @@ begin
   fRuntimeGridNames := TDictionary<IUnknown, string>.Create;
   fRuntimeGridVisited := TDictionary<IUnknown, Byte>.Create;
   fRuntimeProperties := TDictionary<Pointer, TRuntimeProviderSnapshot>.Create;
-  fObservedScan := TAccessibilityScanner.ObserveForm(aForm, aRegistry);
+  fObservedScan := TAccessibilityScanner.ObserveForm(aForm, aRegistry, lNativeLabelNames);
   fObservedRevision := fObservedScan.Revision;
   fOriginalWindowProc := aForm.WindowProc;
   HookChildProviderWindows;
@@ -2506,6 +2507,7 @@ var
 begin
   aEntry := Default(TNativeLabelNameEntry);
   aEntry.Control := aAssociation.Control;
+  aEntry.IsCollection := aAssociation.IsCollection;
   if csDestroying in aEntry.Control.ComponentState then
   begin
     Exit(False);
@@ -2561,6 +2563,12 @@ begin
       lSnapshot.Name := lEntry.AppliedText;
       fRuntimeProperties.AddOrSetValue(lEntry.Control, lSnapshot);
     end;
+    // Dynamic Annotation supplies the name but does not publish a NameChange WinEvent.
+    if not aChange.EstablishBaseline and fNativeLabelNamesEnabled and (lEntry.Text = lRequested.Text) and
+      (FindControl(lEntry.Hwnd) = lEntry.Control) and lEntry.IsCollection then
+    begin
+      NotifyAccessibilityWinEvent(EVENT_OBJECT_NAMECHANGE, lEntry.Hwnd, cMsaaObjIdClient, CHILDID_SELF);
+    end;
   end;
 end;
 
@@ -2574,6 +2582,11 @@ begin
     (lEntry.Text = '') then
   begin
     fNativeLabelNames.Remove(aEntry.Control);
+    if fNativeLabelNamesEnabled and (FindControl(aEntry.Hwnd) = aEntry.Control) and
+      aEntry.IsCollection then
+    begin
+      NotifyAccessibilityWinEvent(EVENT_OBJECT_NAMECHANGE, aEntry.Hwnd, cMsaaObjIdClient, CHILDID_SELF);
+    end;
   end;
 end;
 
@@ -2681,6 +2694,11 @@ begin
       begin
         if TryGetNativeLabelName(lAssociation, lEntry) then
         begin
+          if lEntry.IsCollection then
+          begin
+            // A native collection may have no framework fragment but still needs HWND lifetime notifications.
+            HookControlWindow(lEntry.Control, nil, True);
+          end;
           if fNativeLabelNames.TryGetValue(lEntry.Control, lOld) and (lOld.Hwnd = lEntry.Hwnd) then
           begin
             lEntry.AppliedText := lOld.AppliedText;
@@ -2714,7 +2732,8 @@ begin
       begin
         if (lEntry.Hwnd <> 0) and (lEntry.Text <> '') and (lEntry.AppliedText <> lEntry.Text) then
         begin
-          lChanges.Add(TNativeLabelNameChange.Create(lEntry, False, aEstablishBaseline));
+          lChanges.Add(TNativeLabelNameChange.Create(lEntry, False,
+            aEstablishBaseline or (lEntry.IsCollection and (lEntry.AppliedText = ''))));
         end;
       end;
 
@@ -2737,7 +2756,8 @@ var
   lEntry: TNativeLabelNameEntry;
 begin
   if fNativeLabelNamesEnabled and (aControl <> nil) and aControl.HandleAllocated and
-    fNativeLabelNames.TryGetValue(aControl, lEntry) and (lEntry.Hwnd = 0) then
+    fNativeLabelNames.TryGetValue(aControl, lEntry) and (lEntry.Hwnd = 0) and
+    (not lEntry.IsCollection or ((fForm <> nil) and fForm.ContainsControl(aControl))) then
   begin
     lEntry.Hwnd := aControl.Handle;
     fNativeLabelNames.AddOrSetValue(aControl, lEntry);
@@ -2867,9 +2887,24 @@ procedure TAccessibilityFormWindowHook.HookControlWindow(aControl: TWinControl;
 var
   lHook: TAccessibilityControlWindowHook;
 begin
-  if (aControl = nil) or (aControl = fForm) or (fProvider = nil) or ControlIsHooked(aControl) then
+  if (aControl = nil) or (aControl = fForm) or (fProvider = nil) then
   begin
     Exit;
+  end;
+  if ControlIsHooked(aControl) then
+  begin
+    lHook := fChildHooksByControl[aControl];
+    if (lHook.fProvider <> nil) or (aProvider = nil) then
+    begin
+      Exit;
+    end;
+    // A control with a lifetime-only hook can acquire a framework fragment on a later scan.
+    fChildHooksByControl.Remove(aControl);
+    fChildHooks.Remove(lHook); //PALOFF WARN44 ControlIsHooked verified the owned hook
+    if not lHook.Passivate then
+    begin
+      lHook.Free;
+    end;
   end;
 
   lHook := TAccessibilityControlWindowHook.Create(aControl, aProvider, fApi, fProvider.RawElementProvider,
@@ -3374,6 +3409,10 @@ begin
       ReleaseObsoleteChildHooks;
       HookChildProviderWindows;
       fHoverCache.Clear;
+    end else if fNativeLabelNamesEnabled then
+    begin
+      // A native collection can leave the form without changing its provider hierarchy.
+      ReleaseObsoleteChildHooks;
     end;
 
     SynchronizeNativeLabelNames(lTree);
@@ -3841,6 +3880,7 @@ constructor TAccessibilityControlWindowHook.Create(aControl: TWinControl;
   aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook);
 var
   lProviderNode: IAccessibilityProviderNodeInternal;
+  lWindowHandle: HWND;
 begin
   inherited Create(nil);
   if aControl = nil then
@@ -3875,8 +3915,13 @@ begin
   end;
   if TAccessibilityDiagnostics.Enabled then
   begin
+    lWindowHandle := 0;
+    if aControl.HandleAllocated then
+    begin
+      lWindowHandle := aControl.Handle;
+    end;
     TAccessibilityDiagnostics.Log(Format('Installed child hook control=%s hwnd=%d',
-      [ControlDescription(aControl), aControl.Handle]));
+      [ControlDescription(aControl), lWindowHandle]));
   end;
 end;
 

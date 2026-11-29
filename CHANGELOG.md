@@ -2,6 +2,7 @@
 
 ## 2026-11-29
 ### Fixed
+- Native list boxes, check list boxes, tree views, and list views expose their VCL label as the MSAA and UI Automation name. An explicit `TLabel.FocusControl` link takes precedence. Controls without an explicit link can use one unambiguous adjacent label. Arrow-key selection stays on the native path.
 - Plain VCL memos use native focus, value, and UI Automation hit testing. The framework supplies names only for explicit `TLabel.FocusControl` associations. `SetNativeLabelNames(False)` leaves naming to Windows. The native memo window no longer exposes the VCL `Hint` as accessibility help text. The framework retains memo lines for hover hit testing, the form's MSAA bridge, and agent-bridge inspection.
 
 ## 2026-11-24

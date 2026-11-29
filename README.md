@@ -2,6 +2,8 @@
 
 AI-agent application control and screen-reader accessibility for Delphi 12 VCL applications.
 
+Homepage: [maxlogic.eu open source](https://www.maxlogic.eu/en/open-source/?utm_source=github&utm_medium=readme&utm_campaign=delphi-accessibility-framework)
+
 ## Overview
 
 The framework gives Windows VCL applications two complementary capabilities.
@@ -117,6 +119,8 @@ The default VCL adapter registry covers:
 
 Framework button Invoke posts a click to the VCL main thread's window message queue. Success means the message was posted. The click handler runs later, when the main thread dispatches posted messages. Pending clicks are discarded on uninstall or framework finalization, or if their target disconnects or becomes unreachable. Exceptions in the click handler go to VCL's `Application.HandleException`, outside the automation call. MSAA button default actions routed through Invoke follow the same timing. Toggle and selection actions are synchronous.
 
+If adapter or application code raises during a framework UIA or MSAA request, the provider logs the exception, clears any partial outputs and returns `E_UNEXPECTED`. A failed framework `WM_GETOBJECT` handout can fall back to the previous window procedure.
+
 TMS `TAdvStringGrid` support is available in the opt-in unit `MaxLogic.Accessibility.TmsAdvStringGridAdapters`. It keeps ordinary applications from compiling TMS units unless they explicitly include the adapter.
 
 For app-wide TMS support, pass the additional adapter registrars to the manager. The default VCL adapters are registered first, followed by the listed registrars from left to right. Add further adapter packages as additional entries in the same array.
@@ -172,6 +176,8 @@ lProvider := TAccessibilityVclProviderBuilder.BuildForm(
 
 The opt-in TMS registrar adds only `TAdvStringGrid` DataGrid/DataItem support: stripped HTML text, wide text fallback, per-cell hit testing, current-cell focus, hidden column and hidden row remapping, visible representatives for merged ranges whose base row or column is hidden, merged-cell spans that count visible coordinates, fully hidden merge omission, scrolled-cell pruning, and runtime cell-value and row/column reconciliation. `TAccessibilityAdapterRegistry.Compose` registers exactly the explicitly listed registrar set; include `TAccessibilityVclAdapters.RegisterDefaultAdapters` when the explicit registry also needs the defaults.
 
+When `TAdvStringGrid` synchronizes row or column selection through `SyncGrid`, or uses `MouseActions.DisjunctRowSelect`, one UIA cell selection can call `OnCellChanging` twice. If the application rejects a move, the adapter attempts to restore selection and scroll position for the source and each surviving grid in the synchronization chain. Restoring a VCL peer's current cell calls its usual `OnSelectCell` and `OnClick` handlers. `E_FAIL` reports a rejected request. `E_ABORT` reports that a restore failed. With diagnostics enabled, the framework logs failed restores and peers destroyed during rollback.
+
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 
 ## Native Fallback
@@ -189,6 +195,8 @@ The `providerCallsOffMainThread` field in the provider metrics JSON is the cumul
 ### Agent Bridge
 
 `MaxLogic.Accessibility.AgentBridge` exposes a JSON command executor for diagnostic automation. It supports a protocol-v2 `hello` probe, visible form listing, `form.map` snapshots with generation-qualified refs such as `@s12a1`, VCL coordinate hit testing, atomic named targets, and gated semantic mutations including `control.invoke`, `action.invoke`, `control.setText`, `control.setChecked`, and `control.select`. For fast automation coordinate discovery, `form.map` also supports `detail:"geometry"` with `visibleOnly:true`, returning process-local VCL roles, handles, rectangles, and target points without UIA traversal or accessibility/text-state scanning.
+
+The framework treats a control as masked when it uses a native password edit style or character, has a nonempty `PasswordChar`, or enables a Boolean `Password`, `IsPassword`, or `PasswordMode` property exposed through RTTI. A composite can inherit masking from an inner edit if it has a readable RTTI `Text`, `EditText`, `EditValue`, or `Value` property, already hosts a child window, and does not set `csAcceptsControls`. The framework checks up to two levels and 16 child controls or windows in total on the owning thread. The framework checks a control's own native and RTTI mask indicators regardless of `csAcceptsControls`. Containers with `csAcceptsControls` keep their own captions when a hosted edit alone is masked. Composites with `csAcceptsControls`, such as `TCurvyCombo` and `TTMSFNCEditButton`, must expose their own RTTI `PasswordChar` or `Password` to protect forwarded text. The same applies to composites with deeper, larger, or unusual child layouts. By default the framework hides masked values, names and hints that echo the masked text, and text in change-event payloads. For test processes, set `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT` to `1` or `true` before loading the framework to allow readback across its accessibility and bridge channels. A full bridge request can instead set `"includeMaskedText":true` to return the masked value in that response. Both options expose clear text to their recipients and any system that records the output. Use synthetic data. Grid cell names follow the mask of the active in-place editor and the TMS password-cell policy. Boundary diagnostics record the failed operation and the exception class. Ordinary edit values preserve their text exactly, and `TextHint` appears in HelpText.
 
 #### Two automation modes
 

@@ -73,6 +73,13 @@ type
     [Test]
     procedure WmGetObjectFallsBackWhenUiaRejectsProvider;
     [Test]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure WmGetObjectFallsBackWhenUiaRaises;
+    [TestCase('Property', 'False')]
+    [TestCase('Pattern', 'True')]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure UiaQueryFailureClearsOutput(aPattern: Boolean);
+    [Test]
     procedure WmGetObjectLeavesClientObjectRequestsForNativeMsaa;
     [Test]
     procedure AutomationEventsAreRaisedOnlyWhenClientsListen;
@@ -117,6 +124,7 @@ type
     function PropertyCalls: Integer;
     function ReentrantHandled: Boolean;
     procedure SetRaiseOnDisconnectCall(aValue: Integer);
+    procedure SetRaiseOnReturn(aValue: Boolean);
     function StructureCalls: Integer;
     procedure SetClientsAreListening(aValue: Boolean);
     procedure SetReentrantProvider(const aProvider: IRawElementProviderSimple);
@@ -138,6 +146,7 @@ type
     fNotificationCalls: Integer;
     fPropertyCalls: Integer;
     fRaiseOnDisconnectCall: Integer;
+    fRaiseOnReturn: Boolean;
     fReentrantHandled: Boolean;
     fReentrantProvider: IRawElementProviderSimple;
     fReturnCalls: Integer;
@@ -160,6 +169,7 @@ type
     function PropertyCalls: Integer;
     function ReentrantHandled: Boolean;
     procedure SetRaiseOnDisconnectCall(aValue: Integer);
+    procedure SetRaiseOnReturn(aValue: Boolean);
     function StructureCalls: Integer;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
     function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
@@ -226,12 +236,14 @@ type
   TPatternProbeProviderNode = class(TAccessibilityProviderNode)
   private
     fPatternProbeCount: Integer;
+    fRaiseOnQuery: Boolean;
   protected
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
   public
     constructor Create;
     function PatternProbeCount: Integer;
+    property RaiseOnQuery: Boolean read fRaiseOnQuery write fRaiseOnQuery;
   end;
 
   TPublishedWindowProviderNode = class(TAccessibilityProviderNode)
@@ -525,6 +537,10 @@ function TTestUiaApi.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLPa
   const aProvider: IRawElementProviderSimple): LRESULT;
 begin
   Inc(fReturnCalls);
+  if fRaiseOnReturn then
+  begin
+    raise EInvalidOperation.Create('Synthetic WM_GETOBJECT failure.');
+  end;
   fLastHwnd := aHwnd;
   fLastLParam := aLParam;
   if fReturnRawElementProviderResult <> 0 then
@@ -538,6 +554,11 @@ end;
 procedure TTestUiaApi.SetClientsAreListening(aValue: Boolean);
 begin
   fClientsAreListening := aValue;
+end;
+
+procedure TTestUiaApi.SetRaiseOnReturn(aValue: Boolean);
+begin
+  fRaiseOnReturn := aValue;
 end;
 
 procedure TTestUiaApi.SetReentrantProvider(const aProvider: IRawElementProviderSimple);
@@ -616,6 +637,10 @@ end;
 function TPatternProbeProviderNode.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
 begin
   Inc(fPatternProbeCount);
+  if fRaiseOnQuery then
+  begin
+    raise EInvalidOperation.Create('Synthetic pattern failure.');
+  end;
   if (aPatternId = UIA_TogglePatternId) or (aPatternId = UIA_SelectionItemPatternId) then
   begin
     Exit(RawElementProvider as IUnknown);
@@ -626,6 +651,11 @@ end;
 
 function TPatternProbeProviderNode.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean;
 begin
+  if fRaiseOnQuery then
+  begin
+    aValue := 'Partial result';
+    raise EInvalidOperation.Create('Synthetic property failure.');
+  end;
   Result := True;
   case aPropertyId of
     UIA_SelectionItemIsSelectedPropertyId:
@@ -1557,6 +1587,85 @@ begin
   Assert.IsFalse(lHandled);
   Assert.AreEqual(0, Integer(lMessageResult));
   Assert.AreEqual(0, lApi.ReturnCalls);
+end;
+
+procedure TProviderCoreTests.WmGetObjectFallsBackWhenUiaRaises;
+var
+  lApi: ITestUiaApi;
+  lMessageResult: LRESULT;
+  lProvider: IAccessibilityProviderNode;
+begin
+  lApi := TTestUiaApi.Create;
+  lProvider := TAccessibilityProviderFactory.CreateRoot([10], HWND(100), lApi);
+  lApi.SetRaiseOnReturn(True);
+  lMessageResult := 42;
+  Assert.IsFalse(TAccessibilityProviderWindowMessages.TryHandleGetObject(HWND(100), 7, UiaRootObjectId,
+    lProvider.RawElementProvider, lApi, lMessageResult));
+  Assert.AreEqual<LRESULT>(0, lMessageResult);
+  Assert.AreEqual(1, lApi.ReturnCalls);
+
+  lApi.SetRaiseOnReturn(False);
+  Assert.IsTrue(TAccessibilityProviderWindowMessages.TryHandleGetObject(HWND(100), 7, UiaRootObjectId,
+    lProvider.RawElementProvider, lApi, lMessageResult));
+  Assert.AreEqual<LRESULT>(4242, lMessageResult);
+end;
+
+procedure TProviderCoreTests.UiaQueryFailureClearsOutput(aPattern: Boolean);
+var
+  lDirectAccess: IAccessibilityProviderDirectAccess;
+  lInteger: Integer;
+  lLog: string;
+  lLogFile: string;
+  lMessage: string;
+  lPattern: IUnknown;
+  lProvider: IRawElementProviderSimple;
+  lProbe: TPatternProbeProviderNode;
+  lValue: OleVariant;
+begin
+  lProbe := TPatternProbeProviderNode.Create;
+  lProvider := lProbe.RawElementProvider;
+  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderDirectAccess, lDirectAccess));
+  lLogFile := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lLogFile);
+    lProbe.RaiseOnQuery := True;
+    if aPattern then
+    begin
+      lPattern := lProvider;
+      Assert.AreEqual(E_UNEXPECTED, lProvider.GetPatternProvider(UIA_TogglePatternId, lPattern));
+      Assert.IsNull(lPattern);
+      lProbe.RaiseOnQuery := False;
+      Assert.AreEqual(S_OK, lProvider.GetPatternProvider(UIA_TogglePatternId, lPattern));
+      Assert.IsNotNull(lPattern);
+      lMessage := 'UIA GetPatternProvider failed: EInvalidOperation';
+    end else begin
+      lValue := 'Stale value';
+      Assert.AreEqual(E_UNEXPECTED, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
+      Assert.IsTrue(VarIsEmpty(lValue));
+      Assert.WillRaise(
+        procedure
+        begin
+          lDirectAccess.TryGetIntegerProperty(UIA_SelectionItemIsSelectedPropertyId, lInteger);
+        end, EInvalidOperation, 'A direct in-process read must still raise.');
+      lProbe.RaiseOnQuery := False;
+      Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
+      Assert.IsTrue(Boolean(lValue));
+      lMessage := 'UIA GetPropertyValue failed: EInvalidOperation';
+    end;
+
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    TAccessibilityDiagnostics.Disable;
+    lLog := TFile.ReadAllText(lLogFile);
+    Assert.IsTrue(lLog.Contains(lMessage), lMessage);
+    Assert.IsFalse(lLog.Contains('Synthetic pattern failure.') or lLog.Contains('Synthetic property failure.'),
+      'A boundary diagnostic disclosed the application exception message.');
+  finally
+    TAccessibilityDiagnostics.Disable;
+    if TFile.Exists(lLogFile) then
+    begin
+      TFile.Delete(lLogFile);
+    end;
+  end;
 end;
 
 initialization

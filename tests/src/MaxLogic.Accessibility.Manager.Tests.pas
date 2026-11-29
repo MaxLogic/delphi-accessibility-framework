@@ -8,6 +8,7 @@ uses
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
     rpProviderDisconnect);
+  TIdleTeardownTarget = (ittUninstall, ittControl, ittListener);
   TInstallReentryOuter = (ioUninstall, ioDestroyForm, ioInstallApplication, ioInstallForm,
     ioInstallFormWithApplication);
   TNativeLabelInput = (nliLabeledEdit, nliEdit, nliEditableCombo, nliComboChild, nliListCombo,
@@ -272,6 +273,9 @@ type
     [Test]
     [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure ActionMenuSelectionChecksClientsOnce;
+    [Test]
+    [Category('AccessibilityManager,ActionMenu,ProviderBoundaryFailures')]
+    procedure ActionMenuWinEventFailureIsLoggedAndLeavesNextSelectionUsable;
     [TestCase('UIA', 'rpUia')]
     [TestCase('MSAA', 'rpMsaa')]
     [TestCase('Listener', 'rpListener')]
@@ -538,6 +542,60 @@ type
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeEditTextPublishesValueChangeOnce')]
     procedure RuntimeEditTextPublishesValueChangeOnce;
     [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,A11y190')]
+    procedure RuntimeMaskingProtectsOldAndNewEditPayloadsAndKeepsNativeRoutes;
+    [Test]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,A11y190,A11y190Review')]
+    procedure RuntimeMaskedEditPublishesAssociatedLabelNameChanges;
+    [Category('AccessibilityManager,A11y190Matrix')]
+    [TestCase('VCL edit', 'edit')]
+    [TestCase('VCL memo', 'memo')]
+    [TestCase('Native edit message', 'native')]
+    [TestCase('Native edit style', 'style')]
+    [TestCase('Custom edit message only', 'message')]
+    [TestCase('Child-accepting edit with native style', 'containerstyle')]
+    [TestCase('Child-accepting edit with native character', 'containernative')]
+    [TestCase('Child-accepting edit with PasswordChar', 'containerchar')]
+    [TestCase('Child-accepting edit with Boolean Password', 'containerboolean')]
+    [TestCase('TCurvyEdit forwarding Char shape', 'char')]
+    [TestCase('WideChar property', 'wide')]
+    [TestCase('AnsiChar property', 'ansi')]
+    [TestCase('String property', 'string')]
+    [TestCase('Boolean Password property', 'boolean')]
+    [TestCase('Boolean IsPassword property', 'ispassword')]
+    [TestCase('Boolean PasswordMode property', 'mode')]
+    [TestCase('Composite Boolean forwarding', 'composite')]
+    [TestCase('Composite public Char forwarding', 'public')]
+    [TestCase('Composite sub-object switch', 'nested')]
+    [TestCase('Native combo edit', 'combonative')]
+    [TestCase('Combo free text and PasswordChar', 'combotext')]
+    [TestCase('Combo selected item and PasswordChar', 'comboitem')]
+    [TestCase('Native child window', 'childwindow')]
+    [TestCase('Native child window password style', 'childstyle')]
+    procedure MaskedTextChannelMatrix(const aShape: string);
+    [Category('AccessibilityManager,A11y190Matrix')]
+    [TestCase('VCL containers', 'vcl')]
+    [TestCase('Custom text container', 'custom')]
+    [TestCase('TMS Office page', 'office')]
+    procedure MaskedDescendantsPreserveContainerAndSiblingText(const aShape: string);
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix')]
+    procedure UnmaskedTextWrapperKeepsFallbackScannerInclusion;
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix')]
+    procedure MaskedGetterExceptionDoesNotEchoItsMessage;
+    [Category('AccessibilityManager,A11y190Matrix')]
+    [TestCase('Direct child', '1')]
+    [TestCase('Grandchild', '2')]
+    [TestCase('Beyond depth limit', '3')]
+    procedure CompositeReadsSilentInnerEditMask(aDepth: Integer);
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix')]
+    procedure CompositeStopsAtChildLimit;
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix')]
+    procedure CompositeEditTextProtectsEchoingHintAndSupportsOptIn;
+    [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeEnabledChangePublishesStateOnce')]
     procedure RuntimeEnabledChangePublishesStateOnce;
     [Test]
@@ -552,6 +610,24 @@ type
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeDisconnectedChildPublishesNoPropertyChanges')]
     procedure RuntimeDisconnectedChildPublishesNoPropertyChanges;
+    [TestCase('Idle uninstall', 'ittUninstall,False')]
+    [TestCase('Timer uninstall', 'ittUninstall,True')]
+    [TestCase('Idle control destruction', 'ittControl,False')]
+    [TestCase('Timer control destruction', 'ittControl,True')]
+    [TestCase('Timer listener uninstall', 'ittListener,True')]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,IdleCallbackTeardown')]
+    procedure RuntimeIdlePropertyCallbackCanRetireProvider(aTarget: TIdleTeardownTarget; aUseTimer: Boolean);
+    [TestCase('WinEvent', 'True,False')]
+    [TestCase('Covered property event', 'False,False')]
+    [TestCase('Covered structure event', 'False,True')]
+    [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeProviderHierarchy,IdleCallbackReview')]
+    procedure RuntimeIdleCallbackStopsEventsAfterUninstall(aFromWinEvent, aStructure: Boolean);
+    [Test]
+    [Category('AccessibilityManager,ProviderBoundaryFailures,ProviderBoundaryComFailures')]
+    procedure FormGetObjectExceptionFallsBackAndKeepsBothRoutesUsable;
+    [Test]
+    [Category('ProviderBoundaryFailures,ManagerProviderFailureReview')]
+    procedure RuntimeStateProbeLogsProviderFailureOnce;
     [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeIdleReplacementAllowsReinstall')]
     procedure RuntimeIdleReplacementAllowsReinstall;
@@ -591,6 +667,10 @@ type
     [Test]
     [Category('AccessibilityManager,RuntimeGridMutation')]
     procedure RuntimeAdvStringGridShapeMutationReconcilesOnce;
+    [TestCase('Destroy later form', 'True')]
+    [TestCase('Activate later form while reconciling', 'False')]
+    [Category('AccessibilityManager,RuntimeProviderHierarchy,IdleCallbackTeardown')]
+    procedure RuntimeIdleStructureCallbackCanChangeLaterForms(aDestroy: Boolean);
     [Test]
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeAddedControlJoinsProviderHierarchy')]
     procedure RuntimeAddedControlJoinsProviderHierarchy;
@@ -682,6 +762,22 @@ type
     [TestCase('Cell selection', 'false')]
     [TestCase('Row selection', 'true')]
     procedure HostedGridEntryPublishesFocusForTheCurrentItem(aRowSelect: Boolean);
+    [Test]
+    [Category('ManagerFocusRouting,A11Y195')]
+    [TestCase('VCL cell', 'False,False,Entry')]
+    [TestCase('VCL row', 'False,True,Entry')]
+    [TestCase('TMS cell', 'True,False,Entry')]
+    [TestCase('Disabled', 'False,False,Disabled')]
+    [TestCase('Hidden', 'True,False,Hidden')]
+    [TestCase('TabStop off', 'True,False,TabStop')]
+    [TestCase('Redirected', 'False,False,Redirected')]
+    [TestCase('Disabled parent VCL', 'False,False,DisabledParent')]
+    [TestCase('Disabled parent TMS', 'True,False,DisabledParent')]
+    [TestCase('Handler exception', 'False,False,Exception')]
+    [TestCase('VCL virtual row', 'False,True,Virtual')]
+    [TestCase('VCL virtual cell', 'False,False,Virtual')]
+    [TestCase('TMS virtual cell', 'True,False,Virtual')]
+    procedure HostedGridFragmentSetFocusReportsActualOutcome(aUseTms, aRowSelect: Boolean; const aCase: string);
     [Test]
     [Category('WindowRoots,ManagerFocusRouting')]
     [TestCase('VCL cell', 'false,false,false')]
@@ -985,13 +1081,14 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Math,
+  System.Actions, System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON,
+  System.Math,
   System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   System.Win.ComObj,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
-  AdvGrid,
+  AdvGrid, AdvOfficePager,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
@@ -1028,6 +1125,8 @@ const
   cHaltDuringInstallChild = '--include:ManagerEventShutdownHaltChild';
   // The child calls Halt with this code from an adapter callout of Install(Application).
   cHaltDuringInstallExitCode = 93;
+  cIdlePropertyCallout = 'Property';
+  cIdleStructureCallout = 'Structure';
   cReentryCalloutDisconnect = 'Disconnect';
   cReentryCalloutMappingRelease = 'MappingRelease';
   cReentryWatchCapacity = 1024;
@@ -1070,6 +1169,7 @@ type
     ['{40F38FD9-3290-4894-A855-082E2884C0C1}']
     function ActionMenuMapping: IRawElementProviderSimple;
     procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
+    procedure SetIdleObserver(const aObserver: TManagerTestCallout);
     function ClientsAreListeningCalls: Integer;
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectCalls: Integer;
@@ -1086,6 +1186,8 @@ type
     function PreviousNotificationText: string;
     procedure RecordNotificationTexts(aTexts: TList<string>);
     procedure RecordFocusProviders(aProviders: TList<IRawElementProviderSimple>);
+    procedure WatchPropertyChanges(const aObserver:
+      TProc<IRawElementProviderSimple, PROPERTYID, OleVariant, OleVariant>);
     procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
     function WatchedFocusCalls: Integer;
     function LastWParam: WPARAM;
@@ -1115,6 +1217,7 @@ type
     fActionMenuMapping: IRawElementProviderSimple;
     fActionMenuDisconnectTarget: IRawElementProviderSimple;
     fCalloutObserver: TManagerTestCallout;
+    fIdleObserver: TManagerTestCallout;
     fOnActionMenuReentry: TProc;
     fWatchPoint: TActionMenuReentryPoint;
     fDisconnectCalls: Integer;
@@ -1131,6 +1234,7 @@ type
     fPreviousNotificationText: string;
     fRecordedFocusProviders: TList<IRawElementProviderSimple>;
     fRecordedNotificationTexts: TList<string>;
+    fPropertyObserver: TProc<IRawElementProviderSimple, PROPERTYID, OleVariant, OleVariant>;
     fWatchedFocusProvider: IRawElementProviderSimple;
     fWatchedFocusCalls: Integer;
     fLabeledByPropertyChangedCalls: Integer;
@@ -1153,6 +1257,7 @@ type
     function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
     procedure SetCalloutObserver(const aObserver: TManagerTestCallout);
+    procedure SetIdleObserver(const aObserver: TManagerTestCallout);
     procedure WatchActionMenu(aHwnd: HWND; aPoint: TActionMenuReentryPoint; const aReenter: TProc);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function DisconnectCalls: Integer;
@@ -1170,6 +1275,8 @@ type
     function PreviousNotificationText: string;
     procedure RecordNotificationTexts(aTexts: TList<string>);
     procedure RecordFocusProviders(aProviders: TList<IRawElementProviderSimple>);
+    procedure WatchPropertyChanges(const aObserver:
+      TProc<IRawElementProviderSimple, PROPERTYID, OleVariant, OleVariant>);
     procedure WatchFocusProvider(const aProvider: IRawElementProviderSimple);
     function WatchedFocusCalls: Integer;
     function LabeledByPropertyChangedCalls: Integer;
@@ -1200,6 +1307,124 @@ type
       const aProvider: IRawElementProviderSimple): LRESULT;
     procedure SetClientsAreListening(aValue: Boolean);
   end;
+
+  TMatrixEdit = class(TEdit)
+  private
+    fReply: Boolean;
+    fStyle: Boolean;
+  protected
+    procedure CreateParams(var aParams: TCreateParams); override;
+    procedure WndProc(var aMessage: TMessage); override;
+  end;
+
+  TMatrixContainerEdit = class(TMatrixEdit)
+  private
+    fPassword: Boolean;
+  published
+    property Password: Boolean read fPassword write fPassword;
+  end;
+
+  TMatrixCombo = class(TComboBox)
+  private
+    fPasswordChar: Char;
+  published
+    property PasswordChar: Char read fPasswordChar write fPasswordChar;
+  end;
+
+  TMatrixTextContainer = class(TCustomControl)
+  published
+    property Caption;
+    property Text;
+  end;
+
+  TMatrixWrapper = class(TCustomControl)
+  private
+    fEdit: TEdit;
+    fText: string;
+    fMasked: Boolean;
+    function ReadText: string;
+    procedure WriteText(const aValue: string);
+  published
+    property Text: string read ReadText write WriteText;
+  end;
+
+  TMatrixThrowingText = class(TCustomControl)
+  private
+    function ReadText: string;
+    function ReadPassword: Boolean;
+  published
+    property Password: Boolean read ReadPassword;
+    property Text: string read ReadText;
+  end;
+
+  TMatrixEditText = class(TCustomControl)
+  private
+    fEdit: TEdit;
+    function ReadEditText: string;
+  published
+    property EditText: string read ReadEditText;
+  end;
+
+  TMatrixChar = class(TMatrixWrapper)
+  private
+    fChar: Char;
+  published
+    property PasswordChar: Char read fChar write fChar;
+  end;
+
+  TMatrixWide = class(TMatrixWrapper)
+  private
+    fChar: WideChar;
+  published
+    property PasswordChar: WideChar read fChar write fChar;
+  end;
+
+  TMatrixAnsi = class(TMatrixWrapper)
+  private
+    fChar: AnsiChar;
+  published
+    property PasswordChar: AnsiChar read fChar write fChar;
+  end;
+
+  TMatrixString = class(TMatrixWrapper)
+  private
+    fChar: string;
+  published
+    property PasswordChar: string read fChar write fChar;
+  end;
+
+  TMatrixBoolean = class(TMatrixWrapper)
+  published
+    property Password: Boolean read fMasked write fMasked;
+  end;
+
+  TMatrixIsPassword = class(TMatrixWrapper)
+  published
+    property IsPassword: Boolean read fMasked write fMasked;
+  end;
+
+  TMatrixMode = class(TMatrixWrapper)
+  published
+    property PasswordMode: Boolean read fMasked write fMasked;
+  end;
+
+  TMatrixComposite = class(TMatrixWrapper)
+  private
+    function ReadPassword: Boolean;
+    procedure WritePassword(aValue: Boolean);
+  published
+    property Password: Boolean read ReadPassword write WritePassword;
+  end;
+
+  {$RTTI EXPLICIT PROPERTIES([])}
+  TMatrixPublicChar = class(TMatrixWrapper)
+  private
+    function ReadPasswordChar: Char;
+    procedure WritePasswordChar(aValue: Char);
+  public
+    property PasswordChar: Char read ReadPasswordChar write WritePasswordChar;
+  end;
+  {$RTTI INHERIT PROPERTIES([vcPublic, vcPublished])}
 
   TRadioNavigationTestHandler = class
   public
@@ -1244,6 +1469,7 @@ type
     fLastEvent: DWORD;
     fLastHwnd: HWND;
     fLastObjectId: Cardinal;
+    fOnEvent: TProc;
   public
     function CallCount: Integer;
     function LastEventWasClientFocus(aHwnd: HWND): Boolean;
@@ -1252,6 +1478,7 @@ type
     procedure WatchFocus(aHwnd: HWND);
     function WatchedFocusCount: Integer;
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
+    property OnEvent: TProc read fOnEvent write fOnEvent;
     property Calls: Integer read fCalls;
     property LastChildId: Cardinal read fLastChildId;
     property LastEvent: DWORD read fLastEvent;
@@ -1355,10 +1582,12 @@ type
   private
     fBeforeForward: TProc;
     fCalls: Integer;
+    fGetObjectCalls: Integer;
     fPrior: TWndMethod;
   public
     procedure WindowProc(var aMessage: TMessage);
     property Calls: Integer read fCalls;
+    property GetObjectCalls: Integer read fGetObjectCalls;
     property Prior: TWndMethod read fPrior write fPrior;
   end;
 
@@ -1714,6 +1943,11 @@ type
       const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
+  TFailingFocusGrid = class(TStringGrid)
+  public
+    procedure SetFocus; override;
+  end;
+
   THiddenColumnMappingGrid = class(TAdvStringGrid)
   public
     function RealColIndex(ACol: Integer): Integer; override;
@@ -1830,6 +2064,20 @@ type
     constructor Create(aControl: TControl; aRuntimeId: Integer; aControlTypeId: Integer; const aName: string;
       const aHelpText: string; const aApi: IAccessibilityUiaApi);
     function Control: TControl;
+  end;
+
+  TStateFailurePanelProvider = class(TTestVclControlProvider, IToggleProvider)
+  protected
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+  public
+    function Get_ToggleState(out aState: ToggleState): HResult; stdcall;
+    function Toggle: HResult; stdcall;
+  end;
+
+  TStateFailurePanelAdapter = class(TAdditionalPanelAdapter, IAccessibilityVclProviderAdapter)
+  public
+    function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
+      const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
   TVirtualHoverPanelAdapter = class(TInterfacedObject, IAccessibilityControlAdapter,
@@ -2035,6 +2283,10 @@ begin
   fLastHwnd := aHwnd;
   fLastObjectId := aObjectId;
   fLastChildId := aChildId;
+  if Assigned(fOnEvent) then
+  begin
+    fOnEvent;
+  end;
 end;
 
 procedure TActiveFormChangeProbe.HandleActiveFormChange(aSender: TObject);
@@ -2501,6 +2753,10 @@ begin
     fBeforeForward;
   end;
   Inc(fCalls);
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    Inc(fGetObjectCalls);
+  end;
   if Assigned(fPrior) then
   begin
     fPrior(aMessage);
@@ -2938,6 +3194,34 @@ begin
   begin
     SetProperty(UIA_NativeWindowHandlePropertyId, Integer(lHwnd));
   end;
+end;
+
+function TStateFailurePanelProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if aPatternId = UIA_TogglePatternId then
+  begin
+    Exit(Self as IToggleProvider);
+  end;
+
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TStateFailurePanelProvider.Get_ToggleState(out aState: ToggleState): HResult;
+begin
+  aState := ToggleState_Off;
+  Result := E_UNEXPECTED;
+end;
+
+function TStateFailurePanelProvider.Toggle: HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
+function TStateFailurePanelAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer;
+  const aName: string; const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+begin
+  Result := TStateFailurePanelProvider.Create(aControl, aRuntimeId, UIA_PaneControlTypeId, aName, aHelpText, aApi) as
+    IAccessibilityProviderNode;
 end;
 
 function TVirtualHoverPanelAdapter.CreateInfo(aControl: TControl;
@@ -3755,6 +4039,11 @@ begin
   fCalloutObserver := aObserver;
 end;
 
+procedure TManagerTestUiaApi.SetIdleObserver(const aObserver: TManagerTestCallout);
+begin
+  fIdleObserver := aObserver;
+end;
+
 function TManagerTestUiaApi.DisconnectCalls: Integer;
 begin
   Result := fDisconnectCalls;
@@ -3927,10 +4216,20 @@ begin
   Result := S_OK;
 end;
 
+procedure TManagerTestUiaApi.WatchPropertyChanges(const aObserver:
+  TProc<IRawElementProviderSimple, PROPERTYID, OleVariant, OleVariant>);
+begin
+  fPropertyObserver := aObserver;
+end;
+
 function TManagerTestUiaApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
 begin
   Inc(fPropertyChangedCalls);
+  if Assigned(fPropertyObserver) then
+  begin
+    fPropertyObserver(aProvider, aPropertyId, aOldValue, aNewValue);
+  end;
   if aPropertyId = UIA_LabeledByPropertyId then
   begin
     Inc(fLabeledByPropertyChangedCalls);
@@ -3941,6 +4240,10 @@ begin
   fLastPropertyChangedPropertyId := aPropertyId;
   fLastPropertyChangedOldValue := aOldValue;
   fLastPropertyChangedNewValue := aNewValue;
+  if Assigned(fIdleObserver) then
+  begin
+    fIdleObserver(cIdlePropertyCallout, 0, aProvider);
+  end;
   Result := S_OK;
 end;
 
@@ -3970,6 +4273,10 @@ begin
   Inc(fStructureChangedCalls);
   fLastStructureChangeProvider := aProvider;
   fLastStructureChangeType := aStructureChangeType;
+  if Assigned(fIdleObserver) then
+  begin
+    fIdleObserver(cIdleStructureCallout, 0, aProvider);
+  end;
   Result := S_OK;
 end;
 
@@ -4093,6 +4400,11 @@ procedure TFocusTransitionProbe.CloseModal(aSender: TObject);
 begin
   Inc(fModalResultCount);
   PostMessage((aSender as TForm).Handle, WM_CLOSE, 0, 0);
+end;
+
+procedure TFailingFocusGrid.SetFocus;
+begin
+  raise EInvalidOperation.Create('Hosted grid test focus failure');
 end;
 
 procedure TFocusTransitionProbe.RedirectFocus(aSender: TObject);
@@ -4639,6 +4951,7 @@ var
 begin
   Assert.IsTrue(Supports(aGridFragment, IRawElementProviderFragmentRoot, lGridRoot));
   Assert.AreEqual(S_OK, lGridRoot.GetFocus(lFocus));
+  Assert.IsNotNull(lFocus, 'Expected a focused grid item. Thread focus HWND is ' + UIntToStr(GetFocus));
   Assert.AreEqual(aExpectedName, ProviderStringProperty(lFocus, UIA_NamePropertyId));
   Assert.AreEqual(S_OK, lGridRoot.ElementProviderFromPoint(aPoint.X, aPoint.Y, lHit));
   Assert.AreEqual(aExpectedName, ProviderStringProperty(lHit, UIA_NamePropertyId));
@@ -7467,7 +7780,12 @@ begin
   ResetManager;
   lForm := TForm.Create(nil);
   try
-    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit']);
+    lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit'], False, True);
+    Winapi.Windows.SetFocus(lForm.Handle);
+    Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The popup owner must be active on this thread.');
+    Assert.IsTrue(lPopup.Visible and lPopup.InMenuLoop, 'The popup must be open.');
+    Assert.IsTrue((lPopup.PopupStack <> nil) and (lPopup.PopupStack.Peek = lPopup),
+      'The popup must be the current menu.');
     lPopup.ActionControls[2].Enabled := False;
     TAccessibilityManager.Install(Application);
     lPopup.ActionControls[0].Selected := True;
@@ -8583,6 +8901,8 @@ begin
     lCellRect := lGrid.CellRect(1, 1);
     lPoint := lGrid.ClientToScreen(Point((lCellRect.Left + lCellRect.Right) div 2,
       (lCellRect.Top + lCellRect.Bottom) div 2));
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'The grid HWND must own keyboard focus.');
     AssertManagerGridCurrentCell(lGridFragment, lPoint, 'Current cell');
 
     lOldHwnd := lGrid.Handle;
@@ -9031,6 +9351,7 @@ var
     lCount: Integer;
     lExpectedCount: Integer;
     lFocus: IRawElementProviderFragment;
+    lFocusHwnd: HWND;
     lGridRoot: IRawElementProviderFragmentRoot;
     lItem: IRawElementProviderFragment;
     lProvider: IRawElementProviderSimple;
@@ -9038,7 +9359,8 @@ var
     Application.ProcessMessages;
     Assert.IsTrue(lGrid.HandleAllocated);
     Assert.AreNotEqual<HWND>(lOldHwnd, lGrid.Handle, 'This case must replace the grid window.');
-    lExpectedCount := Ord(GetFocus = lGrid.Handle);
+    lFocusHwnd := GetFocus;
+    lExpectedCount := Ord((lFocusHwnd = lGrid.Handle) or IsChild(lGrid.Handle, lFocusHwnd));
     lCount := 0;
     for lProvider in lEvents do
     begin
@@ -9327,8 +9649,10 @@ var
       lExpectedGrid: TStringGrid;
       lFocus: HWND;
       lGrid: TStringGrid;
+      lGridRoot: IRawElementProviderFragmentRoot;
       lItem: IRawElementProviderFragment;
       lProvider: IRawElementProviderSimple;
+      lResolved: IRawElementProviderFragment;
       lSlot: TGridSlot;
     begin
       Application.ProcessMessages;
@@ -9344,7 +9668,7 @@ var
         Assert.IsTrue(lGrid.HandleAllocated, 'The visible grid must have a live HWND.');
         Assert.AreEqual(lSlot in cReplaced[aTarget], lOld[lSlot] <> lGrid.Handle,
           'HWND replacement for grid ' + IntToStr(Ord(lSlot)));
-        if (lFocus = lGrid.Handle) and (lOld[lSlot] <> lGrid.Handle) then
+        if (lOld[lSlot] <> lGrid.Handle) and ((lFocus = lGrid.Handle) or IsChild(lGrid.Handle, lFocus)) then
         begin
           lExpectedGrid := lGrid;
         end;
@@ -9387,6 +9711,10 @@ var
         Assert.AreEqual(cGridClass[aUseTms] + 'Cell', ProviderStringProperty(lItem, UIA_ClassNamePropertyId));
         Assert.AreEqual(lExpectedGrid.Cells[lExpectedGrid.Col, lExpectedGrid.Row],
           ProviderStringProperty(lItem, UIA_NamePropertyId));
+        Assert.AreEqual<LRESULT>(2468, SendMessage(lExpectedGrid.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+        Assert.IsTrue(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lGridRoot));
+        Assert.AreEqual(S_OK, lGridRoot.GetFocus(lResolved));
+        Assert.IsTrue(lResolved = lItem, 'The event must target the final focused item.');
       end;
       Assert.AreEqual<Integer>(Ord(lExpectedGrid <> nil), lCount, 'Grid item focus event count');
       lEvents.Clear;
@@ -10347,6 +10675,1057 @@ begin
   end;
 end;
 
+procedure TAccessibilityManagerTests.RuntimeMaskingProtectsOldAndNewEditPayloadsAndKeepsNativeRoutes;
+const
+  cOldMarker = 'SyntheticOldMaskedMarker';
+  cNewMarker = 'SyntheticNewMaskedMarker';
+var
+  lApi: IManagerTestUiaApi;
+  lBefore: TMsaaControlSnapshot;
+  lCalls: Integer;
+  lDone: Boolean;
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lMessage: TMessage;
+begin
+  ResetManager;
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Name := 'ProtectedEdit';
+    lEdit.Text := cOldMarker;
+    lForm.HandleNeeded;
+    lEdit.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+
+    lCalls := lApi.PropertyChangedCalls;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cNewMarker;
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.AreEqual(lExposed, Pos(cOldMarker, VarToStr(lApi.LastPropertyChangedOldValue)) > 0);
+    Assert.AreEqual(lExposed, Pos(cNewMarker, VarToStr(lApi.LastPropertyChangedNewValue)) > 0);
+    if not lExposed then
+    begin
+      Assert.AreEqual(lCalls + 1, lApi.PropertyChangedCalls);
+      Assert.AreEqual(UIA_NamePropertyId, lApi.LastPropertyChangedPropertyId);
+      Assert.AreEqual('', VarToStr(lApi.LastPropertyChangedOldValue));
+      Assert.AreEqual('ProtectedEdit', VarToStr(lApi.LastPropertyChangedNewValue));
+    end;
+
+    lMessage := Default(TMessage);
+    lMessage.Msg := WM_GETOBJECT;
+    lMessage.WParam := 31;
+    lMessage.LParam := UiaRootObjectId;
+    lEdit.WindowProc(lMessage);
+    Assert.AreEqual(0, lApi.ReturnCalls);
+    lBefore := CaptureNativeMsaaSnapshot(lEdit);
+    Assert.AreEqual<HWND>(lEdit.Handle, lBefore.fHwnd);
+
+    lCalls := lApi.PropertyChangedCalls;
+    lEdit.PasswordChar := #0;
+    lEdit.Text := 'Ordinary value';
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.IsTrue(lApi.PropertyChangedCalls > lCalls);
+    Assert.AreEqual('Ordinary value', VarToStr(lApi.LastPropertyChangedNewValue));
+    Assert.AreEqual(lExposed, Pos(cNewMarker, VarToStr(lApi.LastPropertyChangedOldValue)) > 0);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeMaskedEditPublishesAssociatedLabelNameChanges;
+var
+  lApi: IManagerTestUiaApi;
+  lCalls: Integer;
+  lDone: Boolean;
+  lEdit: TEdit;
+  lEditProvider: IRawElementProviderSimple;
+  lForm: TForm;
+  lLabel: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNewName: string;
+  lOldName: string;
+  lRoot: IRawElementProviderSimple;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := 'Password';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := 'SyntheticLabelEventMaskedMarker';
+    lLabel.FocusControl := lEdit;
+    lForm.HandleNeeded;
+    lEdit.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lEdit, lEditProvider));
+    lCalls := 0;
+    lApi.WatchPropertyChanges(
+      procedure(aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID; aOldValue, aNewValue: OleVariant)
+      begin
+        if (aProvider = lEditProvider) and (aPropertyId = UIA_NamePropertyId) then
+        begin
+          Inc(lCalls);
+          lOldName := VarToStr(aOldValue);
+          lNewName := VarToStr(aNewValue);
+        end;
+      end);
+
+    lLabel.Caption := 'New password';
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.AreEqual(1, lCalls, 'The masked edit publishes NameChanged');
+    Assert.AreEqual('Password', lOldName);
+    Assert.AreEqual('New password', lNewName);
+
+    lEdit.PasswordChar := #0;
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.AreEqual(1, lCalls, 'Unmasking does not change the associated name');
+  finally
+    lApi.WatchPropertyChanges(nil);
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TMatrixEdit.CreateParams(var aParams: TCreateParams);
+begin
+  inherited CreateParams(aParams);
+  if fStyle then
+  begin
+    aParams.Style := aParams.Style or ES_PASSWORD;
+  end;
+end;
+
+procedure TMatrixEdit.WndProc(var aMessage: TMessage);
+begin
+  if fReply and (aMessage.Msg = EM_GETPASSWORDCHAR) then
+  begin
+    aMessage.Result := Ord('*');
+    Exit;
+  end;
+  inherited WndProc(aMessage);
+end;
+
+function TMatrixWrapper.ReadText: string;
+begin
+  if fEdit <> nil then
+  begin
+    Exit(fEdit.Text);
+  end;
+  Result := fText;
+end;
+
+const
+  cMatrixGetterExceptionMarker = 'MatrixMaskedGetterFailure26X';
+
+function TMatrixThrowingText.ReadText: string;
+begin
+  raise EInvalidOperation.Create(cMatrixGetterExceptionMarker);
+end;
+
+function TMatrixThrowingText.ReadPassword: Boolean;
+begin
+  Result := True;
+end;
+
+function TMatrixEditText.ReadEditText: string;
+begin
+  Result := fEdit.Text;
+end;
+
+procedure TMatrixWrapper.WriteText(const aValue: string);
+begin
+  if fEdit <> nil then
+  begin
+    fEdit.Text := aValue;
+  end else begin
+    fText := aValue;
+  end;
+  Perform(CM_TEXTCHANGED, 0, 0);
+end;
+
+function TMatrixComposite.ReadPassword: Boolean;
+begin
+  Result := fEdit.PasswordChar <> #0;
+end;
+
+procedure TMatrixComposite.WritePassword(aValue: Boolean);
+begin
+  if aValue then
+  begin
+    fEdit.PasswordChar := '*';
+  end else begin
+    fEdit.PasswordChar := #0;
+  end;
+end;
+
+function TMatrixPublicChar.ReadPasswordChar: Char;
+begin
+  Result := fEdit.PasswordChar;
+end;
+
+procedure TMatrixPublicChar.WritePasswordChar(aValue: Char);
+begin
+  fEdit.PasswordChar := aValue;
+end;
+
+function CreateMatrixControl(aForm: TForm; const aShape: string): TWinControl;
+var
+  lContainer: TWinControl;
+  lWrapper: TMatrixWrapper;
+begin
+  if aShape = 'edit' then
+  begin
+    Result := TEdit.Create(aForm);
+  end else if aShape = 'memo' then
+  begin
+    Result := TMemo.Create(aForm);
+  end else if aShape = 'combonative' then
+  begin
+    Result := TComboBox.Create(aForm);
+  end else if (aShape = 'combotext') or (aShape = 'comboitem') then
+  begin
+    Result := TMatrixCombo.Create(aForm);
+  end else if (aShape = 'native') or (aShape = 'style') or (aShape = 'message') then
+  begin
+    Result := TMatrixEdit.Create(aForm);
+  end else if (aShape = 'containerstyle') or (aShape = 'containernative') or
+    (aShape = 'containerchar') or (aShape = 'containerboolean') then
+  begin
+    Result := TMatrixContainerEdit.Create(aForm);
+    Result.ControlStyle := Result.ControlStyle + [csAcceptsControls];
+  end else begin
+    if aShape = 'char' then
+    begin
+      lWrapper := TMatrixChar.Create(aForm);
+    end else if aShape = 'wide' then
+    begin
+      lWrapper := TMatrixWide.Create(aForm);
+    end else if aShape = 'ansi' then
+    begin
+      lWrapper := TMatrixAnsi.Create(aForm);
+    end else if aShape = 'string' then
+    begin
+      lWrapper := TMatrixString.Create(aForm);
+    end else if aShape = 'boolean' then
+    begin
+      lWrapper := TMatrixBoolean.Create(aForm);
+    end else if aShape = 'ispassword' then
+    begin
+      lWrapper := TMatrixIsPassword.Create(aForm);
+    end else if aShape = 'mode' then
+    begin
+      lWrapper := TMatrixMode.Create(aForm);
+    end else if aShape = 'composite' then
+    begin
+      lWrapper := TMatrixComposite.Create(aForm);
+    end else if aShape = 'public' then
+    begin
+      lWrapper := TMatrixPublicChar.Create(aForm);
+    end else begin
+      lWrapper := TMatrixWrapper.Create(aForm);
+    end;
+    if (aShape = 'char') or (aShape = 'composite') or (aShape = 'public') or (aShape = 'nested') then
+    begin
+      lContainer := lWrapper;
+      if aShape = 'nested' then
+      begin
+        lContainer := TCustomControl.Create(aForm);
+        lContainer.Parent := lWrapper;
+      end;
+      lWrapper.fEdit := TEdit.Create(aForm);
+      lWrapper.fEdit.Parent := lContainer;
+    end;
+    Result := lWrapper;
+  end;
+  Result.Parent := aForm;
+  Result.Name := 'MatrixInput';
+  Result.Hint := 'Safe matrix help';
+  Result.ShowHint := True;
+end;
+
+procedure SetMatrixText(aControl: TWinControl; const aShape, aText: string);
+var
+  lCombo: TComboBox;
+begin
+  if aControl is TComboBox then
+  begin
+    lCombo := aControl as TComboBox;
+    if aShape = 'comboitem' then
+    begin
+      if lCombo.Items.Count = 0 then
+      begin
+        lCombo.Items.Add(aText);
+      end else begin
+        lCombo.Items[0] := aText;
+      end;
+      lCombo.ItemIndex := 0;
+    end else begin
+      lCombo.Text := aText;
+    end;
+  end else if aControl is TMatrixWrapper then
+  begin
+    TMatrixWrapper(aControl).Text := aText;
+  end else begin
+    TCustomEdit(aControl).Text := aText;
+  end;
+end;
+
+procedure SetMatrixMask(aControl: TWinControl; const aShape: string; aMasked: Boolean);
+var
+  ch: Char;
+  lComboInfo: TComboBoxInfo;
+  lNative: HWND;
+  lStyle: NativeInt;
+begin
+  ch := #0;
+  if aMasked then
+  begin
+    ch := '*';
+  end;
+  if (aShape = 'style') or (aShape = 'containerstyle') then
+  begin
+    TMatrixEdit(aControl).fStyle := aMasked;
+    if aControl.HandleAllocated then
+    begin
+      lStyle := GetWindowLongPtr(aControl.Handle, GWL_STYLE) and not ES_PASSWORD;
+      if aMasked then
+      begin
+        lStyle := lStyle or ES_PASSWORD;
+      end else begin
+        SendMessage(aControl.Handle, EM_SETPASSWORDCHAR, 0, 0);
+      end;
+      SetWindowLongPtr(aControl.Handle, GWL_STYLE, lStyle);
+    end;
+  end else if aShape = 'message' then
+  begin
+    TMatrixEdit(aControl).fReply := aMasked;
+  end else if aShape = 'native' then
+  begin
+    SendMessage(aControl.Handle, EM_SETPASSWORDCHAR, Ord(ch), 0);
+  end else if aShape = 'containernative' then
+  begin
+    SendMessage(aControl.Handle, EM_SETPASSWORDCHAR, Ord(ch), 0);
+    // Isolate the native password character from the native password style.
+    lStyle := GetWindowLongPtr(aControl.Handle, GWL_STYLE) and not ES_PASSWORD;
+    SetWindowLongPtr(aControl.Handle, GWL_STYLE, lStyle);
+    Assert.AreEqual<NativeInt>(Ord(ch), SendMessage(aControl.Handle, EM_GETPASSWORDCHAR, 0, 0));
+  end else if aShape = 'combonative' then
+  begin
+    lComboInfo := Default(TComboBoxInfo);
+    lComboInfo.cbSize := SizeOf(lComboInfo);
+    Assert.IsTrue(GetComboBoxInfo(aControl.Handle, lComboInfo));
+    Assert.AreNotEqual<HWND>(0, lComboInfo.hwndItem);
+    SendMessage(lComboInfo.hwndItem, EM_SETPASSWORDCHAR, Ord(ch), 0);
+  end else if (aShape = 'combotext') or (aShape = 'comboitem') then
+  begin
+    (aControl as TMatrixCombo).PasswordChar := ch;
+  end else if (aShape = 'edit') or (aShape = 'memo') or (aShape = 'containerchar') then
+  begin
+    TMatrixEdit(aControl).PasswordChar := ch;
+  end else if aShape = 'containerboolean' then
+  begin
+    (aControl as TMatrixContainerEdit).Password := aMasked;
+  end else if aShape = 'char' then
+  begin
+    TMatrixChar(aControl).PasswordChar := ch;
+    TMatrixChar(aControl).fEdit.PasswordChar := ch;
+  end else if aShape = 'wide' then
+  begin
+    TMatrixWide(aControl).PasswordChar := ch;
+  end else if aShape = 'ansi' then
+  begin
+    TMatrixAnsi(aControl).PasswordChar := AnsiChar(ch);
+  end else if aShape = 'string' then
+  begin
+    TMatrixString(aControl).PasswordChar := ch;
+  end else if aShape = 'composite' then
+  begin
+    TMatrixComposite(aControl).Password := aMasked;
+  end else if aShape = 'public' then
+  begin
+    TMatrixPublicChar(aControl).PasswordChar := ch;
+    // PasswordChar can recreate a hidden edit's HWND. Exercise the allocated composite route.
+    TMatrixPublicChar(aControl).fEdit.HandleNeeded;
+  end else if aShape = 'nested' then
+  begin
+    TMatrixWrapper(aControl).fEdit.PasswordChar := ch;
+  end else if (aShape = 'childwindow') or (aShape = 'childstyle') then
+  begin
+    lNative := GetWindow(aControl.Handle, GW_CHILD);
+    if lNative = 0 then
+    begin
+      lNative := CreateWindowEx(0, 'EDIT', nil, WS_CHILD, 0, 0, 0, 0, aControl.Handle, 0, HInstance, nil);
+    end;
+    Assert.AreNotEqual<HWND>(0, lNative);
+    if aShape = 'childstyle' then
+    begin
+      lStyle := GetWindowLongPtr(lNative, GWL_STYLE) and not ES_PASSWORD;
+      if aMasked then
+      begin
+        lStyle := lStyle or ES_PASSWORD;
+      end;
+      SetWindowLongPtr(lNative, GWL_STYLE, lStyle);
+    end else begin
+      SendMessage(lNative, EM_SETPASSWORDCHAR, Ord(ch), 0);
+    end;
+  end else begin
+    TMatrixWrapper(aControl).fMasked := aMasked;
+  end;
+end;
+
+function MatrixBridgeRequest(const aBody: string): string;
+var
+  lJson: TJSONValue;
+begin
+  Result := TAccessibilityAgentBridge.Execute('{' + aBody + '}');
+  lJson := TJSONObject.ParseJSONValue(Result);
+  try
+    Assert.IsNotNull(lJson, 'Bridge returned invalid JSON');
+    Assert.IsTrue(lJson.GetValue<Boolean>('ok'), 'Bridge rejected ' + aBody);
+  finally
+    lJson.Free;
+  end;
+end;
+
+procedure CheckMatrixChannel(aProblems: TStrings; const aChannel, aText, aMarker: string; aExpect: Boolean);
+begin
+  if (Pos(aMarker, aText) > 0) <> aExpect then
+  begin
+    aProblems.Add(aChannel);
+  end;
+end;
+
+procedure CheckMatrixBridge(aForm: TForm; aProblems: TStrings; const aMarker: string; aExpect: Boolean);
+var
+  i: Integer;
+  lCommand: string;
+  lControl: TJSONValue;
+  lJson: TJSONValue;
+  lRef: string;
+  lRequest: string;
+  lTarget: string;
+begin
+  lTarget := ',"target":"handle","handle":' + UIntToStr(NativeUInt(aForm.Handle));
+  lRequest := '"cmd":"form.map"' + lTarget;
+  lJson := TJSONObject.ParseJSONValue(MatrixBridgeRequest(lRequest));
+  try
+    lRef := '';
+    for i := 0 to Pred(lJson.GetValue<TJSONArray>('controls').Count) do
+    begin
+      lControl := lJson.GetValue<TJSONArray>('controls').Items[i];
+      if lControl.GetValue<string>('name') = 'MatrixInput' then
+      begin
+        lRef := lControl.GetValue<string>('ref');
+        Break;
+      end;
+    end;
+    Assert.AreNotEqual('', lRef, 'Bridge target absent from form.map');
+  finally
+    lJson.Free;
+  end;
+  for lCommand in TArray<string>.Create('control.info', 'controls.info', 'provider.map', 'form.map') do
+  begin
+    lRequest := '"cmd":"' + lCommand + '"';
+    if lCommand = 'control.info' then
+    begin
+      lRequest := lRequest + ',"ref":"' + lRef + '"';
+    end else if lCommand = 'controls.info' then
+    begin
+      lRequest := lRequest + ',"refs":["' + lRef + '"]';
+    end else begin
+      lRequest := lRequest + lTarget;
+    end;
+    CheckMatrixChannel(aProblems, lCommand, MatrixBridgeRequest(lRequest), aMarker, aExpect);
+    CheckMatrixChannel(aProblems, lCommand + ' request opt-in',
+      MatrixBridgeRequest(lRequest + ',"includeMaskedText":true'), aMarker, True);
+    CheckMatrixChannel(aProblems, lCommand + ' next response', MatrixBridgeRequest(lRequest), aMarker, aExpect);
+  end;
+end;
+
+procedure CheckMatrixProvider(const aProvider: IRawElementProviderSimple; aProblems: TStrings;
+  const aMarker: string; aExpect, aMasked, aHasValue: Boolean);
+var
+  lAcc: IAccessible;
+  lPattern: IUnknown;
+  lValue: OleVariant;
+  lValueProvider: IValueProvider;
+  lWide: WideString;
+begin
+  Assert.AreEqual(S_OK, aProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+  CheckMatrixChannel(aProblems, 'UIA Name', VarToStr(lValue), aMarker, aExpect);
+  Assert.AreEqual(S_OK, aProvider.GetPropertyValue(UIA_IsPasswordPropertyId, lValue));
+  if aMasked <> (not VarIsEmpty(lValue) and Boolean(lValue)) then
+  begin
+    aProblems.Add('UIA IsPassword');
+  end;
+  Assert.AreEqual(S_OK, aProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue));
+  CheckMatrixChannel(aProblems, 'UIA HelpText', VarToStr(lValue), aMarker, False);
+  aProvider.GetPropertyValue(UIA_ValueValuePropertyId, lValue);
+  CheckMatrixChannel(aProblems, 'UIA ValueValue', VarToStr(lValue), aMarker, aExpect and aHasValue);
+  aProvider.GetPatternProvider(UIA_ValuePatternId, lPattern);
+  Assert.AreEqual(aHasValue, Supports(lPattern, IValueProvider, lValueProvider));
+  if lValueProvider <> nil then
+  begin
+    Assert.AreEqual(S_OK, lValueProvider.Get_Value(lWide));
+  end;
+  CheckMatrixChannel(aProblems, 'UIA Value pattern', lWide, aMarker, aExpect and aHasValue);
+  lAcc := TAccessibilityMsaaBridge.CreateAccessible(aProvider);
+  Assert.AreEqual(S_OK, lAcc.Get_accState(CHILDID_SELF, lValue));
+  if ((Integer(lValue) and STATE_SYSTEM_PROTECTED) <> 0) <> aMasked then
+  begin
+    aProblems.Add('MSAA PROTECTED');
+  end;
+  lAcc.Get_accName(CHILDID_SELF, lWide);
+  CheckMatrixChannel(aProblems, 'MSAA Name', lWide, aMarker, aExpect);
+  lAcc.Get_accValue(CHILDID_SELF, lWide);
+  CheckMatrixChannel(aProblems, 'MSAA Value', lWide, aMarker, aExpect and aHasValue);
+  lAcc.Get_accDescription(CHILDID_SELF, lWide);
+  CheckMatrixChannel(aProblems, 'MSAA description', lWide, aMarker, False);
+end;
+
+procedure RunMaskedTextMatrix(const aShape: string; aMaskStage: Integer; aProblems: TStrings);
+const
+  cOldMarker = 'MatrixPreviousValue19X';
+  cMarker = 'MatrixProtectedValue19X';
+var
+  lAccessible: IAccessible;
+  lApi: IManagerTestUiaApi;
+  lDescription: WideString;
+  lControl: TWinControl;
+  lDone: Boolean;
+  lExposed: Boolean;
+  lForm: TForm;
+  lHasValue: Boolean;
+  lCanShow: Boolean;
+  lHintInfo: Vcl.Controls.THintInfo;
+  lHintText: string;
+  lLogFile: string;
+  lLogText: string;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNode: IAccessibilityScanNode;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+  lPayloads: TStringList;
+  lNotifications: TList<string>;
+  lValue: OleVariant;
+  lEchoNode: IAccessibilityScanNode;
+begin
+  ResetManager;
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lPayloads := TStringList.Create;
+  lNotifications := TList<string>.Create;
+  lForm := TForm.Create(nil);
+  lLogFile := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lLogFile);
+    lControl := CreateMatrixControl(lForm, aShape);
+    lHasValue := (lControl is TCustomEdit) or (lControl is TCustomComboBox);
+    SetMatrixText(lControl, aShape, cMarker);
+    if aMaskStage = 0 then
+    begin
+      SetMatrixMask(lControl, aShape, True);
+    end;
+    lForm.HandleNeeded;
+    lControl.HandleNeeded;
+    if (lControl is TMatrixWrapper) and (TMatrixWrapper(lControl).fEdit <> nil) then
+    begin
+      TMatrixWrapper(lControl).fEdit.HandleNeeded;
+    end;
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lControl);
+    Assert.IsNotNull(lNode, 'Missing retained scanner node');
+    if aMaskStage = 1 then
+    begin
+      lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm).RawElementProvider;
+      Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lProvider));
+      SetMatrixMask(lControl, aShape, True);
+      CheckMatrixProvider(lProvider, aProblems, cMarker, lExposed, True, lHasValue);
+    end;
+    if aMaskStage = 2 then
+    begin
+      SetMatrixText(lControl, aShape, cOldMarker);
+    end;
+    TAccessibilityManager.Install(Application);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lProvider));
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    lApi.RecordNotificationTexts(lNotifications);
+    lApi.WatchPropertyChanges(
+      procedure(aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID; aOldValue, aNewValue: OleVariant)
+      begin
+        if (aPropertyId = UIA_NamePropertyId) or (aPropertyId = UIA_ValueValuePropertyId) or
+          (aPropertyId = UIA_HelpTextPropertyId) then
+        begin
+          lPayloads.Add(VarToStr(aOldValue));
+          lPayloads.Add(VarToStr(aNewValue));
+        end;
+      end);
+    if aMaskStage = 2 then
+    begin
+      SetMatrixMask(lControl, aShape, True);
+    end;
+    SetMatrixText(lControl, aShape, cMarker);
+    lControl.Perform(CM_ENTER, 0, 0);
+    lHintInfo := Default(Vcl.Controls.THintInfo);
+    lHintInfo.HintControl := lControl;
+    lHintText := 'Safe matrix help';
+    lCanShow := True;
+    Application.OnShowHint(lHintText, lCanShow, lHintInfo);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+
+    CheckMatrixChannel(aProblems, 'retained scanner Name', lNode.Name, cMarker, lExposed);
+    CheckMatrixChannel(aProblems, 'fresh scanner Name',
+      TAccessibilityTextExtractor.Extract(lControl).Name, cMarker, lExposed);
+    CheckMatrixProvider(lProvider, aProblems, cMarker, lExposed, True, lHasValue);
+    CheckMatrixBridge(lForm, aProblems, cMarker, lExposed);
+    CheckMatrixProvider(lProvider, aProblems, cMarker, lExposed, True, lHasValue);
+    if not lExposed then
+    begin
+      CheckMatrixChannel(aProblems, 'old change-event payload', lPayloads.Text, cOldMarker, False);
+      CheckMatrixChannel(aProblems, 'new change-event payload', lPayloads.Text, cMarker, False);
+      CheckMatrixChannel(aProblems, 'focus/hint notification payload',
+        string.Join(sLineBreak, lNotifications.ToArray), cMarker, False);
+    end;
+    Assert.Contains(string.Join(sLineBreak, lNotifications.ToArray), 'Safe matrix help',
+      'Expected a notification from the real hint controller');
+    if (lControl is TMatrixWrapper) and (TMatrixWrapper(lControl).fEdit = nil) then
+    begin
+      CheckMatrixChannel(aProblems, 'focus announcement',
+        string.Join(sLineBreak, lNotifications.ToArray), cMarker, lExposed);
+    end;
+
+    lControl.Hint := 'Echo: ' + cMarker;
+    lHintText := lControl.Hint;
+    lNotifications.Clear;
+    Application.OnShowHint(lHintText, lCanShow, lHintInfo);
+    lEchoNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lControl);
+    Assert.IsNotNull(lEchoNode);
+    CheckMatrixChannel(aProblems, 'scanner echo HelpText', lEchoNode.HelpText, cMarker, lExposed);
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue));
+    CheckMatrixChannel(aProblems, 'UIA echo HelpText', VarToStr(lValue), cMarker, lExposed);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    lAccessible.Get_accDescription(CHILDID_SELF, lDescription);
+    CheckMatrixChannel(aProblems, 'MSAA echo description', lDescription, cMarker, lExposed);
+    CheckMatrixBridge(lForm, aProblems, cMarker, lExposed);
+    CheckMatrixChannel(aProblems, 'shown echo hint', string.Join(sLineBreak, lNotifications.ToArray),
+      cMarker, lExposed);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    if not lExposed then
+    begin
+      CheckMatrixChannel(aProblems, 'echo hint change-event payload', lPayloads.Text, cMarker, False);
+    end;
+
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Expected flushed diagnostic output');
+    TAccessibilityDiagnostics.Disable;
+    lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
+    Assert.Contains(lLogText, 'Installed form hook', 'Expected application lifecycle diagnostics');
+    CheckMatrixChannel(aProblems, 'diagnostic log', lLogText, cMarker, False);
+
+    lControl.Hint := 'Safe matrix help';
+    SetMatrixMask(lControl, aShape, False);
+    SetMatrixText(lControl, aShape, cMarker);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    CheckMatrixChannel(aProblems, 'unmasked scanner Name', TAccessibilityTextExtractor.Extract(lControl).Name,
+      cMarker, True);
+    CheckMatrixProvider(lProvider, aProblems, cMarker, True, False, lHasValue);
+    CheckMatrixBridge(lForm, aProblems, cMarker, True);
+  finally
+    lApi.RecordNotificationTexts(nil);
+    lApi.WatchPropertyChanges(nil);
+    TAccessibilityDiagnostics.Disable;
+    lForm.Free;
+    ResetManager;
+    lNotifications.Free;
+    lPayloads.Free;
+    TFile.Delete(lLogFile);
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MaskedTextChannelMatrix(const aShape: string);
+var
+  i: Integer;
+  lProblems: TStringList;
+begin
+  lProblems := TStringList.Create;
+  try
+    for i := 0 to 2 do
+    begin
+      RunMaskedTextMatrix(aShape, i, lProblems);
+    end;
+    Assert.AreEqual('', lProblems.CommaText, 'Incorrect disclosure for ' + aShape);
+  finally
+    lProblems.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MaskedDescendantsPreserveContainerAndSiblingText(const aShape: string);
+const
+  cForm = 'MatrixFormCaption24X';
+  cGroup = 'MatrixGroupCaption24X';
+  cPanel = 'MatrixPanelCaption24X';
+  cTab = 'MatrixTabCaption24X';
+  cSibling = 'MatrixSiblingValue24X';
+  cPassword = 'MatrixMaskedValue24X';
+  cContainer = 'MatrixTextContainerCaption24X';
+var
+  lContainer: TWinControl;
+  lCustomContainer: TMatrixTextContainer;
+  lForm: TForm;
+  lGroup: TGroupBox;
+  lLookup: IAccessibilityVclProviderLookup;
+  lOfficePage: TAdvOfficePage;
+  lOfficePager: TAdvOfficePager;
+  lPageControl: TPageControl;
+  lPanel: TPanel;
+  lPassword: TEdit;
+  lProblems: TStringList;
+  lRoot: IRawElementProviderSimple;
+  lSibling: TEdit;
+  lTab: TTabSheet;
+  lTree: IAccessibilityScanTree;
+
+  procedure CheckVisible(aControl: TControl; const aMarker: string; aHasValue: Boolean);
+  var
+    lNode: IAccessibilityScanNode;
+    lProvider: IRawElementProviderSimple;
+  begin
+    lNode := lTree.FindNode(aControl);
+    Assert.IsNotNull(lNode, aMarker + ' scanner node');
+    CheckMatrixChannel(lProblems, aMarker + ' scanner Name', lNode.Name, aMarker, True);
+    lProvider := lRoot;
+    if aControl <> lForm then
+    begin
+      Assert.IsTrue(lLookup.TryFindProviderForControl(aControl, lProvider), aMarker + ' provider');
+    end;
+    Assert.IsNotNull(lProvider);
+    CheckMatrixProvider(lProvider, lProblems, aMarker, True, False, aHasValue);
+  end;
+
+  procedure CheckMap(const aCommand, aOptions: string; aExpose: Boolean);
+  var
+    lJson: TJSONValue;
+    lMap: string;
+    lMarker: string;
+  begin
+    lMap := MatrixBridgeRequest('"cmd":"' + aCommand + '","target":"handle","handle":' +
+      UIntToStr(NativeUInt(lForm.Handle)) + ',"maxDepth":8' + aOptions);
+    if aCommand = 'form.map' then
+    begin
+      lJson := TJSONObject.ParseJSONValue(lMap);
+      try
+        CheckMatrixChannel(lProblems, aCommand + ' root caption',
+          lJson.GetValue<string>('form.caption'), cForm, True);
+      finally
+        lJson.Free;
+      end;
+    end;
+    for lMarker in TArray<string>.Create(cForm, cGroup, cPanel, cTab, cSibling) do
+    begin
+      CheckMatrixChannel(lProblems, aCommand + aOptions + ' ' + lMarker, lMap, lMarker, True);
+    end;
+    if aShape <> 'vcl' then
+    begin
+      CheckMatrixChannel(lProblems, aCommand + aOptions + ' text container', lMap, cContainer, True);
+    end;
+    CheckMatrixChannel(lProblems, aCommand + aOptions + ' password', lMap, cPassword, aExpose);
+  end;
+
+begin
+  lProblems := TStringList.Create;
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Caption := cForm;
+    lPageControl := TPageControl.Create(lForm);
+    lPageControl.Parent := lForm;
+    lTab := TTabSheet.Create(lForm);
+    lTab.PageControl := lPageControl;
+    lTab.Caption := cTab;
+    lGroup := TGroupBox.Create(lForm);
+    lGroup.Parent := lTab;
+    lGroup.Caption := cGroup;
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lGroup;
+    lPanel.Caption := cPanel;
+    lContainer := lPanel;
+    lOfficePager := nil;
+    if aShape = 'custom' then
+    begin
+      lCustomContainer := TMatrixTextContainer.Create(lForm);
+      lCustomContainer.ControlStyle := lCustomContainer.ControlStyle + [csAcceptsControls];
+      lCustomContainer.Parent := lPanel;
+      lCustomContainer.Text := 'Independent container text';
+      lCustomContainer.Caption := cContainer;
+      lContainer := lCustomContainer;
+    end else if aShape = 'office' then
+    begin
+      lOfficePager := TAdvOfficePager.Create(lForm);
+      lOfficePager.Name := 'MatrixOfficePager';
+      lOfficePager.Parent := lPanel;
+      lOfficePage := TAdvOfficePage.Create(lForm);
+      lOfficePage.AdvOfficePager := lOfficePager;
+      lOfficePage.Caption := cContainer;
+      lOfficePager.ActivePage := lOfficePage;
+      lContainer := lOfficePage;
+    end;
+    lSibling := TEdit.Create(lForm);
+    lSibling.Parent := lContainer;
+    lSibling.Text := cSibling;
+    lPassword := TEdit.Create(lForm);
+    lPassword.Parent := lContainer;
+    lPassword.PasswordChar := '*';
+    lPassword.Text := cPassword;
+    lSibling.HandleNeeded;
+    lPassword.HandleNeeded;
+    lTree := TAccessibilityScanner.ScanForm(lForm);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm).RawElementProvider;
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    CheckVisible(lForm, cForm, False);
+    CheckVisible(lGroup, cGroup, False);
+    CheckVisible(lPanel, cPanel, False);
+    CheckVisible(lTab, cTab, False);
+    CheckVisible(lSibling, cSibling, True);
+    if aShape <> 'vcl' then
+    begin
+      CheckVisible(lContainer, cContainer, False);
+    end;
+    if lOfficePager <> nil then
+    begin
+      CheckVisible(lOfficePager, lOfficePager.Name, False);
+    end;
+    CheckMap('form.map', '', TAccessibilityEditProtection.ProcessAllowsReadback);
+    CheckMap('provider.map', '', TAccessibilityEditProtection.ProcessAllowsReadback);
+    CheckMap('form.map', ',"includeMaskedText":true', True);
+    CheckMap('provider.map', ',"includeMaskedText":true', True);
+    Assert.AreEqual('', lProblems.CommaText, 'Incorrect collateral disclosure');
+  finally
+    lForm.Free;
+    lProblems.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.UnmaskedTextWrapperKeepsFallbackScannerInclusion;
+var
+  lForm: TForm;
+  lWrapper: TMatrixBoolean;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lWrapper := TMatrixBoolean.Create(lForm);
+    lWrapper.Parent := lForm;
+    lWrapper.Name := 'MaskableFallbackWrapper';
+    lWrapper.Text := 'Ordinary wrapper value';
+    lWrapper.TabStop := True;
+    Assert.IsNull(TAccessibilityScanner.ScanForm(lForm).FindNode(lWrapper),
+      'An unmasked, unregistered focusable control keeps the original scanner fallback');
+    lWrapper.fMasked := True;
+    Assert.IsNotNull(TAccessibilityScanner.ScanForm(lForm).FindNode(lWrapper),
+      'A masked wrapper retains a scanner node for its protected semantics');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MaskedGetterExceptionDoesNotEchoItsMessage;
+var
+  lControl: TMatrixThrowingText;
+  lForm: TForm;
+  lJson: TJSONValue;
+  lResponse: string;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lControl := TMatrixThrowingText.Create(lForm);
+    lControl.Parent := lForm;
+    lControl.Name := 'ThrowingMaskedText';
+    lResponse := TAccessibilityAgentBridge.Execute('{"cmd":"form.map","target":"handle","handle":' +
+      UIntToStr(NativeUInt(lForm.Handle)) + ',"includeMaskedText":true}');
+    lJson := TJSONObject.ParseJSONValue(lResponse);
+    try
+      Assert.IsNotNull(lJson);
+      Assert.IsFalse(lJson.GetValue<Boolean>('ok'));
+      Assert.AreEqual('exception', lJson.GetValue<string>('errorCode'));
+      Assert.AreEqual(0, Pos(cMatrixGetterExceptionMarker, lResponse));
+    finally
+      lJson.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.CompositeReadsSilentInnerEditMask(aDepth: Integer);
+const
+  cMarker = 'MatrixSilentAlias24X';
+var
+  i: Integer;
+  lChild: TMatrixEdit;
+  lComposite: TMatrixWrapper;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPanel: TPanel;
+  lParent: TWinControl;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lComposite := TMatrixWrapper.Create(lForm);
+    lComposite.Parent := lForm;
+    lParent := lComposite;
+    for i := 2 to aDepth do
+    begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Parent := lParent;
+      lParent := lPanel;
+    end;
+    lChild := TMatrixEdit.Create(lForm);
+    lChild.Parent := lParent;
+    lComposite.fEdit := lChild;
+    lComposite.Text := cMarker;
+    lChild.HandleNeeded;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm).RawElementProvider;
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lComposite, lProvider));
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(cMarker, VarToStr(lValue));
+
+    // The inner edit changes its EM_GETPASSWORDCHAR reply without notifying the form.
+    lChild.fReply := True;
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual((aDepth > 2) or TAccessibilityEditProtection.ProcessAllowsReadback,
+      VarToStr(lValue) = cMarker, 'Name must follow the supported inner mask immediately');
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_IsPasswordPropertyId, lValue));
+    Assert.AreEqual(aDepth <= 2, not VarIsEmpty(lValue) and Boolean(lValue));
+
+    lChild.fReply := False;
+    Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(cMarker, VarToStr(lValue), 'Unmasking restores the name immediately');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.CompositeStopsAtChildLimit;
+const
+  cMaxCompositeChildren = 16;
+var
+  i: Integer;
+  lChild: TEdit;
+  lComposite: TMatrixWrapper;
+  lForm: TForm;
+  lLabel: TLabel;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lComposite := TMatrixWrapper.Create(lForm);
+    lComposite.Parent := lForm;
+    lChild := TEdit.Create(lComposite);
+    lChild.Parent := lComposite;
+    lChild.PasswordChar := '*';
+    lComposite.fEdit := lChild;
+    for i := 2 to cMaxCompositeChildren do
+    begin
+      lLabel := TLabel.Create(lComposite);
+      lLabel.Parent := lComposite;
+    end;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lComposite), 'No descendant check without a child HWND');
+    Assert.IsFalse(lComposite.HandleAllocated, 'Checking protection does not allocate a window');
+    lChild.HandleNeeded;
+    Assert.IsTrue(TAccessibilityEditProtection.IsMasked(lComposite), 'A mask is found at the child limit');
+    lLabel := TLabel.Create(lComposite);
+    lLabel.Parent := lComposite;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lComposite),
+      'A mask found in an over-limit control does not qualify');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.CompositeEditTextProtectsEchoingHintAndSupportsOptIn;
+const
+  cMarker = 'MatrixEditTextMarker24X';
+var
+  lComposite: TMatrixEditText;
+  lForm: TForm;
+  lRequest: string;
+
+  procedure CheckMap(const aOptions: string; aExpose: Boolean);
+  var
+    lControl: TJSONValue;
+    lJson: TJSONValue;
+  begin
+    lJson := TJSONObject.ParseJSONValue(MatrixBridgeRequest(lRequest + aOptions));
+    try
+      Assert.IsNotNull(lJson);
+      lControl := lJson.GetValue<TJSONArray>('controls').Items[0];
+      Assert.AreEqual('MatrixComposite', lControl.GetValue<string>('name'));
+      Assert.IsTrue(lControl.GetValue<Boolean>('isPassword'));
+      if aExpose then
+      begin
+        Assert.AreEqual(cMarker, lControl.GetValue<string>('value'));
+      end else begin
+        Assert.AreEqual('', lControl.GetValue<string>('value'));
+      end;
+      Assert.AreEqual(TAccessibilityEditProtection.ProcessAllowsReadback,
+        Pos(cMarker, lControl.GetValue<string>('hint')) > 0);
+    finally
+      lJson.Free;
+    end;
+  end;
+
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lComposite := TMatrixEditText.Create(lForm);
+    lComposite.Name := 'MatrixComposite';
+    lComposite.Parent := lForm;
+    lComposite.fEdit := TEdit.Create(lForm);
+    lComposite.fEdit.Parent := lComposite;
+    lComposite.fEdit.PasswordChar := '*';
+    lComposite.fEdit.Text := cMarker;
+    lComposite.Hint := 'Echo: ' + cMarker;
+    lComposite.fEdit.HandleNeeded;
+    Assert.IsTrue(TAccessibilityEditProtection.IsMasked(lComposite));
+    Assert.AreEqual(TAccessibilityEditProtection.ProcessAllowsReadback,
+      Pos(cMarker, TAccessibilityEditProtection.SafeHint(lComposite, lComposite.Hint)) > 0);
+    lRequest := '"cmd":"form.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    CheckMap('', TAccessibilityEditProtection.ProcessAllowsReadback);
+    CheckMap(',"includeMaskedText":true', True);
+    CheckMap('', TAccessibilityEditProtection.ProcessAllowsReadback);
+  finally
+    lForm.Free;
+  end;
+end;
+
 procedure TAccessibilityManagerTests.RuntimeEditTextPublishesValueChangeOnce;
 var
   lApi: IManagerTestUiaApi;
@@ -10844,6 +12223,455 @@ var
 begin
   lDone := True;
   Application.OnIdle(Application, lDone);
+end;
+
+procedure DispatchIdleMaintenanceTimer;
+const
+  cWatchdogMs = 5000;
+  cWatchdogId = $A191;
+var
+  lMessage: TMsg;
+  lWatchdog: UIntPtr;
+  lWindow: HWND;
+begin
+  lWindow := TAccessibilityManagerInternals.ListMaintenanceWindow;
+  Assert.IsTrue(lWindow <> 0, 'Installation must create the maintenance window.');
+  // A second timer bounds the wait without consuming any other window's timer messages.
+  lWatchdog := SetTimer(lWindow, cWatchdogId, cWatchdogMs, nil);
+  Assert.IsTrue(lWatchdog <> 0, 'Could not arm the test watchdog.');
+  try
+    Assert.IsTrue(Integer(GetMessage(lMessage, lWindow, WM_TIMER, WM_TIMER)) > 0);
+    Assert.IsTrue(lMessage.wParam <> lWatchdog, 'Native list navigation did not arm maintenance.');
+    DispatchMessage(lMessage); //PALOFF WARN44 dispatch result is irrelevant to observing the callback
+  finally
+    KillTimer(lWindow, lWatchdog); //PALOFF WARN44 the test watchdog is no longer needed
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdlePropertyCallbackCanRetireProvider(aTarget: TIdleTeardownTarget;
+  aUseTimer: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lCallsBefore: Integer;
+  lChildHook: TComponent;
+  lEdit: TEdit;
+  lForm: TForm;
+  lFormHook: TComponent;
+  lHookHeld: Boolean;
+  lHookProbe: TActionMenuHookLifetimeProbe;
+  lList: TListBox;
+  lOriginal: TWndMethod;
+  lRoot: IRawElementProviderSimple;
+  lTeardown: TProc;
+  lToreDown: Boolean;
+  lWinCallsAtReturn: Integer;
+  lWinEvents: IWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  TAccessibilityManagerInternals.SetWinEventSink(lWinEvents);
+  lHookProbe := TActionMenuHookLifetimeProbe.Create(nil);
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Text := 'Initial value';
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Items.Add('First');
+    lList.Items.Add('Second');
+    lForm.HandleNeeded;
+    lEdit.HandleNeeded;
+    lList.HandleNeeded;
+    lList.ItemIndex := 0;
+    lOriginal := lForm.WindowProc;
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityManagerInternals.ReadInstalledWindowHooks(lForm, nil, lFormHook, lChildHook);
+    Assert.IsTrue(lFormHook <> nil);
+    lHookProbe.Watch(lFormHook);
+    lHookHeld := False;
+    lToreDown := False;
+    lWinCallsAtReturn := -1;
+    lTeardown :=
+      procedure
+      begin
+        if lToreDown then
+        begin
+          Exit;
+        end;
+        lToreDown := True;
+        if aTarget = TIdleTeardownTarget.ittControl then
+        begin
+          FreeAndNil(lEdit);
+        end else begin
+          TAccessibilityManager.Uninstall;
+        end;
+        lWinCallsAtReturn := lWinEvents.CallCount;
+        lHookHeld := lHookProbe.Hook <> nil;
+      end;
+
+    lEdit.Hint := 'Updated hint';
+    lEdit.Text := 'Updated value';
+    if aUseTimer then
+    begin
+      lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    end;
+    lCallsBefore := lApi.PropertyChangedCalls;
+    if aTarget = TIdleTeardownTarget.ittListener then
+    begin
+      lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, lTeardown);
+    end else begin
+      lApi.SetIdleObserver(
+        procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+        begin
+          if aKind = cIdlePropertyCallout then
+          begin
+            lTeardown;
+          end;
+        end);
+    end;
+    if aUseTimer then
+    begin
+      DispatchIdleMaintenanceTimer;
+    end else begin
+      DispatchApplicationIdle;
+    end;
+
+    Assert.IsTrue(lToreDown, 'The synchronization callout must run.');
+    Assert.IsTrue(lHookHeld, 'The current form hook must outlive the callback.');
+    if aTarget = TIdleTeardownTarget.ittControl then
+    begin
+      Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+      Assert.AreEqual(0, lHookProbe.ReleaseCount);
+    end else begin
+      Assert.IsFalse(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+      Assert.IsTrue((TMethod(lOriginal).Code = TMethod(lForm.WindowProc).Code) and
+        (TMethod(lOriginal).Data = TMethod(lForm.WindowProc).Data));
+      Assert.AreEqual(1, lHookProbe.ReleaseCount, 'Release the detached hook once its pass ends.');
+    end;
+    Assert.AreEqual(lWinCallsAtReturn, lWinEvents.CallCount, 'Do not publish a WinEvent after teardown.');
+    if aTarget = TIdleTeardownTarget.ittListener then
+    begin
+      Assert.AreEqual(lCallsBefore, lApi.PropertyChangedCalls, 'Do not raise UIA after listener lookup retires the hook.');
+    end else begin
+      Assert.AreEqual(lCallsBefore + 1, lApi.PropertyChangedCalls, 'Stop at the property event that runs teardown.');
+    end;
+
+    lApi.SetIdleObserver(nil);
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
+    lApi.ResetClientsAreListeningCalls;
+    TAccessibilityProviderEvents.BeginEventBatch;
+    try
+      Assert.IsTrue(TAccessibilityProviderEvents.ClientsAreListening(lApi));
+      Assert.AreEqual(1, lApi.ClientsAreListeningCalls, 'The next batch must query its own listener state.');
+    finally
+      TAccessibilityProviderEvents.EndEventBatch;
+    end;
+  finally
+    lApi.SetIdleObserver(nil);
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
+    lForm.Free;
+    lHookProbe.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdleCallbackStopsEventsAfterUninstall(aFromWinEvent, aStructure: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lButton: TButton;
+  lCalloutKind: string;
+  lForm: TForm;
+  lHost: TWindowProcProbe;
+  lLabel: TLabel;
+  lRoot: IRawElementProviderSimple;
+  lTeardown: TProc;
+  lToreDown: Boolean;
+  lUiaCallsAtReturn: Integer;
+  lWinCallsAtReturn: Integer;
+  lWinEvents: TWinEventRecorder;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lWinEvents := TWinEventRecorder.Create;
+  lForm := CreateIdleSyncForm(lButton);
+  lHost := TWindowProcProbe.Create;
+  try
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityManagerInternals.SetWinEventSink(lWinEvents); //PALOFF WARN53 test retains the concrete recorder
+    lToreDown := False;
+    lUiaCallsAtReturn := -1;
+    lWinCallsAtReturn := -1;
+    lTeardown :=
+      procedure
+      begin
+        if lToreDown then
+        begin
+          Exit;
+        end;
+        lToreDown := True;
+        TAccessibilityManager.Uninstall;
+        lUiaCallsAtReturn := lApi.PropertyChangedCalls;
+        lWinCallsAtReturn := lWinEvents.Calls;
+      end;
+
+    lButton.Caption := 'Updated action';
+    lButton.Hint := 'Updated hint';
+    if aFromWinEvent then
+    begin
+      lWinEvents.OnEvent := lTeardown;
+    end else begin
+      lHost.Prior := lForm.WindowProc;
+      lForm.WindowProc := lHost.WindowProc;
+      lCalloutKind := cIdlePropertyCallout;
+      if aStructure then
+      begin
+        lCalloutKind := cIdleStructureCallout;
+        lLabel := TLabel.Create(lForm);
+        lLabel.Caption := 'Added at runtime';
+        lLabel.Parent := lForm;
+      end;
+      lApi.SetIdleObserver(
+        procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+        begin
+          if aKind = lCalloutKind then
+          begin
+            lTeardown;
+          end;
+        end);
+    end;
+
+    DispatchApplicationIdle;
+    Assert.IsTrue(lToreDown, 'The configured event callout must uninstall the manager.');
+    Assert.IsFalse(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.AreEqual(lWinCallsAtReturn, lWinEvents.Calls, 'Do not publish a WinEvent after uninstall.');
+    Assert.AreEqual(lUiaCallsAtReturn, lApi.PropertyChangedCalls, 'Do not publish a UIA property event after uninstall.');
+  finally
+    lApi.SetIdleObserver(nil);
+    lWinEvents.OnEvent := nil;
+    lForm.Free;
+    lHost.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.ActionMenuWinEventFailureIsLoggedAndLeavesNextSelectionUsable;
+var
+  lCallsBefore: Integer;
+  lFixture: TActionMenuHookFixture;
+  lLogFile: string;
+  lLogText: string;
+begin
+  lFixture := TActionMenuHookFixture.Create;
+  try
+    lLogFile := TPath.GetTempFileName;
+    try
+      TAccessibilityDiagnostics.Configure(lLogFile);
+      lFixture.fApi.WatchActionMenu(lFixture.fMenuBar.Handle, TActionMenuReentryPoint.rpNotification,
+        procedure
+        begin
+          raise EInvalidOperation.Create('Synthetic WinEvent notification failure.');
+        end);
+      lCallsBefore := lFixture.fApi.NotificationCalls;
+      lFixture.DispatchSelection(1);
+      Assert.AreEqual(lCallsBefore + 1, lFixture.fApi.NotificationCalls);
+
+      lFixture.fApi.WatchActionMenu(0, TActionMenuReentryPoint.rpNotification, nil);
+      lFixture.DispatchSelection(0);
+      Assert.AreEqual(lCallsBefore + 2, lFixture.fApi.NotificationCalls);
+      Assert.AreEqual('File', lFixture.fApi.LastNotificationText);
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      TAccessibilityDiagnostics.Disable;
+      lLogText := TFile.ReadAllText(lLogFile);
+      Assert.Contains(lLogText, 'Action menu WinEvent callback failed: EInvalidOperation');
+      Assert.IsFalse(lLogText.Contains('Synthetic WinEvent notification failure.'),
+        'A boundary diagnostic disclosed the application exception message.');
+    finally
+      TAccessibilityDiagnostics.Disable;
+      if TFile.Exists(lLogFile) then
+      begin
+        TFile.Delete(lLogFile);
+      end;
+    end;
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormGetObjectExceptionFallsBackAndKeepsBothRoutesUsable;
+var
+  lAccessible: IAccessible;
+  lApi: IManagerTestUiaApi;
+  lForm: TForm;
+  lPrior: TWindowProcProbe;
+  lPriorCalls: Integer;
+  lRaised: Boolean;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lPrior := TWindowProcProbe.Create;
+  try
+    lForm.HandleNeeded;
+    lPrior.Prior := lForm.WindowProc;
+    lForm.WindowProc := lPrior.WindowProc;
+    TAccessibilityManager.Install(lForm);
+    lRaised := False;
+    lApi.WatchActionMenu(lForm.Handle, TActionMenuReentryPoint.rpUia,
+      procedure
+      begin
+        lRaised := True;
+        raise EInvalidOperation.Create('Synthetic UIA window handout failure.');
+      end);
+    lPriorCalls := lPrior.GetObjectCalls;
+    lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
+    Assert.IsTrue(lRaised);
+    Assert.AreEqual(lPriorCalls + 1, lPrior.GetObjectCalls, 'The previous WindowProc must receive the failed request.');
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpUia, nil);
+
+    Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
+    lAccessible := AccessibleFromLResult(lForm.Perform(WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)), 0);
+    Assert.IsNotNull(lAccessible);
+  finally
+    lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpUia, nil);
+    lForm.Free;
+    lPrior.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeStateProbeLogsProviderFailureOnce;
+var
+  lFailures: Integer;
+  lForm: TForm;
+  lLogFile: string;
+  lPanel: TPanel;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  ResetManager;
+  lLogFile := TPath.GetTempFileName;
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.HandleNeeded;
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    lRegistry.RegisterAdapter(TPanel, TStateFailurePanelAdapter.Create);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    TAccessibilityDiagnostics.Configure(lLogFile);
+
+    lPanel.Perform(WM_LBUTTONUP, 0, 0);
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    TAccessibilityDiagnostics.Disable;
+    lFailures := 0;
+    for var lLine in TFile.ReadAllLines(lLogFile) do
+    begin
+      if lLine.Contains('Manager Get_ToggleState failed: HRESULT $8000FFFF') then
+      begin
+        Inc(lFailures);
+      end;
+    end;
+    Assert.AreEqual(1, lFailures);
+  finally
+    TAccessibilityDiagnostics.Disable;
+    ResetManager;
+    lForm.Free;
+    TFile.Delete(lLogFile);
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeIdleStructureCallbackCanChangeLaterForms(aDestroy: Boolean);
+var
+  lActivated: Boolean;
+  lApi: IManagerTestUiaApi;
+  lFirst: TForm;
+  lFirstRoot: IRawElementProviderSimple;
+  lLater: TForm;
+  lLaterRoot: IRawElementProviderSimple;
+  lSurvivor: TForm;
+  lSurvivorRoot: IRawElementProviderSimple;
+  lStructureEvents: TList<IRawElementProviderSimple>;
+
+  procedure AddLabel(aForm: TForm);
+  var
+    lLabel: TLabel;
+  begin
+    lLabel := TLabel.Create(aForm);
+    lLabel.Caption := 'Added at runtime';
+    lLabel.Parent := aForm;
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lStructureEvents := TList<IRawElementProviderSimple>.Create;
+  lFirst := TForm.Create(nil);
+  lLater := TForm.Create(nil);
+  lSurvivor := TForm.Create(nil);
+  try
+    lFirst.HandleNeeded;
+    lLater.HandleNeeded;
+    lSurvivor.HandleNeeded;
+    TAccessibilityManager.Install(lFirst);
+    TAccessibilityManager.Install(lLater);
+    TAccessibilityManager.Install(lSurvivor);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lFirst, lFirstRoot));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lLater, lLaterRoot));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lSurvivor, lSurvivorRoot));
+    AddLabel(lFirst);
+    AddLabel(lLater);
+    AddLabel(lSurvivor);
+
+    lActivated := False;
+    lApi.SetIdleObserver(
+      procedure(const aKind: string; aHwnd: HWND; const aProvider: IRawElementProviderSimple)
+      begin
+        if aKind <> cIdleStructureCallout then
+        begin
+          Exit;
+        end;
+        lStructureEvents.Add(aProvider);
+        if (aProvider = lFirstRoot) and (lStructureEvents.Count = 1) then
+        begin
+          if aDestroy then
+          begin
+            FreeAndNil(lLater);
+          end else begin
+            lActivated := lLater.SetFocusedControl(lLater) and (Screen.CustomForms[0] = lLater);
+          end;
+        end;
+      end);
+    DispatchApplicationIdle;
+    if aDestroy then
+    begin
+      Assert.IsTrue(lLater = nil);
+      Assert.AreEqual<NativeInt>(2, lStructureEvents.Count);
+      Assert.IsFalse(lStructureEvents.Contains(lLaterRoot), 'Skip the retired registration.');
+    end else begin
+      Assert.IsTrue(lActivated, 'Activation must move the later form to the front of Screen.CustomForms.');
+      Assert.AreEqual<NativeInt>(3, lStructureEvents.Count);
+      Assert.IsTrue(lStructureEvents.Contains(lLaterRoot), 'Reconcile the activated form in this pass.');
+    end;
+    Assert.IsTrue(lStructureEvents[0] = lFirstRoot);
+    Assert.IsTrue(lStructureEvents.Last = lSurvivorRoot, 'Finish the surviving form in the same pass.');
+    DispatchApplicationIdle;
+    Assert.AreEqual<NativeInt>(3 - Ord(aDestroy), lStructureEvents.Count, 'Do not repeat any completed reconciliation.');
+  finally
+    lApi.SetIdleObserver(nil);
+    lSurvivor.Free;
+    lLater.Free;
+    lFirst.Free;
+    lStructureEvents.Free;
+    ResetManager;
+  end;
 end;
 
 procedure TAccessibilityManagerTests.ApplicationDiscoversActiveFormUnderReplacement(aForward: Boolean);
@@ -11793,6 +13621,8 @@ begin
     lCellRect := lGrid.CellRect(2, 2);
     lPoint := lGrid.ClientToScreen(Point((lCellRect.Left + lCellRect.Right) div 2,
       (lCellRect.Top + lCellRect.Bottom) div 2));
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'The grid HWND must own keyboard focus.');
     AssertManagerGridCurrentCell(lGridFragment, lPoint, 'Added cell');
   finally
     lForm.Free;
@@ -11877,6 +13707,8 @@ begin
     lCellRect := lGrid.CellRect(2, 2);
     lPoint := lGrid.ClientToScreen(Point((lCellRect.Left + lCellRect.Right) div 2,
       (lCellRect.Top + lCellRect.Bottom) div 2));
+    Winapi.Windows.SetFocus(lGrid.Handle);
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'The grid HWND must own keyboard focus.');
     AssertManagerGridCurrentCell(lGridFragment, lPoint, 'Added TMS cell');
   finally
     lForm.Free;
@@ -13651,6 +15483,157 @@ begin
   finally
     ResetManager;
     lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HostedGridFragmentSetFocusReportsActualOutcome(aUseTms, aRowSelect: Boolean;
+  const aCase: string);
+var
+  lApi: IManagerTestUiaApi;
+  lEdit: TEdit;
+  lEventCount: Integer;
+  lExpected: HRESULT;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lLogFile: string;
+  lLogText: string;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNotificationCount: Integer;
+  lPanel: TPanel;
+  lProbe: TFocusTransitionProbe;
+  lRoot: IRawElementProviderFragmentRoot;
+  lTarget: IRawElementProviderFragment;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  lLogFile := '';
+  lProbe := nil;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    if aCase = 'Exception' then
+    begin
+      lGrid := TFailingFocusGrid.Create(lForm);
+    end else if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lPanel := nil;
+    if aCase = 'DisabledParent' then
+    begin
+      lPanel := TPanel.Create(lForm);
+      lPanel.Parent := lForm;
+      lGrid.Parent := lPanel;
+    end else begin
+      lGrid.Parent := lForm;
+    end;
+    lGrid.TabStop := True;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.Show;
+    lEdit.SetFocus;
+    Assert.AreEqual<HWND>(lEdit.Handle, GetFocus);
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.IsTrue(Supports(lFormProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragmentRoot, lRoot));
+    lTarget := FragmentFromSimple(lGridProvider);
+
+    lExpected := S_OK;
+    if aCase = 'Disabled' then
+    begin
+      lGrid.Enabled := False;
+      lExpected := UIA_E_ELEMENTNOTENABLED;
+    end else if lPanel <> nil then
+    begin
+      lPanel.Enabled := False;
+      Assert.IsTrue(lGrid.Enabled, 'The grid itself must remain enabled.');
+      lExpected := UIA_E_ELEMENTNOTENABLED;
+    end else if aCase = 'Hidden' then
+    begin
+      lGrid.Visible := False;
+      lExpected := UIA_E_ELEMENTNOTAVAILABLE;
+    end else if aCase = 'TabStop' then
+    begin
+      lGrid.TabStop := False;
+      lExpected := UIA_E_NOTSUPPORTED;
+    end else if aCase = 'Redirected' then
+    begin
+      lProbe := TFocusTransitionProbe.Create(lEdit);
+      lGrid.OnEnter := lProbe.RedirectFocus;
+      lExpected := E_FAIL;
+    end else if aCase = 'Exception' then
+    begin
+      lLogFile := TPath.GetTempFileName;
+      TAccessibilityDiagnostics.Configure(lLogFile);
+      lExpected := E_FAIL;
+    end else if aCase = 'Virtual' then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lTarget.Navigate(NavigateDirection_FirstChild, lFocus));
+      Assert.IsNotNull(lFocus);
+      lTarget := lFocus;
+      lExpected := UIA_E_NOTSUPPORTED;
+    end;
+
+    lEventCount := lApi.EventCalls;
+    lNotificationCount := lApi.NotificationCalls;
+    Assert.AreEqual<HRESULT>(lExpected, lTarget.SetFocus);
+    if lExpected = S_OK then
+    begin
+      Assert.AreEqual<HWND>(lGrid.Handle, GetFocus, 'Successful provider SetFocus must transfer HWND focus.');
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+      Assert.IsNotNull(lFocus);
+      Inc(lEventCount);
+      Assert.AreEqual(lEventCount, lApi.EventCalls);
+      Assert.AreEqual(UIA_AutomationFocusChangedEventId, lApi.LastEventId);
+      Assert.IsTrue(lApi.LastEventProvider = (lFocus as IRawElementProviderSimple));
+      Assert.AreEqual<HRESULT>(S_OK, lTarget.SetFocus);
+    end else begin
+      Assert.AreEqual<HWND>(lEdit.Handle, GetFocus, 'A failed focus transfer must leave this fixture on the edit.');
+    end;
+    if aCase = 'Exception' then
+    begin
+      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      TAccessibilityDiagnostics.Disable;
+      lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
+      Assert.Contains(lLogText, 'Hosted grid SetFocus failed: EInvalidOperation');
+      Assert.IsFalse(lLogText.Contains('Hosted grid test focus failure'),
+        'A boundary diagnostic disclosed the application exception message.');
+    end else begin
+      if lProbe <> nil then
+      begin
+        Assert.AreEqual(1, lProbe.Redirects, 'The application must have redirected focus.');
+      end;
+      Assert.AreEqual(lEventCount, lApi.EventCalls);
+      Assert.AreEqual(lNotificationCount, lApi.NotificationCalls);
+    end;
+  finally
+    ResetManager;
+    lForm.Free;
+    lProbe.Free;
+    if lLogFile <> '' then
+    begin
+      TAccessibilityDiagnostics.Disable;
+      TFile.Delete(lLogFile);
+    end;
   end;
 end;
 
@@ -18099,8 +20082,9 @@ begin
     lGrid.Cells[1, 2] := 'Contoso';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     lGrid.Row := 2;
@@ -18139,13 +20123,13 @@ begin
     lGrid.Cells[1, 2] := 'Contoso';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);
@@ -18252,14 +20236,14 @@ begin
     lGrid.Cells[2, 2] := 'Waiting';
     lGrid.Col := 0;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
     lExpectedName := 'Order: #24019' + sLineBreak + sLineBreak + 'Customer: Contoso' + sLineBreak +
       sLineBreak + 'Status: Waiting';
 
     TAccessibilityManager.Install(lForm);
     lApi.ResetClientsAreListeningCalls;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);
@@ -18306,13 +20290,13 @@ begin
     lGrid.Cells[2, 2] := 'Waiting';
     lGrid.Col := 0;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
 
@@ -18467,8 +20451,9 @@ begin
     lGrid.Cells[1, 2] := 'Contoso TMS';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
     lGrid.Row := 2;
@@ -18508,13 +20493,13 @@ begin
     lGrid.Cells[1, 2] := 'Contoso TMS';
     lGrid.Col := 1;
     lGrid.Row := 1;
-    lGrid.HandleNeeded;
-    lForm.ActiveControl := lGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
 
     TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lGrid.Row := 2;
     lGrid.Perform(WM_KEYDOWN, VK_DOWN, 0);
 
     Assert.AreEqual(2, lGrid.Row);

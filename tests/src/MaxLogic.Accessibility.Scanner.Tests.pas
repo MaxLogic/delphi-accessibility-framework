@@ -24,6 +24,11 @@ type
     procedure RuntimeControlChangesCoalesceUntilObservedTreeIsRead;
     [Test]
     procedure DestroyedWinControlIsUnhookedBeforeObserverRelease;
+    [TestCase('Idle', '0')]
+    [TestCase('Covered ordinary dispatch', '1')]
+    [TestCase('Covered structure dispatch', '2')]
+    [Category('ScannerHookRetirement')]
+    procedure ScannerReleasesHookBeforeReusingControlAddress(aDispatchKind: Integer);
     [Test]
     procedure LaterWindowProcHookCanCallPriorAfterObserverRelease;
     [Test]
@@ -48,13 +53,21 @@ type
     [Test]
     [Category('Scanner,LabeledBy')]
     procedure TextExtractionUsesLabeledEditCaptionBeforeEditText;
+    [Test]
+    [Category('Scanner,A11y190')]
+    procedure MaskedEditTextIsSuppressedInExtractionAndRetainedScan;
+    [Test]
+    [Category('Scanner,A11y190')]
+    procedure NativeEditStyleMasksARetainedWrapperName;
   end;
 
 implementation
 
 uses
-  System.Actions, System.Classes, System.Diagnostics, System.SysUtils, Winapi.Messages, Vcl.ActnList, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
+  System.Actions, System.Classes, System.Diagnostics, System.SysUtils,
+  Winapi.Messages, Winapi.Windows,
+  Vcl.ActnList, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
 
 type
   TAccessibleLabel = class(TLabel)
@@ -74,6 +87,45 @@ type
 
   TDerivedButton = class(TButton);
 
+  TReusedPanel = class(TPanel)
+  private
+    class var fStorage: Pointer;
+  public
+    class function NewInstance: TObject; override;
+    procedure FreeInstance; override;
+  end;
+
+  TScannerHookLifetimeProbe = class(TComponent)
+  private
+    fHook: TComponent;
+    fReleaseCount: Integer;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    procedure Watch(aControl: TWinControl);
+    property ReleaseCount: Integer read fReleaseCount;
+  end;
+
+  TDestroyingPanelWindowProc = class
+  private
+    fControl: TPanel;
+    fLifetime: TScannerHookLifetimeProbe;
+    fPrior: TWndMethod;
+    fTrigger: Cardinal;
+    fReleaseCountDuringDispatch: Integer;
+  public
+    constructor Create(aControl: TPanel; aLifetime: TScannerHookLifetimeProbe; aTrigger: Cardinal);
+    procedure WindowProc(var aMessage: TMessage);
+    property ReleaseCountDuringDispatch: Integer read fReleaseCountDuringDispatch;
+  end;
+
+  TNativeEditWrapper = class(TCustomControl)
+  protected
+    procedure CreateParams(var aParams: TCreateParams); override;
+  published
+    property Text;
+  end;
+
   TWindowProcChainProbe = class
   private
     fCalls: Integer;
@@ -85,6 +137,12 @@ type
     procedure WindowProc(var aMessage: TMessage);
     property Calls: Integer read fCalls;
   end;
+
+procedure TNativeEditWrapper.CreateParams(var aParams: TCreateParams);
+begin
+  inherited CreateParams(aParams);
+  CreateSubClass(aParams, 'EDIT');
+end;
 
 constructor TNamedAdapter.Create(const aName: string);
 begin
@@ -106,6 +164,57 @@ end;
 procedure RegisterReplacementButtonAdapter(const aRegistry: IAccessibilityAdapterRegistry);
 begin
   aRegistry.RegisterAdapter(TButton, TNamedAdapter.Create('replacement adapter'));
+end;
+
+class function TReusedPanel.NewInstance: TObject;
+begin
+  Result := InitInstance(fStorage);
+end;
+
+procedure TReusedPanel.FreeInstance;
+begin
+  CleanupInstance;
+end;
+
+procedure TScannerHookLifetimeProbe.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent = fHook) then
+  begin
+    fHook := nil;
+    Inc(fReleaseCount);
+  end;
+end;
+
+procedure TScannerHookLifetimeProbe.Watch(aControl: TWinControl);
+begin
+  fHook := TObject(TMethod(aControl.WindowProc).Data) as TComponent;
+  Assert.AreEqual('TAccessibilityControlHook', fHook.ClassName);
+  fHook.FreeNotification(Self);
+end;
+
+constructor TDestroyingPanelWindowProc.Create(aControl: TPanel; aLifetime: TScannerHookLifetimeProbe;
+  aTrigger: Cardinal);
+begin
+  inherited Create;
+  fControl := aControl;
+  fLifetime := aLifetime;
+  fPrior := aControl.WindowProc;
+  fTrigger := aTrigger;
+  aControl.WindowProc := WindowProc;
+end;
+
+procedure TDestroyingPanelWindowProc.WindowProc(var aMessage: TMessage);
+begin
+  if (aMessage.Msg = fTrigger) and (fControl <> nil) then
+  begin
+    FreeAndNil(fControl);
+    fReleaseCountDuringDispatch := fLifetime.ReleaseCount;
+    aMessage.Result := 2468;
+    Exit;
+  end;
+
+  fPrior(aMessage);
 end;
 
 constructor TWindowProcChainProbe.Create(aControl: TWinControl);
@@ -481,6 +590,85 @@ begin
     lScan := nil;
   finally
     lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.ScannerReleasesHookBeforeReusingControlAddress(aDispatchKind: Integer);
+var
+  lCover: TWindowProcChainProbe;
+  lDestroyer: TDestroyingPanelWindowProc;
+  lFirst: TReusedPanel;
+  lFirstAddress: Pointer;
+  lFirstLifetime: TScannerHookLifetimeProbe;
+  lForm: TForm;
+  lMessage: TMessage;
+  lReleasedAfterDispatch: Integer;
+  lReleasedAfterReplacement: Integer;
+  lReplacement: TReusedPanel;
+  lReplacementLifetime: TScannerHookLifetimeProbe;
+  lScan: IAccessibilityObservedFormScan;
+begin
+  lCover := nil;
+  lDestroyer := nil;
+  lFirstLifetime := nil;
+  lReplacementLifetime := nil;
+  lForm := TForm.Create(nil);
+  try
+    GetMem(TReusedPanel.fStorage, TReusedPanel.InstanceSize);
+    lFirstLifetime := TScannerHookLifetimeProbe.Create(nil);
+    lReplacementLifetime := TScannerHookLifetimeProbe.Create(nil);
+    lFirst := TReusedPanel.Create(lForm);
+    lFirstAddress := Pointer(lFirst);
+    lFirst.Parent := lForm;
+    lMessage := Default(TMessage);
+    case aDispatchKind of
+      1: lMessage.Msg := WM_APP + 41;
+      2: lMessage.Msg := CM_CONTROLLISTCHANGE;
+    end;
+    if aDispatchKind <> 0 then
+    begin
+      lDestroyer := TDestroyingPanelWindowProc.Create(lFirst, lFirstLifetime, lMessage.Msg);
+    end;
+
+    lScan := TAccessibilityScanner.ObserveForm(lForm);
+    lFirstLifetime.Watch(lFirst);
+    if lDestroyer <> nil then
+    begin
+      lCover := TWindowProcChainProbe.Create(lFirst);
+      // The predecessor destroys this control. Keep the cover alive for the in-flight call.
+      lCover.fControl := nil;
+      lFirst.WindowProc(lMessage);
+      Assert.AreEqual<NativeInt>(2468, lMessage.Result);
+      Assert.AreEqual(0, lDestroyer.ReleaseCountDuringDispatch, 'The scanner hook must survive its predecessor call.');
+    end else begin
+      lFirst.Free;
+    end;
+    lReleasedAfterDispatch := lFirstLifetime.ReleaseCount;
+
+    lReplacement := TReusedPanel.Create(lForm);
+    Assert.IsTrue(Pointer(lReplacement) = lFirstAddress);
+    lReplacement.Caption := 'Replacement';
+    lReplacement.Parent := lForm;
+    lScan.Refresh;
+    Assert.AreEqual('Replacement', lScan.Tree.FindNode(lReplacement).Name);
+    lReplacementLifetime.Watch(lReplacement);
+    lReplacement.Free;
+    lReleasedAfterReplacement := lReplacementLifetime.ReleaseCount;
+
+    lScan := nil;
+    Assert.AreEqual(1, lReleasedAfterDispatch, 'Destruction must release the old hook at the dispatch boundary.');
+    Assert.AreEqual(1, lReleasedAfterReplacement, 'Replacement destruction must release its own hook.');
+    Assert.AreEqual(1, lFirstLifetime.ReleaseCount);
+    Assert.AreEqual(1, lReplacementLifetime.ReleaseCount);
+  finally
+    lScan := nil;
+    lForm.Free;
+    lCover.Free;
+    lDestroyer.Free;
+    lReplacementLifetime.Free;
+    lFirstLifetime.Free;
+    FreeMem(TReusedPanel.fStorage);
+    TReusedPanel.fStorage := nil;
   end;
 end;
 
@@ -861,6 +1049,72 @@ begin
 
     Assert.AreEqual('Reference number', lText.Name);
     Assert.AreEqual('Reference long help', lText.HelpText);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.MaskedEditTextIsSuppressedInExtractionAndRetainedScan;
+const
+  cMarker = 'SyntheticScannerMaskedMarker';
+var
+  lEdit: TEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lScan: IAccessibilityScanTree;
+begin
+  lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lForm := TForm.Create(nil);
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Name := 'ProtectedEdit';
+    lEdit.Parent := lForm;
+    lEdit.Text := cMarker;
+    lScan := TAccessibilityScanner.ScanForm(lForm);
+    Assert.AreEqual(cMarker, lScan.FindNode(lEdit).Name);
+
+    lEdit.PasswordChar := '*';
+    Assert.AreEqual(lExposed, Pos(cMarker, lScan.FindNode(lEdit).Name) > 0);
+    Assert.AreEqual(lExposed, Pos(cMarker, TAccessibilityTextExtractor.Extract(lEdit).Name) > 0);
+    lEdit.Free;
+    if not lExposed then
+    begin
+      Assert.AreEqual('', lScan.Root.Child(0).Name);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.NativeEditStyleMasksARetainedWrapperName;
+const
+  cMarker = 'SyntheticNativeWrapperMarker';
+var
+  lForm: TForm;
+  lList: TListBox;
+  lNode: IAccessibilityScanNode;
+  lWrapper: TNativeEditWrapper;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lWrapper := TNativeEditWrapper.Create(lForm);
+    lWrapper.Parent := lForm;
+    lWrapper.Text := cMarker;
+    Assert.IsFalse(lWrapper.HandleAllocated);
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lWrapper);
+    Assert.IsNotNull(lNode);
+    Assert.AreEqual(cMarker, lNode.Name);
+    SendMessage(lWrapper.Handle, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.IsTrue((GetWindowLongPtr(lWrapper.Handle, GWL_STYLE) and ES_PASSWORD) <> 0);
+    Assert.IsTrue(TAccessibilityEditProtection.IsMasked(lWrapper), 'Native Edit is masked');
+    Assert.AreEqual(TAccessibilityEditProtection.ProcessAllowsReadback, Pos(cMarker, lNode.Name) > 0,
+      'The retained name follows masking on the new HWND');
+
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Style := lbOwnerDrawVariable;
+    Assert.IsTrue((GetWindowLongPtr(lList.Handle, GWL_STYLE) and ES_PASSWORD) <> 0);
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList), 'The same bit is a list-box style');
   finally
     lForm.Free;
   end;

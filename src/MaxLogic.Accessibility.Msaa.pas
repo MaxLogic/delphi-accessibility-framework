@@ -32,11 +32,11 @@ type
 implementation
 
 uses
-  System.Classes, System.Math, System.SysUtils, System.Types, System.Variants,
+  System.Classes, System.Math, System.SysUtils, System.Types, System.Variants, System.Win.ComObj,
   Winapi.ActiveX,
   Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters,
-  MaxLogic.Accessibility.WindowMessages;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text,
+  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
 
 type
   TActionBarAccess = class(TCustomActionBar);
@@ -85,14 +85,14 @@ type
     function ProviderBoolProperty(aPropertyId: PROPERTYID; aDefault: Boolean): Boolean;
     function ProviderIntProperty(aPropertyId: PROPERTYID; aDefault: Integer): Integer;
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
+    function ResolveActionBar(out aWindow: HWND): TCustomActionBar;
     function RootAccess: IAccessibilityProviderRootAccess;
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
+    function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
-  protected
-    function HasKeyboardFocus: Boolean; virtual;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
@@ -128,31 +128,29 @@ type
 
   // The MSAA proxy uses this HWND to recognize the grid already present in the UIA tree.
   TAccessibilityHostedMsaaProvider = class(TAccessibilityMsaaProvider, IOleWindow)
-  protected
-    function HasKeyboardFocus: Boolean; override;
   public
     function GetWindow(out aWindow: HWND): HResult; stdcall;
     function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
   end;
 
-function TAccessibilityHostedMsaaProvider.HasKeyboardFocus: Boolean;
-var
-  lWindow: HWND;
-begin
-  Result := (GetWindow(lWindow) = S_OK) and (lWindow <> 0) and (GetFocus = lWindow);
-end;
-
 function TAccessibilityHostedMsaaProvider.GetWindow(out aWindow: HWND): HResult;
 var
   lAccess: IAccessibilityProviderDirectAccess;
 begin
-  aWindow := 0;
-  lAccess := DirectAccess;
-  if (lAccess = nil) or not lAccess.TryGetNativeWindowHandle(aWindow) then
-  begin
-    Exit(E_FAIL);
+  try
+    aWindow := 0;
+    lAccess := DirectAccess;
+    if (lAccess = nil) or not lAccess.TryGetNativeWindowHandle(aWindow) then
+    begin
+      Exit(E_FAIL);
+    end;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA GetWindow', ExceptObject);
+    aWindow := 0;
+    Result := E_UNEXPECTED;
   end;
-  Result := S_OK;
 end;
 
 function TAccessibilityHostedMsaaProvider.ContextSensitiveHelp(aEnterMode: BOOL): HResult;
@@ -344,20 +342,32 @@ end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;
 var
+  lWindow: HWND;
+begin
+  Result := ResolveActionBar(lWindow);
+end;
+
+function TAccessibilityMsaaProvider.ResolveActionBar(out aWindow: HWND): TCustomActionBar;
+var
   lControl: TWinControl;
-  lHwnd: HWND;
+  lWindow: HWND;
 begin
   Result := nil;
+  aWindow := 0;
   // The manager exposes the selected action-bar item as a window-root provider.
   if (fRootAccess = nil) or (fDirectAccess = nil) or
     (ProviderIntProperty(UIA_ControlTypePropertyId, 0) <> UIA_MenuItemControlTypeId) or
-    not fDirectAccess.TryGetNativeWindowHandle(lHwnd) or
-    (GetWindowThreadProcessId(lHwnd, nil) <> GetCurrentThreadId) then
+    not fDirectAccess.TryGetNativeWindowHandle(lWindow) then
   begin
     Exit;
   end;
 
-  lControl := FindControl(lHwnd);
+  aWindow := lWindow;
+  if GetWindowThreadProcessId(lWindow, nil) <> GetCurrentThreadId then
+  begin
+    Exit;
+  end;
+  lControl := FindControl(lWindow);
   if (lControl is TCustomActionBar) and not (csDestroying in lControl.ComponentState) then
   begin
     Result := TCustomActionBar(lControl);
@@ -466,6 +476,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: Integer;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := aDefault;
   lDirectAccess := DirectAccess;
@@ -474,7 +485,10 @@ begin
     Exit(lDirectValue <> 0);
   end;
 
-  if (fProvider <> nil) and (fProvider.GetPropertyValue(aPropertyId, lValue) = S_OK) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := Boolean(lValue);
@@ -486,6 +500,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: Integer;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := aDefault;
   lDirectAccess := DirectAccess;
@@ -494,7 +509,10 @@ begin
     Exit(lDirectValue);
   end;
 
-  if (fProvider <> nil) and (fProvider.GetPropertyValue(aPropertyId, lValue) = S_OK) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := Integer(lValue);
@@ -506,6 +524,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: string;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := '';
   lDirectAccess := DirectAccess;
@@ -514,7 +533,10 @@ begin
     Exit(lDirectValue);
   end;
 
-  if (fProvider <> nil) and (fProvider.GetPropertyValue(aPropertyId, lValue) = S_OK) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := VarToStr(lValue);
@@ -525,10 +547,14 @@ function TAccessibilityMsaaProvider.InvokeProvider(out aProvider: IInvokeProvide
 var
   lControlInfo: IAccessibilityVclControlProviderInfo;
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
   Result := False;
-  if (fProvider = nil) or (fProvider.GetPatternProvider(UIA_InvokePatternId, lPattern) <> S_OK) or
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider = nil) or not
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_InvokePatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) or
     (lPattern = nil) then
   begin
     Exit;
@@ -551,9 +577,13 @@ end;
 function TAccessibilityMsaaProvider.SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
 var
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
-  Result := (fProvider <> nil) and (fProvider.GetPatternProvider(UIA_SelectionItemPatternId, lPattern) = S_OK) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_SelectionItemPatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) and
     Supports(lPattern, ISelectionItemProvider, aProvider);
 end;
 
@@ -567,9 +597,13 @@ end;
 function TAccessibilityMsaaProvider.ToggleProvider(out aProvider: IToggleProvider): Boolean;
 var
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
-  Result := (fProvider <> nil) and (fProvider.GetPatternProvider(UIA_TogglePatternId, lPattern) = S_OK) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_TogglePatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) and
     Supports(lPattern, IToggleProvider, aProvider);
 end;
 
@@ -610,28 +644,39 @@ var
   lNode: IAccessibilityProviderNodeInternal;
   lParent: IRawElementProviderFragment;
   lParentProvider: IRawElementProviderSimple;
+  lPreviousFailures: NativeUInt;
 begin
-  ppdispParent := nil;
-  if Supports(fProvider, IAccessibilityProviderNodeInternal, lNode) and
-    (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
-  begin
-    lParentProvider := TAccessibilityHostedFragmentRoot(lNode.ProviderObject).SemanticParent;
-  end else begin
-    lFragment := Fragment;
-    if (lFragment = nil) or (lFragment.Navigate(NavigateDirection_Parent, lParent) <> S_OK) or
-      not Supports(lParent, IRawElementProviderSimple, lParentProvider) then
+  try
+    ppdispParent := nil;
+    if Supports(fProvider, IAccessibilityProviderNodeInternal, lNode) and
+      (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
+    begin
+      lParentProvider := TAccessibilityHostedFragmentRoot(lNode.ProviderObject).SemanticParent;
+    end else begin
+      lFragment := Fragment;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if (lFragment = nil) or not
+        TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_Parent, lParent),
+          lPreviousFailures, 'MSAA Navigate', True) or
+        not Supports(lParent, IRawElementProviderSimple, lParentProvider) then
+      begin
+        Exit(S_FALSE);
+      end;
+    end;
+
+    if lParentProvider = nil then
     begin
       Exit(S_FALSE);
     end;
-  end;
 
-  if lParentProvider = nil then
-  begin
-    Exit(S_FALSE);
+    ppdispParent := TAccessibilityMsaaBridge.CreateAccessible(lParentProvider) as IDispatch;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accParent', ExceptObject);
+    ppdispParent := nil;
+    Result := E_UNEXPECTED;
   end;
-
-  ppdispParent := TAccessibilityMsaaBridge.CreateAccessible(lParentProvider) as IDispatch;
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.Get_accChildCount(out pcountChildren: Integer): HResult;
@@ -641,49 +686,61 @@ var
   lChildAccess: IAccessibilityProviderChildAccess;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
+  lPreviousFailures: NativeUInt;
 begin
-  pcountChildren := 0;
-  lBar := ActionBar;
-  if lBar <> nil then
-  begin
-    // Match the collection and bounds used by VCL's ActionControls getter.
-    pcountChildren := TActionBarAccess(lBar).ItemCount;
-    Exit(S_OK);
-  end;
+  try
+    pcountChildren := 0;
+    lBar := ActionBar;
+    if lBar <> nil then
+    begin
+      // Match the collection and bounds used by VCL's ActionControls getter.
+      pcountChildren := TActionBarAccess(lBar).ItemCount;
+      Exit(S_OK);
+    end;
 
-  lChildAccess := ChildAccess;
-  if lChildAccess <> nil then
-  begin
-    Result := lChildAccess.DirectChildCount(pcountChildren);
-    if Result = UIA_E_ELEMENTNOTAVAILABLE then
+    lChildAccess := ChildAccess;
+    if lChildAccess <> nil then
+    begin
+      Result := lChildAccess.DirectChildCount(pcountChildren);
+      if Result = UIA_E_ELEMENTNOTAVAILABLE then
+      begin
+        Exit(S_FALSE);
+      end;
+      Exit(Result);
+    end;
+
+    lFragment := Fragment;
+    if lFragment = nil then
+    begin
+      Exit(S_OK);
+    end;
+
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if not TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild),
+        lPreviousFailures, 'MSAA Navigate', True) then
     begin
       Exit(S_FALSE);
     end;
-    Exit(Result);
-  end;
 
-  lFragment := Fragment;
-  if lFragment = nil then
-  begin
-    Exit(S_OK);
-  end;
-
-  if lFragment.Navigate(NavigateDirection_FirstChild, lChild) <> S_OK then
-  begin
-    Exit(S_FALSE);
-  end;
-
-  while lChild <> nil do
-  begin
-    Inc(pcountChildren);
-    lNextChild := nil;
-    if lChild.Navigate(NavigateDirection_NextSibling, lNextChild) <> S_OK then
+    while lChild <> nil do
     begin
-      Break;
+      Inc(pcountChildren);
+      lNextChild := nil;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if not TAccessibilityDiagnostics.ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild),
+          lPreviousFailures, 'MSAA Navigate', True) then
+      begin
+        Break;
+      end;
+      lChild := lNextChild;
     end;
-    lChild := lNextChild;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accChildCount', ExceptObject);
+    pcountChildren := 0;
+    Result := E_UNEXPECTED;
   end;
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.Get_accChild(varChild: OleVariant; out ppdispChild: IDispatch): HResult;
@@ -696,6 +753,7 @@ var
   lChildProvider: IRawElementProviderSimple;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
+  lPreviousFailures: NativeUInt;
 begin
   ppdispChild := nil;
   try
@@ -733,7 +791,10 @@ begin
     end;
 
     lFragment := Fragment;
-    if (lFragment = nil) or (lFragment.Navigate(NavigateDirection_FirstChild, lChild) <> S_OK) then
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (lFragment = nil) or not
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild),
+        lPreviousFailures, 'MSAA Navigate', True) then
     begin
       Exit(S_FALSE);
     end;
@@ -746,7 +807,9 @@ begin
       end;
 
       lNextChild := nil;
-      if lChild.Navigate(NavigateDirection_NextSibling, lNextChild) <> S_OK then
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if not TAccessibilityDiagnostics.ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild),
+          lPreviousFailures, 'MSAA Navigate', True) then
       begin
         Exit(S_FALSE);
       end;
@@ -761,6 +824,8 @@ begin
     ppdispChild := TAccessibilityMsaaBridge.CreateAccessible(lChild as IRawElementProviderSimple) as IDispatch;
     Result := S_OK;
   except
+    // A failed child query must return an HRESULT and no dispatch pointer to MSAA.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accChild', ExceptObject);
     ppdispChild := nil;
     Result := E_UNEXPECTED;
   end;
@@ -770,23 +835,30 @@ function TAccessibilityMsaaProvider.Get_accName(varChild: OleVariant; out pszNam
 var
   lItem: TCustomActionControl;
 begin
-  pszName := '';
-  if SelfChild(varChild) then
-  begin
-    pszName := ProviderStringProperty(UIA_NamePropertyId);
-  end else begin
-    lItem := ActionBarItem(varChild);
-    if lItem = nil then
+  try
+    pszName := '';
+    if SelfChild(varChild) then
     begin
-      Exit(E_INVALIDARG);
+      pszName := ProviderStringProperty(UIA_NamePropertyId);
+    end else begin
+      lItem := ActionBarItem(varChild);
+      if lItem = nil then
+      begin
+        Exit(E_INVALIDARG);
+      end;
+      pszName := TAccessibilityText.Clean(lItem.Caption);
     end;
-    pszName := TAccessibilityText.Clean(lItem.Caption);
-  end;
-  if pszName = '' then
-  begin
-    Result := S_FALSE;
-  end else begin
-    Result := S_OK;
+    if pszName = '' then
+    begin
+      Result := S_FALSE;
+    end else begin
+      Result := S_OK;
+    end;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accName', ExceptObject);
+    pszName := '';
+    Result := E_UNEXPECTED;
   end;
 end;
 
@@ -796,35 +868,52 @@ var
   lPattern: IUnknown;
   lValue: string;
   lValueProvider: IValueProvider;
+  lPreviousFailures: NativeUInt;
 begin
-  pszValue := '';
-  if not SelfChild(varChild) then
-  begin
-    if ActionBarItem(varChild) <> nil then
+  try
+    pszValue := '';
+    if not SelfChild(varChild) then
+    begin
+      if ActionBarItem(varChild) <> nil then
+      begin
+        Exit(S_FALSE);
+      end;
+      Exit(E_INVALIDARG);
+    end;
+
+    lDirectAccess := DirectAccess;
+    if lDirectAccess <> nil then
+    begin
+      if lDirectAccess.TryGetValueText(lValue) then
+      begin
+        pszValue := lValue;
+        Exit(S_OK);
+      end;
+      Exit(S_FALSE);
+    end;
+
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (fProvider = nil) or not
+      TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_ValuePatternId, lPattern),
+        lPreviousFailures, 'MSAA GetPatternProvider', True) or
+      not Supports(lPattern, IValueProvider, lValueProvider) then
     begin
       Exit(S_FALSE);
     end;
-    Exit(E_INVALIDARG);
-  end;
 
-  lDirectAccess := DirectAccess;
-  if lDirectAccess <> nil then
-  begin
-    if lDirectAccess.TryGetValueText(lValue) then
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    Result := lValueProvider.Get_Value(pszValue);
+    if Result = E_UNEXPECTED then
     begin
-      pszValue := lValue;
-      Exit(S_OK);
+      pszValue := '';
+      TAccessibilityDiagnostics.CheckProviderFailure(Result, lPreviousFailures, 'MSAA Get_Value');
     end;
-    Exit(S_FALSE);
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accValue', ExceptObject);
+    pszValue := '';
+    Result := E_UNEXPECTED;
   end;
-
-  if (fProvider = nil) or (fProvider.GetPatternProvider(UIA_ValuePatternId, lPattern) <> S_OK) or
-    not Supports(lPattern, IValueProvider, lValueProvider) then
-  begin
-    Exit(S_FALSE);
-  end;
-
-  Result := lValueProvider.Get_Value(pszValue);
 end;
 
 function TAccessibilityMsaaProvider.Get_accDescription(varChild: OleVariant; out pszDescription: WideString): HResult;
@@ -836,34 +925,41 @@ function TAccessibilityMsaaProvider.Get_accRole(varChild: OleVariant; out pvarRo
 var
   lItem: TCustomActionControl;
 begin
-  pvarRole := Unassigned;
-  if SelfChild(varChild) then
-  begin
-    pvarRole := RoleForControlType(ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId));
-  end else begin
-    lItem := ActionBarItem(varChild);
-    if lItem = nil then
+  try
+    pvarRole := Unassigned;
+    if SelfChild(varChild) then
     begin
-      Exit(E_INVALIDARG);
-    end;
-    if lItem.Separator then
-    begin
-      pvarRole := ROLE_SYSTEM_SEPARATOR;
+      pvarRole := RoleForControlType(ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId));
     end else begin
-      pvarRole := ROLE_SYSTEM_MENUITEM;
+      lItem := ActionBarItem(varChild);
+      if lItem = nil then
+      begin
+        Exit(E_INVALIDARG);
+      end;
+      if lItem.Separator then
+      begin
+        pvarRole := ROLE_SYSTEM_SEPARATOR;
+      end else begin
+        pvarRole := ROLE_SYSTEM_MENUITEM;
+      end;
     end;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accRole', ExceptObject);
+    pvarRole := Unassigned;
+    Result := E_UNEXPECTED;
   end;
-  Result := S_OK;
 end;
 
-function ActionBarItemState(aItem: TCustomActionControl): Integer;
+function ActionBarItemState(aItem: TCustomActionControl; aFocused: Boolean): Integer;
 begin
   Result := STATE_SYSTEM_NORMAL;
   if not aItem.Separator then
   begin
     Result := STATE_SYSTEM_FOCUSABLE;
   end;
-  if aItem.Selected then
+  if aFocused then
   begin
     Result := Result or STATE_SYSTEM_FOCUSED;
   end;
@@ -881,116 +977,229 @@ begin
   end;
 end;
 
-function TAccessibilityMsaaProvider.HasKeyboardFocus: Boolean;
+function FocusedActionBarItem(aBar: TCustomActionBar; out aAllowNativeFocus: Boolean): TActionClientItem;
+var
+  lActiveWindow: HWND;
+  lForegroundWindow: HWND;
+  lMenu: TCustomActionMenuBar;
+  lRootMenu: TCustomActionMenuBar;
 begin
-  Result := ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False);
+  Result := nil;
+  aAllowNativeFocus := False;
+  if aBar = nil then
+  begin
+    Exit;
+  end;
+
+  lActiveWindow := GetActiveWindow;
+  lForegroundWindow := GetForegroundWindow;
+  if (lActiveWindow = 0) or ((lForegroundWindow <> 0) and (lActiveWindow <> lForegroundWindow)) then
+  begin
+    Exit;
+  end;
+  aAllowNativeFocus := True;
+
+  if not (aBar is TCustomActionMenuBar) then
+  begin
+    Exit;
+  end;
+
+  lMenu := aBar as TCustomActionMenuBar;
+  if lMenu.InMenuLoop then
+  begin
+    lRootMenu := lMenu.RootMenu;
+    aAllowNativeFocus := (lRootMenu <> nil) and not (csDestroying in lRootMenu.ComponentState) and
+      lRootMenu.InMenuLoop and (lRootMenu.PopupStack <> nil) and (lRootMenu.PopupStack.Peek = lMenu);
+    if aAllowNativeFocus then
+    begin
+      Result := TActionMenuBarAccess(lMenu).Selected; //PALOFF STWA6 access class preserves the runtime type
+    end;
+  end else if (aBar is TCustomActionMainMenuBar) and
+    (GetAncestor(lMenu.Handle, GA_ROOT) = lActiveWindow) then
+  begin
+    // VCL selects the main-menu item and fires its focus event before the menu loop begins.
+    // CloseMenu clears this selection when the loop exits.
+    Result := TActionMenuBarAccess(lMenu).Selected; //PALOFF STWA6 access class preserves the runtime type
+  end;
+end;
+
+function TAccessibilityMsaaProvider.TryGetLogicalFocus(out aChildId: Integer;
+  out aAllowNativeFocus: Boolean): Boolean;
+var
+  lBar: TCustomActionBar;
+  lFocusedItem: TActionClientItem;
+  lWindow: HWND;
+begin
+  aChildId := CHILDID_SELF;
+  lBar := ResolveActionBar(lWindow);
+  if lWindow = 0 then
+  begin
+    aAllowNativeFocus := True;
+    Exit(ProviderBoolProperty(UIA_HasKeyboardFocusPropertyId, False));
+  end;
+
+  // An action root can outlive its bar. Never reuse the last published focus flag.
+  lFocusedItem := FocusedActionBarItem(lBar, aAllowNativeFocus);
+  Result := lFocusedItem <> nil;
+  if Result then
+  begin
+    aChildId := Succ(lFocusedItem.Index);
+  end;
 end;
 
 function TAccessibilityMsaaProvider.Get_accState(varChild: OleVariant; out pvarState: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
   lControlType: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lDirectPassword: Integer;
+  lFocusChildId: Integer;
+  lFocusedItem: TActionClientItem;
+  lHasToggleState: Boolean;
   lIsDirectSelected: Boolean;
+  lIsPassword: Boolean;
   lIsSelected: BOOL;
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
   lState: Integer;
   lToggleProvider: IToggleProvider;
   lToggleState: ToggleState;
+  lPreviousFailures: NativeUInt;
+  lWindow: HWND;
 begin
-  pvarState := Unassigned;
-  if not SelfChild(varChild) then
-  begin
-    lItem := ActionBarItem(varChild);
-    if lItem = nil then
+  try
+    pvarState := Unassigned;
+    if not SelfChild(varChild) then
     begin
-      Exit(E_INVALIDARG);
-    end;
-    pvarState := ActionBarItemState(lItem);
-    Exit(S_OK);
-  end;
-
-  lState := STATE_SYSTEM_NORMAL;
-  lDirectAccess := DirectAccess;
-  lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
-  if not ProviderBoolProperty(UIA_IsEnabledPropertyId, True) then
-  begin
-    lState := lState or STATE_SYSTEM_UNAVAILABLE;
-  end;
-
-  if ProviderBoolProperty(UIA_IsKeyboardFocusablePropertyId, False) then
-  begin
-    lState := lState or STATE_SYSTEM_FOCUSABLE;
-  end;
-
-  if HasKeyboardFocus then
-  begin
-    lState := lState or STATE_SYSTEM_FOCUSED;
-  end;
-
-  if ProviderBoolProperty(UIA_IsOffscreenPropertyId, False) then
-  begin
-    lState := lState or STATE_SYSTEM_OFFSCREEN;
-  end;
-
-  if (lDirectAccess <> nil) and TryGetSelectionItemSelected(lIsDirectSelected) then
-  begin
-    lState := lState or STATE_SYSTEM_SELECTABLE;
-    if lIsDirectSelected then
-    begin
-      lState := lState or STATE_SYSTEM_SELECTED;
-      if lControlType = UIA_RadioButtonControlTypeId then
+      lItem := ActionBarItem(varChild);
+      if lItem = nil then
       begin
-        lState := lState or STATE_SYSTEM_CHECKED;
+        Exit(E_INVALIDARG);
+      end;
+      lFocusedItem := FocusedActionBarItem(lItem.ActionBar, lAllowNativeFocus);
+      pvarState := ActionBarItemState(lItem, (lFocusedItem <> nil) and (lFocusedItem = lItem.ActionClient));
+      Exit(S_OK);
+    end;
+
+    lState := STATE_SYSTEM_NORMAL;
+    lDirectAccess := DirectAccess;
+    lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
+    if lDirectAccess <> nil then
+    begin
+      lIsPassword := lDirectAccess.TryGetIntegerProperty(UIA_IsPasswordPropertyId, lDirectPassword) and
+        (lDirectPassword <> 0);
+    end else begin
+      lIsPassword := (lControlType = UIA_EditControlTypeId) and ProviderBoolProperty(UIA_IsPasswordPropertyId, False);
+    end;
+    if lIsPassword then
+    begin
+      lState := lState or STATE_SYSTEM_PROTECTED;
+    end;
+
+    if not ProviderBoolProperty(UIA_IsEnabledPropertyId, True) then
+    begin
+      lState := lState or STATE_SYSTEM_UNAVAILABLE;
+    end;
+
+    if ProviderBoolProperty(UIA_IsKeyboardFocusablePropertyId, False) then
+    begin
+      lState := lState or STATE_SYSTEM_FOCUSABLE;
+    end;
+
+    if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) or
+      (lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+      (lWindow <> 0) and (GetFocus = lWindow)) then
+    begin
+      lState := lState or STATE_SYSTEM_FOCUSED;
+    end;
+
+    if ProviderBoolProperty(UIA_IsOffscreenPropertyId, False) then
+    begin
+      lState := lState or STATE_SYSTEM_OFFSCREEN;
+    end;
+
+    if (lDirectAccess <> nil) and TryGetSelectionItemSelected(lIsDirectSelected) then
+    begin
+      lState := lState or STATE_SYSTEM_SELECTABLE;
+      if lIsDirectSelected then
+      begin
+        lState := lState or STATE_SYSTEM_SELECTED;
+        if lControlType = UIA_RadioButtonControlTypeId then
+        begin
+          lState := lState or STATE_SYSTEM_CHECKED;
+        end;
+      end;
+    end else if (lDirectAccess = nil) and SelectionItemProvider(lSelectionItemProvider) then
+    begin
+      lState := lState or STATE_SYSTEM_SELECTABLE;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if TAccessibilityDiagnostics.ProviderCallSucceeded(lSelectionItemProvider.Get_IsSelected(lIsSelected),
+          lPreviousFailures, 'MSAA Get_IsSelected', True) and lIsSelected then
+      begin
+        lState := lState or STATE_SYSTEM_SELECTED;
+        if lControlType = UIA_RadioButtonControlTypeId then
+        begin
+          lState := lState or STATE_SYSTEM_CHECKED;
+        end;
       end;
     end;
-  end else if (lDirectAccess = nil) and SelectionItemProvider(lSelectionItemProvider) then
-  begin
-    lState := lState or STATE_SYSTEM_SELECTABLE;
-    if (lSelectionItemProvider.Get_IsSelected(lIsSelected) = S_OK) and lIsSelected then
+
+    lHasToggleState := False;
+    if lDirectAccess <> nil then
     begin
-      lState := lState or STATE_SYSTEM_SELECTED;
-      if lControlType = UIA_RadioButtonControlTypeId then
-      begin
-        lState := lState or STATE_SYSTEM_CHECKED;
+      lHasToggleState := TryGetToggleState(lToggleState);
+    end else if ToggleProvider(lToggleProvider) then
+    begin
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      lHasToggleState := TAccessibilityDiagnostics.ProviderCallSucceeded(lToggleProvider.Get_ToggleState(lToggleState),
+          lPreviousFailures, 'MSAA Get_ToggleState', True);
+    end;
+
+    if lHasToggleState then
+    begin
+      case lToggleState of
+        ToggleState_On:
+          lState := lState or STATE_SYSTEM_CHECKED;
+        ToggleState_Indeterminate:
+          lState := lState or STATE_SYSTEM_MIXED;
       end;
     end;
-  end;
 
-  if ((lDirectAccess <> nil) and TryGetToggleState(lToggleState)) or
-    ((lDirectAccess = nil) and ToggleProvider(lToggleProvider) and
-    (lToggleProvider.Get_ToggleState(lToggleState) = S_OK)) then
-  begin
-    case lToggleState of
-      ToggleState_On:
-        lState := lState or STATE_SYSTEM_CHECKED;
-      ToggleState_Indeterminate:
-        lState := lState or STATE_SYSTEM_MIXED;
-    end;
+    pvarState := lState;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accState', ExceptObject);
+    pvarState := Unassigned;
+    Result := E_UNEXPECTED;
   end;
-
-  pvarState := lState;
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.Get_accHelp(varChild: OleVariant; out pszHelp: WideString): HResult;
 begin
-  pszHelp := '';
-  if not SelfChild(varChild) then
-  begin
-    if ActionBarItem(varChild) <> nil then
+  try
+    pszHelp := '';
+    if not SelfChild(varChild) then
     begin
-      Exit(S_FALSE);
+      if ActionBarItem(varChild) <> nil then
+      begin
+        Exit(S_FALSE);
+      end;
+      Exit(E_INVALIDARG);
     end;
-    Exit(E_INVALIDARG);
-  end;
 
-  pszHelp := ProviderStringProperty(UIA_HelpTextPropertyId);
-  if pszHelp = '' then
-  begin
-    Result := S_FALSE;
-  end else begin
-    Result := S_OK;
+    pszHelp := ProviderStringProperty(UIA_HelpTextPropertyId);
+    if pszHelp = '' then
+    begin
+      Result := S_FALSE;
+    end else begin
+      Result := S_OK;
+    end;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accHelp', ExceptObject);
+    pszHelp := '';
+    Result := E_UNEXPECTED;
   end;
 end;
 
@@ -1011,27 +1220,76 @@ end;
 
 function TAccessibilityMsaaProvider.Get_accFocus(out pvarChild: OleVariant): HResult;
 var
+  lAllowNativeFocus: Boolean;
+  lDirectAccess: IAccessibilityProviderDirectAccess;
   lFocus: IRawElementProviderFragment;
+  lFocusChildId: Integer;
   lFocusedItems: IAccessibilityFocusedItemProvider;
   lFocusName: string;
   lFocusProvider: IRawElementProviderSimple;
+  lFocusWindow: HWND;
+  lNativeFocus: IAccessible;
+  lPreviousFailures: NativeUInt;
   lRoot: IRawElementProviderFragmentRoot;
+  lWindow: HWND;
 begin
-  pvarChild := CHILDID_SELF;
-  if (fProvider <> nil) and Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
-    lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName) and (lFocusProvider <> nil) then
-  begin
-    pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocusProvider));
-    Exit(S_OK);
-  end;
+  try
+    pvarChild := Unassigned;
+    if (fProvider <> nil) and Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
+      lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName) and (lFocusProvider <> nil) then
+    begin
+      pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocusProvider));
+      Exit(S_OK);
+    end;
 
-  if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
-    (lRoot.GetFocus(lFocus) = S_OK) and (lFocus <> nil) then
-  begin
-    pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple));
-  end;
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.GetFocus(lFocus),
+        lPreviousFailures, 'MSAA GetFocus', True) and (lFocus <> nil) then
+    begin
+      pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple));
+      Exit(S_OK);
+    end;
 
-  Result := S_OK;
+    if TryGetLogicalFocus(lFocusChildId, lAllowNativeFocus) then
+    begin
+      pvarChild := lFocusChildId;
+      Exit(S_OK);
+    end;
+
+    lDirectAccess := DirectAccess;
+    if lAllowNativeFocus and (lDirectAccess <> nil) and lDirectAccess.TryGetNativeWindowHandle(lWindow) and
+      (lWindow <> 0) then
+    begin
+      lFocusWindow := GetFocus;
+      if lFocusWindow = lWindow then
+      begin
+        pvarChild := CHILDID_SELF;
+        Exit(S_OK);
+      end;
+
+      if (lFocusWindow <> 0) and IsChild(lWindow, lFocusWindow) then
+      begin
+        // Match the standard MSAA client object's fallback for a focused descendant HWND.
+        Result := AccessibleObjectFromWindow(lFocusWindow, OBJID_WINDOW, IID_IAccessible, lNativeFocus);
+        if Result = S_OK then
+        begin
+          if lNativeFocus = nil then
+          begin
+            Exit(E_FAIL);
+          end;
+          pvarChild := DispatchVariant(lNativeFocus);
+        end;
+        Exit;
+      end;
+    end;
+    Result := S_FALSE;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accFocus', ExceptObject);
+    pvarChild := Unassigned;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityMsaaProvider.Get_accSelection(out pvarChildren: OleVariant): HResult;
@@ -1049,84 +1307,97 @@ var
   lItem: TCustomActionControl;
   lSelectionItemProvider: ISelectionItemProvider;
 begin
-  pszDefaultAction := '';
-  lItem := ActionBarDefaultItem(varChild);
-  if lItem <> nil then
-  begin
-    pszDefaultAction := MenuItemDefaultAction(lItem);
-    if pszDefaultAction <> '' then
+  try
+    pszDefaultAction := '';
+    lItem := ActionBarDefaultItem(varChild);
+    if lItem <> nil then
     begin
-      Exit(S_OK);
+      pszDefaultAction := MenuItemDefaultAction(lItem);
+      if pszDefaultAction <> '' then
+      begin
+        Exit(S_OK);
+      end;
+      Exit(DISP_E_MEMBERNOTFOUND);
     end;
-    Exit(DISP_E_MEMBERNOTFOUND);
-  end;
-  if not SelfChild(varChild) then
-  begin
-    Exit(E_INVALIDARG);
-  end;
-
-  lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
-  if lControlType <> UIA_TabItemControlTypeId then
-  begin
-    if InvokeProvider(lInvokeProvider) then
+    if not SelfChild(varChild) then
     begin
-      pszDefaultAction := rsPressButton;
-      Exit(S_OK);
+      Exit(E_INVALIDARG);
     end;
 
-    Exit(DISP_E_MEMBERNOTFOUND);
-  end;
+    lControlType := ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId);
+    if lControlType <> UIA_TabItemControlTypeId then
+    begin
+      if InvokeProvider(lInvokeProvider) then
+      begin
+        pszDefaultAction := rsPressButton;
+        Exit(S_OK);
+      end;
 
-  lDirectAccess := DirectAccess;
-  if lDirectAccess <> nil then
-  begin
-    if lDirectAccess.SupportsPatternDirect(UIA_SelectionItemPatternId) then
+      Exit(DISP_E_MEMBERNOTFOUND);
+    end;
+
+    lDirectAccess := DirectAccess;
+    if lDirectAccess <> nil then
+    begin
+      if lDirectAccess.SupportsPatternDirect(UIA_SelectionItemPatternId) then
+      begin
+        pszDefaultAction := cTabDefaultAction;
+        Exit(S_OK);
+      end;
+
+      Exit(DISP_E_MEMBERNOTFOUND);
+    end;
+
+    if SelectionItemProvider(lSelectionItemProvider) then
     begin
       pszDefaultAction := cTabDefaultAction;
       Exit(S_OK);
     end;
 
-    Exit(DISP_E_MEMBERNOTFOUND);
+    Result := DISP_E_MEMBERNOTFOUND;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accDefaultAction', ExceptObject);
+    pszDefaultAction := '';
+    Result := E_UNEXPECTED;
   end;
-
-  if SelectionItemProvider(lSelectionItemProvider) then
-  begin
-    pszDefaultAction := cTabDefaultAction;
-    Exit(S_OK);
-  end;
-
-  Result := DISP_E_MEMBERNOTFOUND;
 end;
 
 function TAccessibilityMsaaProvider.accSelect(flagsSelect: Integer; varChild: OleVariant): HResult;
 var
   lSelectionItemProvider: ISelectionItemProvider;
 begin
-  if not SelfChild(varChild) then
-  begin
-    if ActionBarItem(varChild) <> nil then
+  try
+    if not SelfChild(varChild) then
+    begin
+      if ActionBarItem(varChild) <> nil then
+      begin
+        Exit(DISP_E_MEMBERNOTFOUND);
+      end;
+      Exit(E_INVALIDARG);
+    end;
+
+    if not SelectionItemProvider(lSelectionItemProvider) then
     begin
       Exit(DISP_E_MEMBERNOTFOUND);
     end;
-    Exit(E_INVALIDARG);
-  end;
 
-  if not SelectionItemProvider(lSelectionItemProvider) then
-  begin
-    Exit(DISP_E_MEMBERNOTFOUND);
-  end;
+    if (flagsSelect and SELFLAG_REMOVESELECTION) <> 0 then
+    begin
+      Exit(lSelectionItemProvider.RemoveFromSelection);
+    end;
 
-  if (flagsSelect and SELFLAG_REMOVESELECTION) <> 0 then
-  begin
-    Exit(lSelectionItemProvider.RemoveFromSelection);
-  end;
+    if (flagsSelect and (SELFLAG_TAKESELECTION or SELFLAG_ADDSELECTION or SELFLAG_TAKEFOCUS)) <> 0 then
+    begin
+      Exit(lSelectionItemProvider.Select);
+    end;
 
-  if (flagsSelect and (SELFLAG_TAKESELECTION or SELFLAG_ADDSELECTION or SELFLAG_TAKEFOCUS)) <> 0 then
-  begin
-    Exit(lSelectionItemProvider.Select);
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA accSelect', ExceptObject);
+    Result := E_UNEXPECTED;
   end;
-
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.accLocation(out pxLeft: Integer; out pyTop: Integer; out pcxWidth: Integer;
@@ -1137,51 +1408,65 @@ var
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
   lItem: TCustomActionControl;
   lOrigin: TPoint;
+  lPreviousFailures: NativeUInt;
 begin
-  pxLeft := 0;
-  pyTop := 0;
-  pcxWidth := 0;
-  pcyHeight := 0;
-  if not SelfChild(varChild) then
-  begin
-    lItem := ActionBarItem(varChild);
-    if lItem = nil then
+  try
+    pxLeft := 0;
+    pyTop := 0;
+    pcxWidth := 0;
+    pcyHeight := 0;
+    if not SelfChild(varChild) then
     begin
-      Exit(E_INVALIDARG);
+      lItem := ActionBarItem(varChild);
+      if lItem = nil then
+      begin
+        Exit(E_INVALIDARG);
+      end;
+      if (lItem.Width <= 0) or (lItem.Height <= 0) then
+      begin
+        Exit(S_FALSE);
+      end;
+
+      lOrigin := lItem.ClientToScreen(Point(0, 0));
+      pxLeft := lOrigin.X;
+      pyTop := lOrigin.Y;
+      pcxWidth := lItem.Width;
+      pcyHeight := lItem.Height;
+      Exit(S_OK);
     end;
-    if (lItem.Width <= 0) or (lItem.Height <= 0) then
+
+    lGeometryAccess := GeometryAccess;
+    if (lGeometryAccess = nil) or not lGeometryAccess.TryGetBoundingRectangle(lBounds) then
+    begin
+      lFragment := Fragment;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if (lFragment = nil) or not
+        TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Get_BoundingRectangle(lBounds),
+          lPreviousFailures, 'MSAA Get_BoundingRectangle', True) then
+      begin
+        Exit(S_FALSE);
+      end;
+    end;
+
+    if (lBounds.Width <= 0) or (lBounds.Height <= 0) then
     begin
       Exit(S_FALSE);
     end;
 
-    lOrigin := lItem.ClientToScreen(Point(0, 0));
-    pxLeft := lOrigin.X;
-    pyTop := lOrigin.Y;
-    pcxWidth := lItem.Width;
-    pcyHeight := lItem.Height;
-    Exit(S_OK);
+    pxLeft := Round(lBounds.Left);
+    pyTop := Round(lBounds.Top);
+    pcxWidth := Round(lBounds.Width);
+    pcyHeight := Round(lBounds.Height);
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA accLocation', ExceptObject);
+    pxLeft := 0;
+    pyTop := 0;
+    pcxWidth := 0;
+    pcyHeight := 0;
+    Result := E_UNEXPECTED;
   end;
-
-  lGeometryAccess := GeometryAccess;
-  if (lGeometryAccess = nil) or not lGeometryAccess.TryGetBoundingRectangle(lBounds) then
-  begin
-    lFragment := Fragment;
-    if (lFragment = nil) or (lFragment.Get_BoundingRectangle(lBounds) <> S_OK) then
-    begin
-      Exit(S_FALSE);
-    end;
-  end;
-
-  if (lBounds.Width <= 0) or (lBounds.Height <= 0) then
-  begin
-    Exit(S_FALSE);
-  end;
-
-  pxLeft := Round(lBounds.Left);
-  pyTop := Round(lBounds.Top);
-  pcxWidth := Round(lBounds.Width);
-  pcyHeight := Round(lBounds.Height);
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.accNavigate(navDir: Integer; varStart: OleVariant;
@@ -1198,35 +1483,51 @@ var
   lHitResult: HResult;
   lRoot: IRawElementProviderFragmentRoot;
   lRootAccess: IAccessibilityProviderRootAccess;
+  lPreviousFailures: NativeUInt;
 begin
-  pvarChild := Unassigned;
-  lRootAccess := RootAccess;
-  if lRootAccess <> nil then
-  begin
-    lHitProvider := nil;
-    lHitResult := lRootAccess.DirectElementProviderFromPoint(xLeft, yTop, lHitProvider);
-    if lHitResult = S_OK then
+  try
+    pvarChild := Unassigned;
+    lRootAccess := RootAccess;
+    if lRootAccess <> nil then
     begin
-      if lHitProvider <> nil then
+      lHitProvider := nil;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      lHitResult := lRootAccess.DirectElementProviderFromPoint(xLeft, yTop, lHitProvider);
+      if lHitResult = E_UNEXPECTED then
       begin
-        pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHitProvider));
+        TAccessibilityDiagnostics.CheckProviderFailure(lHitResult, lPreviousFailures, 'MSAA DirectElementProviderFromPoint');
+        Exit(lHitResult);
+      end;
+      if lHitResult = S_OK then
+      begin
+        if lHitProvider <> nil then
+        begin
+          pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHitProvider));
+          Exit(S_OK);
+        end;
+
+        pvarChild := CHILDID_SELF;
         Exit(S_OK);
       end;
+    end;
 
-      pvarChild := CHILDID_SELF;
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.ElementProviderFromPoint(xLeft, yTop, lHit),
+        lPreviousFailures, 'MSAA ElementProviderFromPoint', True) and (lHit <> nil) then
+    begin
+      pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHit as IRawElementProviderSimple));
       Exit(S_OK);
     end;
-  end;
 
-  if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
-    (lRoot.ElementProviderFromPoint(xLeft, yTop, lHit) = S_OK) and (lHit <> nil) then
-  begin
-    pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHit as IRawElementProviderSimple));
-    Exit(S_OK);
+    pvarChild := CHILDID_SELF;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA accHitTest', ExceptObject);
+    pvarChild := Unassigned;
+    Result := E_UNEXPECTED;
   end;
-
-  pvarChild := CHILDID_SELF;
-  Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.accDoDefaultAction(varChild: OleVariant): HResult;
@@ -1236,40 +1537,46 @@ var
   lSelectionItemProvider: ISelectionItemProvider;
   lToggleProvider: IToggleProvider;
 begin
-  lItem := ActionBarDefaultItem(varChild);
-  if lItem <> nil then
-  begin
-    if MenuItemDefaultAction(lItem) <> '' then
+  try
+    lItem := ActionBarDefaultItem(varChild);
+    if lItem <> nil then
     begin
-      // Keyed is the same VCL dispatch used for Enter and for opening submenus.
-      lItem.Keyed;
-      Exit(S_OK);
+      if MenuItemDefaultAction(lItem) <> '' then
+      begin
+        // Keyed is the same VCL dispatch used for Enter and for opening submenus.
+        lItem.Keyed;
+        Exit(S_OK);
+      end;
+      Exit(DISP_E_MEMBERNOTFOUND);
     end;
-    Exit(DISP_E_MEMBERNOTFOUND);
-  end;
-  if not SelfChild(varChild) then
-  begin
-    Exit(E_INVALIDARG);
-  end;
-
-  if ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId) = UIA_TabItemControlTypeId then
-  begin
-    if SelectionItemProvider(lSelectionItemProvider) then
+    if not SelfChild(varChild) then
     begin
-      Exit(lSelectionItemProvider.Select);
-    end;
-  end else if InvokeProvider(lInvokeProvider) then
-  begin
-    // UI Automation's MSAA proxy dispatches Invoke through this default action.
-    if ToggleProvider(lToggleProvider) then
-    begin
-      Exit(lToggleProvider.Toggle);
+      Exit(E_INVALIDARG);
     end;
 
-    Exit(lInvokeProvider.Invoke);
-  end;
+    if ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId) = UIA_TabItemControlTypeId then
+    begin
+      if SelectionItemProvider(lSelectionItemProvider) then
+      begin
+        Exit(lSelectionItemProvider.Select);
+      end;
+    end else if InvokeProvider(lInvokeProvider) then
+    begin
+      // UI Automation's MSAA proxy dispatches Invoke through this default action.
+      if ToggleProvider(lToggleProvider) then
+      begin
+        Exit(lToggleProvider.Toggle);
+      end;
 
-  Result := DISP_E_MEMBERNOTFOUND;
+      Exit(lInvokeProvider.Invoke);
+    end;
+
+    Result := DISP_E_MEMBERNOTFOUND;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA accDoDefaultAction', ExceptObject);
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityMsaaProvider.Set_accName(varChild: OleVariant; const pszName: WideString): HResult;
@@ -1334,13 +1641,18 @@ begin
     Exit;
   end;
 
-  if aAccessible = nil then
-  begin
-    aAccessible := CreateAccessible(aProvider);
+  try
+    if aAccessible = nil then
+    begin
+      aAccessible := CreateAccessible(aProvider);
+    end;
+    aResult := LresultFromObject(IID_IAccessible, aWParam, aAccessible);
+    Result := aResult <> 0;
+  except
+    // Let the previous WindowProc answer if the framework cannot marshal its MSAA provider.
+    TAccessibilityDiagnostics.LogBoundaryException('MSAA WM_GETOBJECT', ExceptObject);
+    aResult := 0;
   end;
-
-  aResult := LresultFromObject(IID_IAccessible, aWParam, aAccessible);
-  Result := aResult <> 0;
 end;
 
 class function TAccessibilityMsaaBridge.TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;

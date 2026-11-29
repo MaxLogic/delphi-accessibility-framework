@@ -85,7 +85,8 @@ implementation
 
 uses
   System.SysUtils, System.Variants, Winapi.Messages, Vcl.StdActns,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.UIAutomationCore;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
+  MaxLogic.Accessibility.UIAutomationCore;
 
 type
   TAccessibilityHintNotificationProvider = class(TInterfacedObject, IRawElementProviderSimple)
@@ -153,18 +154,23 @@ var
   lFlags: UINT;
   lMessage: PCWPRetStruct;
 begin
-  if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
-  begin
-    lMessage := PCWPRetStruct(aLParam);
-    case lMessage.message of
-      WM_DESTROY:
-        gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
-      WM_WINDOWPOSCHANGED:
-        begin
-          lFlags := PWindowPos(lMessage.lParam).flags;
-          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
-        end;
+  try
+    if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
+    begin
+      lMessage := PCWPRetStruct(aLParam);
+      case lMessage.message of
+        WM_DESTROY:
+          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
+        WM_WINDOWPOSCHANGED:
+          begin
+            lFlags := PWindowPos(lMessage.lParam).flags;
+            gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
+          end;
+      end;
     end;
+  except
+    // A failed notification cannot unwind into Windows or skip the remaining hooks.
+    TAccessibilityDiagnostics.LogBoundaryException('HintWindowHook', ExceptObject);
   end;
   Result := CallNextHookEx(0, aCode, aWParam, aLParam);
 end;
@@ -292,40 +298,69 @@ end;
 
 function TAccessibilityHintNotificationProvider.Get_ProviderOptions(out aRetVal: ProviderOptions): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ProviderOptions');
-  aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
-  Result := S_OK;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ProviderOptions');
+    aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_ProviderOptions', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityHintNotificationProvider.GetPatternProvider(aPatternId: PATTERNID;
   out aRetVal: IUnknown): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('GetPatternProvider');
-  aRetVal := nil;
-  Result := S_OK;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetPatternProvider');
+    aRetVal := nil;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPatternProvider', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityHintNotificationProvider.GetPropertyValue(aPropertyId: PROPERTYID;
   out aRetVal: OleVariant): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
-  aRetVal := Unassigned;
-  if aPropertyId = UIA_NativeWindowHandlePropertyId then
-  begin
-    aRetVal := LongInt(fHwnd);
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
+    aRetVal := Unassigned;
+    if aPropertyId = UIA_NativeWindowHandlePropertyId then
+    begin
+      aRetVal := LongInt(fHwnd);
+    end;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPropertyValue', ExceptObject);
+    aRetVal := Unassigned;
+    Result := E_UNEXPECTED;
   end;
-  Result := S_OK;
 end;
 
 function TAccessibilityHintNotificationProvider.Get_HostRawElementProvider(
   out aRetVal: IRawElementProviderSimple): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_HostRawElementProvider');
-  if fApi <> nil then
-  begin
-    Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_HostRawElementProvider');
+    aRetVal := nil;
+    if fApi <> nil then
+    begin
+      Exit(fApi.HostProviderFromHwnd(fHwnd, aRetVal));
+    end;
+    Result := UiaHostProviderFromHwnd(fHwnd, aRetVal);
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_HostRawElementProvider', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
   end;
-  Result := UiaHostProviderFromHwnd(fHwnd, aRetVal);
 end;
 
 constructor TAccessibilityHintControlHook.Create(aObserver: TAccessibilityHintFormObserver; aControl: TWinControl);
@@ -717,6 +752,8 @@ procedure TAccessibilityHintController.ApplicationShowHint(var aHintStr: string;
   var aHintInfo: Vcl.Controls.THintInfo);
 var
   lCustomHint: TCustomHint;
+  lDescription: string;
+  lTitle: string;
 begin
   BeginDispatch;
   try
@@ -757,12 +794,16 @@ begin
       lCustomHint := CustomHintFor(aHintInfo.HintControl);
       if lCustomHint <> nil then
       begin
-        NotifyBalloonHint(lCustomHint);
+        lTitle := TAccessibilityEditProtection.SafeHint(aHintInfo.HintControl,
+          TAccessibilityText.Clean(lCustomHint.Title));
+        lDescription := TAccessibilityEditProtection.SafeHint(aHintInfo.HintControl,
+          TAccessibilityText.Clean(lCustomHint.Description));
+        NotifyBalloonHint(lTitle, lDescription);
       end else if ShouldSuppressVisibleHint(aHintStr, aHintInfo) then
       begin
         Exit;
       end else begin
-        NotifyVisibleHint(aHintStr);
+        NotifyVisibleHint(TAccessibilityEditProtection.SafeHint(aHintInfo.HintControl, aHintStr));
       end;
     finally
       TAccessibilityProviderEvents.EndEventBatch;
@@ -913,6 +954,7 @@ procedure TAccessibilityHintController.HintWindowChanged(aWindow: HWND; aMessage
 var
   lBalloon: TCustomHintWindow;
   lFormWindow: HWND;
+  lText: string;
   lWindow: TWinControl;
 begin
   if (aWindow = fShownHintWindow) and
@@ -960,15 +1002,23 @@ begin
   BeginDispatch;
   try
     lFormWindow := ObservedFormWindow(fBalloonControl);
-    ClearBalloon;
     if (lFormWindow <> 0) and TryBeginNotificationBatch then
     begin
       try
-        RaiseFormHint(lFormWindow, PreparedBalloonDisplayText(CleanHintText(lBalloon.Title),
-          CleanHintText(lBalloon.Description)), 'vcl-balloon-hint');
+        // The listener query can reenter and clear or replace the tracked balloon.
+        if fBalloonWindow = aWindow then
+        begin
+          lText := TAccessibilityEditProtection.SafeHint(fBalloonControl,
+            PreparedBalloonDisplayText(CleanHintText(lBalloon.Title), CleanHintText(lBalloon.Description)));
+          ClearBalloon;
+          RaiseFormHint(lFormWindow, lText, 'vcl-balloon-hint');
+        end;
       finally
         TAccessibilityProviderEvents.EndEventBatch;
       end;
+    end else if fBalloonWindow = aWindow then
+    begin
+      ClearBalloon;
     end;
   finally
     EndDispatch;
@@ -1093,6 +1143,7 @@ procedure TAccessibilityHintController.NotifyControlCustomHint(aControl: TContro
 var
   lDescription: string;
   lFollowUpHint: string;
+  lHint: string;
   lTitle: string;
 begin
   if (aControl = nil) or (not aControl.ShowHint) or (csDesigning in aControl.ComponentState) then
@@ -1112,10 +1163,15 @@ begin
   end;
 
   try
-    lTitle := GetShortHint(aControl.Hint);
-    if Pos('|', aControl.Hint) <> 0 then
+    lHint := TAccessibilityEditProtection.SafeHint(aControl, aControl.Hint);
+    if lHint = '' then
     begin
-      lFollowUpHint := GetLongHint(aControl.Hint);
+      Exit;
+    end;
+    lTitle := GetShortHint(lHint);
+    if Pos('|', lHint) <> 0 then
+    begin
+      lFollowUpHint := GetLongHint(lHint);
       lDescription := StripBalloonImageIndex(lFollowUpHint);
     end else begin
       lDescription := '';
@@ -1173,7 +1229,7 @@ begin
   begin
     lText := lHintSource.Hint;
   end;
-  lText := HintDisplayText(lText);
+  lText := TAccessibilityEditProtection.SafeHint(aControl, HintDisplayText(lText));
   if (lText = '') or ((fShownHintControl = aControl) and (fShownHintText = lText)) then
   begin
     Exit;

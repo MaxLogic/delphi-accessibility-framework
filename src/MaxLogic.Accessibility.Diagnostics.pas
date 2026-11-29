@@ -54,6 +54,8 @@ type
     SortedChildrenSortCount: Integer;
   end;
 
+  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape);
+
   TAccessibilityProviderHotspotMetrics = record
   public
     Enabled: Boolean;
@@ -114,6 +116,7 @@ type
     ProviderNotificationLastElapsedTicks: Int64;
     ProviderNotificationTotalElapsedTicks: Int64;
     ProviderEventBatchCount: Integer;
+    IdleProbeCounts: array[TAccessibilityIdleProbe] of Integer;
     SupplementalUiaEventCount: Integer;
     SupplementalUiaAutomationEventCount: Integer;
     SupplementalUiaFocusEventCount: Integer;
@@ -184,6 +187,13 @@ type
     class function ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics; static;
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
+    // ABI entry points that invoke adapter or application code log exceptions before returning a failure.
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); static;
+    class procedure CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
+      aPropagateFailure: Boolean = False); static;
+    class function BoundaryFailureCount: NativeUInt; static;
+    class function ProviderCallSucceeded(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
+      aPropagateFailure: Boolean = False): Boolean; static;
     class procedure RecordAgentBridgePipeRequestRead(aByteCount: Integer; aResizeCount: Integer;
       aElapsedTicks: Int64); static;
     class procedure RecordAgentBridgeChildClientOriginProbe; static;
@@ -219,6 +229,7 @@ type
       static;
     class procedure RecordProviderNotification(aElapsedTicks: Int64); static;
     class procedure RecordProviderEventBatch; static;
+    class procedure RecordIdleProbe(aProbe: TAccessibilityIdleProbe); static;
     class procedure RecordSupplementalMsaaEvent(aEvent: Cardinal); static;
     class procedure RecordSupplementalUiaAutomationEvent(aEventId: Integer); static;
     class procedure RecordSupplementalUiaNotificationEvent; static;
@@ -346,6 +357,12 @@ type
     procedure SetMaximumLogBytes(aMaxBytes: Int64);
     function WriterStarted: Boolean;
   end;
+
+type
+  EAccessibilityReportedProviderFailure = class(Exception);
+
+threadvar
+  gBoundaryFailureCount: NativeUInt;
 
 var
   gProviderCallsOffMainThread: Int64;
@@ -945,6 +962,11 @@ begin
     IntToStr(ProviderNotificationLastElapsedTicks) + ',"providerNotificationTotalElapsedTicks":' +
     IntToStr(ProviderNotificationTotalElapsedTicks) + ',"providerEventBatchCount":' +
     IntToStr(ProviderEventBatchCount) + SupplementalEventFanoutToJson(Self) +
+    ',"idleFormMarkerProbeCount":' + IntToStr(IdleProbeCounts[aipFormMarker]) +
+    ',"idleLabelStateProbeCount":' + IntToStr(IdleProbeCounts[aipLabelState]) +
+    ',"idlePropertySnapshotProbeCount":' + IntToStr(IdleProbeCounts[aipPropertySnapshot]) +
+    ',"idleGridNameProbeCount":' + IntToStr(IdleProbeCounts[aipGridName]) +
+    ',"idleGridShapeProbeCount":' + IntToStr(IdleProbeCounts[aipGridShape]) +
     ',"managerHookLookupCount":' + IntToStr(ManagerHookLookupCount) +
     ',"managerHookLookupProbeCount":' + IntToStr(ManagerHookLookupProbeCount) +
     ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +
@@ -1342,6 +1364,76 @@ begin
   end;
 end;
 
+procedure LogBoundaryFailure(const aMessage: string);
+begin
+  OutputDebugString(PChar(aMessage));
+  TAccessibilityDiagnostics.Log(aMessage);
+end;
+
+class function TAccessibilityDiagnostics.BoundaryFailureCount: NativeUInt;
+begin
+  Result := gBoundaryFailureCount;
+end;
+
+class procedure TAccessibilityDiagnostics.CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt;
+  const aOperation: string; aPropagateFailure: Boolean);
+begin
+  if aStatus = E_UNEXPECTED then
+  begin
+    // A nested framework boundary already recorded the original exception on this thread.
+    if gBoundaryFailureCount = aPreviousFailures then
+    begin
+      Inc(gBoundaryFailureCount);
+      try
+        LogBoundaryFailure(aOperation + ' failed: HRESULT $8000FFFF');
+      except
+        // Preserve the HRESULT even if diagnostics fails.
+        OutputDebugString('Accessibility provider failure logging failed.');
+      end;
+    end;
+
+    if aPropagateFailure then
+    begin
+      // Stop fallback processing and let the outer ABI boundary return E_UNEXPECTED.
+      raise EAccessibilityReportedProviderFailure.Create(aOperation + ' returned HRESULT $8000FFFF');
+    end;
+  end;
+end;
+
+class function TAccessibilityDiagnostics.ProviderCallSucceeded(aStatus: HResult; aPreviousFailures: NativeUInt;
+  const aOperation: string; aPropagateFailure: Boolean): Boolean;
+begin
+  if aStatus = E_UNEXPECTED then
+  begin
+    CheckProviderFailure(aStatus, aPreviousFailures, aOperation, aPropagateFailure);
+  end;
+  Result := aStatus = S_OK;
+end;
+
+class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
+var
+  lMessage: string;
+begin
+  if aError is EAccessibilityReportedProviderFailure then
+  begin
+    Exit;
+  end;
+
+  Inc(gBoundaryFailureCount);
+  try
+    lMessage := aBoundary + ' failed';
+    if aError <> nil then
+    begin
+      lMessage := lMessage + ': ' + aError.ClassName;
+      // Application exception messages can contain protected control text.
+    end;
+    LogBoundaryFailure(lMessage);
+  except
+    // A diagnostics failure must not replace the original boundary failure.
+    OutputDebugString('Accessibility boundary exception logging failed.');
+  end;
+end;
+
 class procedure TAccessibilityDiagnostics.RecordMemoPrepareChildren(aLineProbeCount: Integer; aProviderCreatedCount:
   Integer; aElapsedTicks: Int64);
 begin
@@ -1514,6 +1606,24 @@ begin
         gProviderHotspotMetrics.ProviderNotificationLastElapsedTicks := aElapsedTicks;
         Inc(gProviderHotspotMetrics.ProviderNotificationTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
       end;
+    end;
+  finally
+    TMonitor.Exit(gDiagnosticsLock);
+  end;
+end;
+
+class procedure TAccessibilityDiagnostics.RecordIdleProbe(aProbe: TAccessibilityIdleProbe);
+begin
+  if not gProviderHotspotMetricsEnabled then
+  begin
+    Exit;
+  end;
+
+  TMonitor.Enter(gDiagnosticsLock);
+  try
+    if gProviderHotspotMetricsEnabled then
+    begin
+      Inc(gProviderHotspotMetrics.IdleProbeCounts[aProbe]);
     end;
   finally
     TMonitor.Exit(gDiagnosticsLock);

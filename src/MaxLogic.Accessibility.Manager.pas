@@ -48,6 +48,7 @@ type
     class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
     class function InstalledFormCount: Integer; static;
     class function ListMaintenanceWindow: HWND; static;
+    class procedure NotifyGridHeadersChanged(aGrid: TWinControl); static;
     class function ReadHintController: TComponent; static;
     class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
       out aFormHook, aChildHook: TComponent); static;
@@ -320,6 +321,7 @@ type
     fProviderIsGrid: Boolean;
     fProviderIsHostedGrid: Boolean;
     fHostedGridClickInProgress: Boolean;
+    fHostedGridWheelInProgress: Boolean;
     fProviderTracksControlWindow: Boolean;
     fProviderNativeWindowHandleCheckHwnd: HWND;
     fProviderNativeWindowHandleCheckValid: Boolean;
@@ -332,6 +334,7 @@ type
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
     procedure HandleHostedGridClick(var aMessage: TMessage);
+    procedure HandleHostedGridWheel(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -4827,6 +4830,10 @@ begin
       end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
       begin
         HandleHostedGridClick(aMessage);
+      end else if fProviderIsHostedGrid and not fHostedGridClickInProgress and not fHostedGridWheelInProgress and
+        ((aMessage.Msg = WM_MOUSEWHEEL) or (aMessage.Msg = CM_MOUSEWHEEL)) and OwnsFocusWindow(GetFocus) then
+      begin
+        HandleHostedGridWheel(aMessage);
       end else begin
         HandleActiveWindowMessage(aMessage);
       end;
@@ -4892,6 +4899,48 @@ begin
       end;
     except
       // Preserve the original mouse-handler exception if provider publication also fails.
+      if lCompleted then
+      begin
+        raise;
+      end;
+    end;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleHostedGridWheel(var aMessage: TMessage);
+var
+  lCompleted: Boolean;
+  lPreviousRow: Integer;
+begin
+  if not (fControl is TStringGrid) then
+  begin
+    HandleActiveWindowMessage(aMessage);
+    Exit;
+  end;
+
+  lPreviousRow := TStringGrid(fControl).Row;
+  InitializeGridCellTracking;
+  lCompleted := False;
+  // A Win32 wheel message can forward to CM_MOUSEWHEEL and send nested selection notifications.
+  fHostedGridWheelInProgress := True;
+  try
+    HandleActiveWindowMessage(aMessage);
+    lCompleted := True;
+  finally
+    fHostedGridWheelInProgress := False;
+    try
+      if not fPassive and (fControl is TStringGrid) and OwnsFocusWindow(GetFocus) and
+        (TStringGrid(fControl).Row <> lPreviousRow) then
+      begin
+        TAccessibilityProviderEvents.BeginEventBatch;
+        try
+          MaybeRaiseGridFocusChanged(TAccessibilityProviderEvents.ClientsAreListening(fApi));
+        finally
+          TAccessibilityProviderEvents.EndEventBatch;
+        end;
+      end;
+    except
+      // Preserve the original wheel-handler exception if provider publication also fails.
       if lCompleted then
       begin
         raise;
@@ -5064,12 +5113,12 @@ begin
   end;
   lIsGridNavigationMessage := fProviderIsGrid and (aMessage.Msg = WM_KEYDOWN) and
     IsGridNavigationKey(aMessage.WParam);
-  if lIsGridNavigationMessage and CanPublishStringGridFocus then
+  if lIsGridNavigationMessage and not fHostedGridWheelInProgress and CanPublishStringGridFocus then
   begin
     // Programmatic Row and Col changes can precede the next keyboard message.
     InitializeGridCellTracking;
   end;
-  lIsGridFocusChangeMessage := not fHostedGridClickInProgress and
+  lIsGridFocusChangeMessage := not fHostedGridClickInProgress and not fHostedGridWheelInProgress and
     (lIsGridNavigationMessage or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)));
   lListBoxSelectionMayChange := (fControl is TCustomListBox) and
     ListBoxMessageMayChangeSelection(aMessage);
@@ -6506,6 +6555,36 @@ begin
   if TryGetManagerState(lState) then
   begin
     Result := lState.fMaintenanceWindow;
+  end;
+end;
+
+class procedure TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid: TWinControl);
+var
+  lFormHook: TAccessibilityFormWindowHook;
+  lHook: TAccessibilityControlWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+  lNode: IAccessibilityProviderNodeInternal;
+  lProvider: IRawElementProviderSimple;
+begin
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(GetParentForm(aGrid));
+  if lMarker = nil then
+  begin
+    Exit;
+  end;
+
+  lFormHook := lMarker.fHook;
+  if (lFormHook = nil) or not lFormHook.fChildHooksByControl.TryGetValue(Pointer(aGrid), lHook) or
+    (lHook = nil) or lHook.fPassive or (lHook.fControl <> aGrid) then
+  begin
+    Exit;
+  end;
+
+  lProvider := lHook.fProvider;
+  if Supports(lProvider, IAccessibilityProviderNodeInternal, lNode) and
+    (lNode.ProviderObject is TAccessibilityGridTableProvider) then
+  begin
+    TAccessibilityProviderEvents.RaiseStructureChanged(lProvider,
+      StructureChangeType_ChildrenInvalidated, [], lHook.fApi); //PALOFF WARN44 event result is non-actionable
   end;
 end;
 

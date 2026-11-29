@@ -3,12 +3,14 @@ unit MaxLogic.Accessibility.TmsAdvStringGridAdapters;
 interface
 
 uses
+  AdvGrid,
   MaxLogic.Accessibility.Scanner;
 
 type
   TAccessibilityTmsAdvStringGridAdapters = record
   public
     class procedure RegisterAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
+    class procedure SetGridHeadersFromNative(aGrid: TAdvStringGrid); static;
   end;
 
 implementation
@@ -17,7 +19,7 @@ uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids,
-  AdvGrid, AdvHTML,
+  AdvHTML,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
@@ -54,13 +56,11 @@ type
 
   TAccessibilityAdvStringGridProvider = class;
 
-  TAccessibilityAdvStringGridCellProvider = class(TAccessibilityProviderNode, IGridItemProvider,
+  TAccessibilityAdvStringGridCellProvider = class(TAccessibilityGridTableItemProvider, IGridItemProvider,
     ISelectionItemProvider)
   private
-    fCol: Integer;
     fGrid: TAdvStringGrid;
     fGridProvider: TAccessibilityAdvStringGridProvider;
-    fRow: Integer;
     function CellText: string;
     function IsVisibleCell: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
@@ -90,7 +90,7 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityAdvStringGridProvider = class(TAccessibilityHostedFragmentRoot, IAccessibilityVclControlProviderInfo,
+  TAccessibilityAdvStringGridProvider = class(TAccessibilityGridTableProvider, IAccessibilityVclControlProviderInfo,
     IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
   private
     fCells: TDictionary<Int64, IAccessibilityProviderNode>;
@@ -152,6 +152,10 @@ type
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
+    function HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer; override;
+    function HeaderLogicalCell(aCol, aRow: Integer): TPoint; override;
+    function HeaderRepresentative(aCol, aRow: Integer): TPoint; override;
+    function HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode; override;
     procedure PrepareChildrenForNavigation; override;
   public
     constructor Create(aGrid: TAdvStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
@@ -461,12 +465,9 @@ constructor TAccessibilityAdvStringGridCellProvider.Create(aGridProvider: TAcces
   aGrid: TAdvStringGrid; aCol: Integer; aRow: Integer; const aRuntimeId: array of Integer;
   const aApi: IAccessibilityUiaApi);
 begin
-  inherited CreateNode(aRuntimeId, 0, aApi, aGrid);
+  inherited CreateTableItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
   fGridProvider := aGridProvider;
   fGrid := aGrid;
-  fCol := aCol;
-  fRow := aRow;
-  SetProperty(UIA_ControlTypePropertyId, UIA_DataItemControlTypeId);
   SetProperty(UIA_ClassNamePropertyId, 'TAdvStringGridCell');
   SetProperty(UIA_HelpTextPropertyId, '');
 end;
@@ -513,6 +514,7 @@ begin
   begin
     Exit(Self as ISelectionItemProvider);
   end;
+  Result := inherited DoGetPatternProvider(aPatternId);
 end;
 
 function TAccessibilityAdvStringGridCellProvider.DoSetFocus: HResult;
@@ -1072,7 +1074,7 @@ constructor TAccessibilityAdvStringGridProvider.Create(aGrid: TAdvStringGrid; aR
 var
   lTextInfo: TAccessibilityTextInfo;
 begin
-  inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  inherited CreateTableRoot(aGrid, aRuntimeId, aApi);
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;
   fHelpText := aHelpText;
@@ -1105,7 +1107,8 @@ begin
   Result := (fPreparedHandle = fGrid.Handle) and (fPreparedClientWidth = fGrid.ClientWidth) and
     (fPreparedClientHeight = fGrid.ClientHeight) and (fPreparedColCount = fGrid.ColCount) and
     (fPreparedRowCount = fGrid.RowCount) and (fPreparedFixedCols = fGrid.FixedCols) and
-    (fPreparedFixedRows = fGrid.FixedRows) and (fPreparedLeftCol = fGrid.LeftCol) and
+    (fPreparedFixedRows = fGrid.FixedRows) and
+    (fPreparedLeftCol = fGrid.LeftCol) and
     (fPreparedTopRow = fGrid.TopRow) and (fPreparedVisibleColCount = fGrid.VisibleColCount) and
     (fPreparedVisibleRowCount = fGrid.VisibleRowCount);
 end;
@@ -1227,6 +1230,45 @@ begin
   if aPatternId = UIA_SelectionPatternId then
   begin
     Exit(Self as ISelectionProvider);
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityAdvStringGridProvider.HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer;
+begin
+  Result := -1;
+  if aAxis = TGridHeaderAxis.ghaColumn then
+  begin
+    if not fGrid.IsHiddenRow(aIndex) then
+    begin
+      Result := fGrid.DisplRowIndex(aIndex);
+    end;
+  end else if not fGrid.IsHiddenColumn(aIndex) then
+  begin
+    Result := fGrid.DisplColIndex(aIndex);
+  end;
+end;
+
+function TAccessibilityAdvStringGridProvider.HeaderLogicalCell(aCol, aRow: Integer): TPoint;
+begin
+  Result := MergeBaseCell(aCol, aRow);
+end;
+
+function TAccessibilityAdvStringGridProvider.HeaderRepresentative(aCol, aRow: Integer): TPoint;
+begin
+  Result := NormalizedCell(aCol, aRow);
+end;
+
+function TAccessibilityAdvStringGridProvider.HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode;
+begin
+  Result := nil;
+  if IsVisibleCell(aCol, aRow) then
+  begin
+    Result := CellProvider(aCol, aRow);
+    if Result = nil then
+    begin
+      Result := EnsureCellProvider(aCol, aRow);
+    end;
   end;
 end;
 
@@ -2170,6 +2212,26 @@ begin
   fPreparedVisibleColCount := fGrid.VisibleColCount;
   fPreparedVisibleRowCount := fGrid.VisibleRowCount;
   fPreparedValid := True;
+end;
+
+class procedure TAccessibilityTmsAdvStringGridAdapters.SetGridHeadersFromNative(aGrid: TAdvStringGrid);
+var
+  lColumnIndices: TArray<Integer>;
+  lRowIndices: TArray<Integer>;
+begin
+  if aGrid = nil then
+  begin
+    raise EArgumentNilException.Create('Grid must not be nil.');
+  end;
+  if (aGrid.FixedRows > 0) and (aGrid.ColumnHeaders.Count > 0) then
+  begin
+    lRowIndices := [0];
+  end;
+  if (aGrid.FixedCols > 0) and (aGrid.RowHeaders.Count > 0) then
+  begin
+    lColumnIndices := [0];
+  end;
+  TAccessibilityVclAdapters.SetGridHeaders(aGrid, lRowIndices, lColumnIndices);
 end;
 
 class procedure TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(

@@ -256,13 +256,15 @@ type
       const aAnnotator: IAccessibilityNativeNameAnnotator);
     procedure ClearNativeLabelNames;
     function ControlIsHooked(aControl: TWinControl): Boolean;
+    function TryGetLiveControlHook(aControl: TWinControl; out aHook: TAccessibilityControlWindowHook): Boolean;
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
     procedure DisconnectProvider;
     procedure HookChildProviderWindows;
     procedure HookControlWindow(aControl: TWinControl; const aProvider: IRawElementProviderSimple;
-      aPreserveNativeWindowAccessibility: Boolean);
+      aPreserveNativeWindowAccessibility: Boolean; aDirectGridEditor: Boolean = False);
+    function HookGridEditor(aControl: TWinControl): Boolean;
     procedure HookMissingWindowControls(aParent: TWinControl);
     procedure HookProviderWindow(const aProvider: IRawElementProviderSimple);
     procedure HookRadioGroupButtonWindows(aRadioGroup: TRadioGroup; const aProvider: IRawElementProviderSimple);
@@ -319,6 +321,10 @@ type
     fPreserveNativeWindowAccessibility: Boolean;
     fProvider: IRawElementProviderSimple;
     fProviderIsGrid: Boolean;
+    fDirectGridEditor: Boolean;
+    fGridEditorLoadedCell: TPoint;
+    fGridEditorReplacementCell: TPoint;
+    fGridEditorLoadedMasked: Boolean;
     fProviderIsHostedGrid: Boolean;
     fHostedGridClickInProgress: Boolean;
     fHostedGridWheelInProgress: Boolean;
@@ -333,6 +339,9 @@ type
     fUiaProviderReturned: Boolean;
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
+    procedure HandleGridEditorWindowMessage(var aMessage: TMessage);
+    function CurrentGridEditorCell: TPoint;
+    procedure RememberGridEditorLoad(const aCell: TPoint);
     procedure HandleHostedGridClick(var aMessage: TMessage);
     procedure HandleHostedGridWheel(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
@@ -368,7 +377,8 @@ type
     class procedure ReleaseRetainedHooks; static;
     constructor Create(aControl: TWinControl; const aProvider: IRawElementProviderSimple;
       const aApi: IAccessibilityUiaApi; const aRootProvider: IRawElementProviderSimple;
-      aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook); reintroduce;
+      aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook;
+      aDirectGridEditor: Boolean = False); reintroduce;
     destructor Destroy; override;
     procedure WindowProc(var aMessage: TMessage);
   end;
@@ -2920,9 +2930,18 @@ end;
 function TAccessibilityFormWindowHook.ControlIsHooked(aControl: TWinControl): Boolean;
 var
   lHook: TAccessibilityControlWindowHook;
+begin
+  Result := TryGetLiveControlHook(aControl, lHook);
+end;
+
+function TAccessibilityFormWindowHook.TryGetLiveControlHook(aControl: TWinControl;
+  out aHook: TAccessibilityControlWindowHook): Boolean;
+var
+  lHook: TAccessibilityControlWindowHook;
   lProbeCount: Integer;
 begin
   Result := False;
+  aHook := nil;
   lProbeCount := 0;
   if aControl = nil then
   begin
@@ -2934,7 +2953,10 @@ begin
     lHook := nil;
     Result := fChildHooksByControl.TryGetValue(Pointer(aControl), lHook) and (lHook <> nil) and
       (lHook.fControl = aControl);
-    if (not Result) and (lHook <> nil) then
+    if Result then
+    begin
+      aHook := lHook;
+    end else if lHook <> nil then
     begin
       fChildHooksByControl.Remove(Pointer(aControl));
     end;
@@ -2953,7 +2975,7 @@ begin
 end;
 
 procedure TAccessibilityFormWindowHook.HookControlWindow(aControl: TWinControl;
-  const aProvider: IRawElementProviderSimple; aPreserveNativeWindowAccessibility: Boolean);
+  const aProvider: IRawElementProviderSimple; aPreserveNativeWindowAccessibility, aDirectGridEditor: Boolean);
 var
   lHook: TAccessibilityControlWindowHook;
 begin
@@ -2963,9 +2985,19 @@ begin
   end;
 
   lHook := TAccessibilityControlWindowHook.Create(aControl, aProvider, fApi, fProvider.RawElementProvider,
-    aPreserveNativeWindowAccessibility, Self);
+    aPreserveNativeWindowAccessibility, Self, aDirectGridEditor);
   fChildHooks.Add(lHook);
   fChildHooksByControl.AddOrSetValue(lHook.fControlKey, lHook);
+end;
+
+function TAccessibilityFormWindowHook.HookGridEditor(aControl: TWinControl): Boolean;
+begin
+  Result := (aControl is TInplaceEdit) and TAccessibilityGridText.IsTmsInplaceEditor(aControl as TInplaceEdit);
+  if Result and not ControlIsHooked(aControl) then
+  begin
+    // A retained native edit object would expose the next password cell when TMS reuses this HWND.
+    HookControlWindow(aControl, nil, False, True);
+  end;
 end;
 
 procedure TAccessibilityFormWindowHook.HookMissingWindowControls(aParent: TWinControl);
@@ -2989,7 +3021,7 @@ begin
       begin
         HookRadioGroupButtonWindows(TRadioGroup(lWinControl), fProvider.RawElementProvider);
       end;
-      if ShouldHookMissingWindowControl(lWinControl) then
+      if not HookGridEditor(lWinControl) and ShouldHookMissingWindowControl(lWinControl) then
       begin
         HookControlWindow(lWinControl, fProvider.RawElementProvider, False);
       end;
@@ -4164,7 +4196,8 @@ end;
 constructor TAccessibilityControlWindowHook.Create(aControl: TWinControl;
   const aProvider: IRawElementProviderSimple; const aApi: IAccessibilityUiaApi;
   const aRootProvider: IRawElementProviderSimple;
-  aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook);
+  aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook;
+  aDirectGridEditor: Boolean);
 var
   lProviderNode: IAccessibilityProviderNodeInternal;
   lProviderObject: TObject;
@@ -4192,6 +4225,9 @@ begin
       (TAccessibilityProviderNodeAccess(lProviderObject).NativeWindowOwner = aControl);
   end;
   fRootProvider := aRootProvider;
+  fDirectGridEditor := aDirectGridEditor;
+  fGridEditorLoadedCell := Point(-1, -1);
+  fGridEditorReplacementCell := fGridEditorLoadedCell;
   fPreserveNativeWindowAccessibility := aPreserveNativeWindowAccessibility;
   fOriginalWindowProc := aControl.WindowProc;
   InitializeGridCellTracking;
@@ -4618,7 +4654,26 @@ begin
 end;
 
 function TAccessibilityControlWindowHook.Passivate: Boolean;
+var
+  lEditorNode: IAccessibilityProviderNode;
+  lHwnd: HWND;
 begin
+  if fDirectGridEditor and Supports(fProvider, IAccessibilityProviderNode, lEditorNode) then
+  begin
+    lHwnd := ProviderNativeWindowHandle(fProvider);
+    // Retire the standalone provider before a client can re-enter during release.
+    fPassive := True;
+    Inc(fDispatchDepth);
+    try
+      lEditorNode.Disconnect;
+      if fUiaProviderReturned then
+      begin
+        ReleaseUiaProviderWindowMapping(fApi, lHwnd);
+      end;
+    finally
+      Dec(fDispatchDepth);
+    end;
+  end;
   fUiaProviderReturned := False;
   fMsaaAccessible := nil;
   fHoverCache.Clear;
@@ -4858,10 +4913,18 @@ end;
 
 procedure TAccessibilityControlWindowHook.WindowProc(var aMessage: TMessage);
 var
+  lFirstGridEditorQuery: Boolean;
   lNativeListChange: Boolean;
+  lProvider: IRawElementProviderSimple;
   lState: TAccessibilityManagerState;
 begin
+  lFirstGridEditorQuery := False;
   try
+    if aMessage.Msg = WM_GETOBJECT then
+    begin
+      lProvider := fProvider;
+      lFirstGridEditorQuery := fDirectGridEditor and (lProvider = nil);
+    end;
     Inc(fDispatchDepth);
     lNativeListChange := False;
     try
@@ -4879,6 +4942,9 @@ begin
       if fPassive then
       begin
         fOriginalWindowProc(aMessage);
+      end else if fDirectGridEditor then
+      begin
+        HandleGridEditorWindowMessage(aMessage);
       end else if fProviderIsHostedGrid and (aMessage.Msg = WM_LBUTTONDOWN) and not fHostedGridClickInProgress then
       begin
         HandleHostedGridClick(aMessage);
@@ -4908,7 +4974,12 @@ begin
       raise;
     end;
     // The accessibility window message cannot propagate a Delphi exception to Windows.
-    TAccessibilityDiagnostics.LogBoundaryException('Control WM_GETOBJECT', ExceptObject);
+    if lFirstGridEditorQuery and not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      TAccessibilityDiagnostics.LogBoundaryException('Grid editor WM_GETOBJECT', ExceptObject, True);
+    end else begin
+      LogProviderBoundaryException(lProvider, 'Control WM_GETOBJECT', ExceptObject);
+    end;
     aMessage.Result := 0;
   end;
 end;
@@ -4997,6 +5068,146 @@ begin
       begin
         raise;
       end;
+    end;
+  end;
+end;
+
+function TAccessibilityControlWindowHook.CurrentGridEditorCell: TPoint;
+var
+  lGrid: TStringGrid;
+begin
+  Result := Point(-1, -1);
+  if (fControl <> nil) and (fControl.Parent is TStringGrid) then
+  begin
+    lGrid := fControl.Parent as TStringGrid;
+    if lGrid.EditorMode then
+    begin
+      Result := Point(TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col), lGrid.Row);
+    end;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.RememberGridEditorLoad(const aCell: TPoint);
+var
+  lGrid: TStringGrid;
+  lWasMasked: Boolean;
+begin
+  if (aCell.X < 0) or (aCell.Y < 0) or (fControl = nil) or not (fControl.Parent is TStringGrid) then
+  begin
+    Exit;
+  end;
+  lGrid := fControl.Parent as TStringGrid;
+  lWasMasked := True;
+  try
+    lWasMasked := TAccessibilityGridText.CellIsMasked(lGrid, aCell.X, aCell.Y);
+  except
+    // A failing application password rule cannot certify the loaded text as ordinary.
+    TAccessibilityDiagnostics.LogBoundaryException('Grid editor text load', ExceptObject, True);
+  end;
+  if CurrentGridEditorCell = aCell then
+  begin
+    fGridEditorLoadedCell := aCell;
+    fGridEditorLoadedMasked := lWasMasked;
+  end;
+end;
+
+function GridEditorLoadedTextState(aEditor: TInplaceEdit): TAccessibilityInplaceEditorTextState;
+var
+  lHook: TAccessibilityControlWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  Result := ietsUnavailable;
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(GetParentForm(aEditor));
+  if (lMarker = nil) or (lMarker.fHook = nil) or
+    not lMarker.fHook.TryGetLiveControlHook(aEditor, lHook) or
+    not lHook.fDirectGridEditor or lHook.fPassive or (lHook.fGridEditorLoadedCell.X < 0) or
+    (lHook.fGridEditorLoadedCell <> lHook.CurrentGridEditorCell) then
+  begin
+    Exit;
+  end;
+  if lHook.fGridEditorLoadedMasked then
+  begin
+    Result := ietsMasked;
+  end else begin
+    Result := ietsOrdinary;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleGridEditorWindowMessage(var aMessage: TMessage);
+var
+  lCell: TPoint;
+  lHwnd: HWND;
+  lReplacementCell: TPoint;
+  lResult: Winapi.Windows.LRESULT;
+  lShowEditor: Boolean;
+begin
+  lHwnd := 0;
+  if fControl.HandleAllocated and (aMessage.Msg = WM_GETOBJECT) and
+    (GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) or GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT)) then
+  begin
+    lHwnd := fControl.Handle;
+    if fProvider = nil then
+    begin
+      fProvider := TAccessibilityVclAdapters.CreateTmsInplaceEditorProvider(fControl as TInplaceEdit, fApi);
+    end;
+    RefreshProviderNativeWindowHandle(fProvider, lHwnd);
+    if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) and
+      TAccessibilityProviderWindowMessages.TryHandleGetObject(lHwnd, aMessage.WParam,
+        aMessage.LParam, fProvider, fApi, lResult) then
+    begin
+      fUiaProviderReturned := True;
+      aMessage.Result := lResult;
+      Exit;
+    end;
+    if GetObjectIdMatches(aMessage.LParam, OBJID_CLIENT) and
+      TAccessibilityMsaaBridge.TryHandleGetObject(aMessage.WParam, aMessage.LParam, fProvider, fMsaaAccessible,
+      lResult) then
+    begin
+      aMessage.Result := lResult;
+      Exit;
+    end;
+  end else if (aMessage.Msg = WM_DESTROY) and fUiaProviderReturned and fControl.HandleAllocated then
+  begin
+    lHwnd := fControl.Handle;
+  end;
+  lCell := Point(-1, -1);
+  lShowEditor := (aMessage.Msg = WM_WINDOWPOSCHANGED) and (aMessage.LParam <> 0) and
+    ((PWindowPos(aMessage.LParam).flags and SWP_SHOWWINDOW) <> 0);
+  if (aMessage.Msg = WM_SETTEXT) or lShowEditor then
+  begin
+    lCell := CurrentGridEditorCell;
+  end;
+  try
+    fOriginalWindowProc(aMessage);
+    if aMessage.Msg = WM_SETTEXT then
+    begin
+      fGridEditorReplacementCell := Point(-1, -1);
+      if (aMessage.Result <> 0) and (lCell.X >= 0) and (lCell = CurrentGridEditorCell) and
+        (lCell <> fGridEditorLoadedCell) then
+      begin
+        fGridEditorReplacementCell := lCell;
+      end;
+    end else if lShowEditor then
+    begin
+      lReplacementCell := fGridEditorReplacementCell;
+      fGridEditorReplacementCell := Point(-1, -1);
+      // VCL UpdateEdit reloads the buffer before moving and showing the editor.
+      // With an empty buffer, UpdateContents can avoid sending WM_SETTEXT entirely.
+      if (lCell.X >= 0) and (lCell = CurrentGridEditorCell) and (lCell <> fGridEditorLoadedCell) and
+        ((lReplacementCell = lCell) or (fControl.HandleAllocated and (GetWindowTextLength(fControl.Handle) = 0))) then
+      begin
+        RememberGridEditorLoad(lCell);
+      end;
+    end;
+  finally
+    if (aMessage.Msg = WM_DESTROY) and (lHwnd <> 0) then
+    begin
+      fUiaProviderReturned := False;
+      ReleaseUiaProviderWindowMapping(fApi, lHwnd);
+    end;
+    if aMessage.Msg = WM_NCDESTROY then
+    begin
+      RefreshProviderNativeWindowHandle(fProvider, 0);
     end;
   end;
 end;
@@ -5233,6 +5444,11 @@ begin
     begin
       NotifyListBoxSelectionMayHaveChanged;
     end;
+  end;
+  if fProviderIsGrid and (fFormHook <> nil) and (aMessage.Msg = CM_CONTROLCHANGE) and
+    (aMessage.LParam <> 0) and (TCMControlChange(aMessage).Control is TInplaceEdit) then
+  begin
+    fFormHook.HookGridEditor(TCMControlChange(aMessage).Control as TInplaceEdit); //PALOFF WARN44 insert notification
   end;
   if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and (fFormHook <> nil) then
   begin
@@ -6772,8 +6988,10 @@ end;
 
 initialization
   gManagerState := TAccessibilityManagerState.Create;
+  TAccessibilityEditProtection.RegisterInplaceEditorLoadedText(GridEditorLoadedTextState);
 
 finalization
+  TAccessibilityEditProtection.RegisterInplaceEditorLoadedText(nil);
   gManagerFinalized := True;
   try
     TAccessibilityVclInvokeDispatch.FinalizeDispatch;

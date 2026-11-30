@@ -30,6 +30,39 @@ type
     [Test]
     [Category('AdvStringGridAccessibility,Grid,A11Y202')]
     procedure DeclaredMergedHeadersUseVisibleRepresentativesAndRedactText;
+    [TestCase('Default password editor', '0')]
+    [TestCase('Cell password editor', '1')]
+    [TestCase('Column password editor', '2')]
+    [TestCase('Column password display', '3')]
+    [TestCase('Cell password display', '4')]
+    [TestCase('Ordinary cell with password character configured', '5')]
+    [TestCase('Embedded password control', '6')]
+    [Category('AdvStringGridAccessibility,A11y190Matrix,A11y190Grid')]
+    procedure PasswordCellDisclosureMatrix(aShape: Integer);
+    [TestCase('Hidden column before - VCL', '0,False')]
+    [TestCase('Hidden column before - TMS', '0,True')]
+    [TestCase('Hidden column after - VCL', '1,False')]
+    [TestCase('Hidden column after - TMS', '1,True')]
+    [TestCase('Moved column - VCL', '2,False')]
+    [TestCase('Moved column - TMS', '2,True')]
+    [TestCase('Hidden row before - VCL', '3,False')]
+    [TestCase('Hidden row before - TMS', '3,True')]
+    [TestCase('Merged across password column - VCL', '4,False')]
+    [TestCase('Merged across password column - TMS', '4,True')]
+    [TestCase('Fixed column - VCL', '5,False')]
+    [TestCase('Fixed column - TMS', '5,True')]
+    [Category('AdvStringGridAccessibility,A11y190Matrix,A11y190Grid')]
+    procedure PasswordCellCoordinatesFollowStoredText(aShape: Integer; aUseTmsProvider: Boolean);
+    [TestCase('VCLCombo', 'False,0')]
+    [TestCase('VCLCheckBox', 'False,1')]
+    [TestCase('VCLDate', 'False,2')]
+    [TestCase('VCLSpin', 'False,3')]
+    [TestCase('TMSCombo', 'True,0')]
+    [TestCase('TMSCheckBox', 'True,1')]
+    [TestCase('TMSDate', 'True,2')]
+    [TestCase('TMSSpin', 'True,3')]
+    [Category('AdvStringGridAccessibility,A11y190Matrix,A11y190Grid')]
+    procedure DisplayPasswordCellProtectsInplaceEditor(aUseTmsProvider: Boolean; aOtherIndex: Integer);
     [Category('AdvStringGridAccessibility,A11Y198')]
     [TestCase('Accepted', 'False')]
     [TestCase('Vetoed', 'True')]
@@ -113,15 +146,19 @@ type
 implementation
 
 uses
-  System.IOUtils, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.Windows,
+  System.Classes, System.IOUtils, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
-  AdvGrid, DUnitX.Assert,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
+  AdvCGrid, AdvGrid, AdvObj, DUnitX.Assert,
+  MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
 type
+  TAdvColumnGridDescendant = class(TAdvColumnGrid);
+  TAdvGridAccess = class(TAdvStringGrid);
+
   TAdvGridSelectionProbe = class
   private
     fAttempts: TArray<TPoint>;
@@ -150,16 +187,26 @@ type
     procedure SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
   end;
 
+  TAdvStringGridClass = class of TAdvStringGrid;
+
   TAdvGridPasswordProbe = class
   public
+    MaskedColumn: Integer;
+    MaskedRow: Integer;
+    procedure MaskStoredCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+    procedure GetEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
     procedure IsPasswordCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
     procedure IsPasswordHeader(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+    procedure MixedEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
   end;
 
   IAdvStringGridTestUiaApi = interface(IAccessibilityUiaApi)
     ['{4B10309B-F6EA-4896-B1D0-8C728D163DDE}']
     function DisconnectCalls: Integer;
     function GridEventCount: Integer;
+    function LastDirectProvider: IRawElementProviderSimple;
+    function PropertyEventContains(const aText: string): Boolean;
+    procedure ClearPropertyEventText;
   end;
 
   TAdvStringGridTestUiaApi = class(TInterfacedObject, IAdvStringGridTestUiaApi)
@@ -167,11 +214,17 @@ type
     fDisconnectCalls: Integer;
     fGridEventCount: Integer;
     fListen: Boolean;
+    fCaptureDirect: Boolean;
+    fLastDirectProvider: IRawElementProviderSimple;
+    fPropertyEventText: string;
   public
-    constructor Create(aListen: Boolean = False);
+    constructor Create(aListen: Boolean = False; aCaptureDirect: Boolean = False);
     function ClientsAreListening: Boolean;
     function DisconnectCalls: Integer;
     function GridEventCount: Integer;
+    function LastDirectProvider: IRawElementProviderSimple;
+    function PropertyEventContains(const aText: string): Boolean;
+    procedure ClearPropertyEventText;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
@@ -222,10 +275,11 @@ begin
   fCalls := fCalls + [Format('select %d,%d', [aCol, aRow])];
 end;
 
-constructor TAdvStringGridTestUiaApi.Create(aListen: Boolean);
+constructor TAdvStringGridTestUiaApi.Create(aListen, aCaptureDirect: Boolean);
 begin
   inherited Create;
   fListen := aListen;
+  fCaptureDirect := aCaptureDirect;
 end;
 
 procedure TGridSelectionFailure.SelectCell(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
@@ -263,7 +317,20 @@ end;
 
 function TAdvStringGridTestUiaApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
+var
+  lValue: OleVariant;
 begin
+  if fCaptureDirect and (aProvider <> nil) then
+  begin
+    if (aProvider.GetPropertyValue(UIA_NamePropertyId, lValue) = S_OK) and VarIsStr(lValue) then
+    begin
+      fPropertyEventText := fPropertyEventText + sLineBreak + VarToStr(lValue);
+    end;
+    if (aProvider.GetPropertyValue(UIA_ValueValuePropertyId, lValue) = S_OK) and VarIsStr(lValue) then
+    begin
+      fPropertyEventText := fPropertyEventText + sLineBreak + VarToStr(lValue);
+    end;
+  end;
   if (aEventId = UIA_AutomationFocusChangedEventId) or (aEventId = UIA_SelectionItem_ElementSelectedEventId) then
   begin
     Inc(fGridEventCount);
@@ -274,6 +341,17 @@ end;
 function TAdvStringGridTestUiaApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
 begin
+  if fCaptureDirect then
+  begin
+    if VarIsStr(aOldValue) then
+    begin
+      fPropertyEventText := fPropertyEventText + sLineBreak + VarToStr(aOldValue);
+    end;
+    if VarIsStr(aNewValue) then
+    begin
+      fPropertyEventText := fPropertyEventText + sLineBreak + VarToStr(aNewValue);
+    end;
+  end;
   Result := S_OK;
 end;
 
@@ -281,6 +359,10 @@ function TAdvStringGridTestUiaApi.RaiseNotification(const aProvider: IRawElement
   aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
   const aActivityId: WideString): HRESULT;
 begin
+  if fCaptureDirect then
+  begin
+    fPropertyEventText := fPropertyEventText + sLineBreak + aDisplayString;
+  end;
   Result := S_OK;
 end;
 
@@ -294,6 +376,26 @@ function TAdvStringGridTestUiaApi.ReturnRawElementProvider(aHwnd: HWND; aWParam:
   const aProvider: IRawElementProviderSimple): LRESULT;
 begin
   Result := 0;
+  if fCaptureDirect and (aProvider <> nil) then
+  begin
+    fLastDirectProvider := aProvider;
+    Result := 1;
+  end;
+end;
+
+function TAdvStringGridTestUiaApi.LastDirectProvider: IRawElementProviderSimple;
+begin
+  Result := fLastDirectProvider;
+end;
+
+function TAdvStringGridTestUiaApi.PropertyEventContains(const aText: string): Boolean;
+begin
+  Result := fPropertyEventText.Contains(aText);
+end;
+
+procedure TAdvStringGridTestUiaApi.ClearPropertyEventText;
+begin
+  fPropertyEventText := '';
 end;
 
 function ScaleValue(aValue: Integer): Integer;
@@ -306,15 +408,22 @@ begin
   Result := aControl.ClientToScreen(Point(aControl.Width div 2, aControl.Height div 2));
 end;
 
-procedure CreateAdvGridFixture(out aForm: TForm; out aGrid: TAdvStringGrid);
+procedure CreateAdvGridFixture(out aForm: TForm; out aGrid: TAdvStringGrid;
+  aGridClass: TAdvStringGridClass = nil);
 var
   lCol: Integer;
+  lGridClass: TAdvStringGridClass;
   lRow: Integer;
 begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(440), ScaleValue(280));
 
-  aGrid := TAdvStringGrid.Create(aForm);
+  lGridClass := aGridClass;
+  if lGridClass = nil then
+  begin
+    lGridClass := TAdvStringGrid;
+  end;
+  aGrid := lGridClass.Create(aForm);
   aGrid.Name := 'AdvOrdersGrid';
   aGrid.Parent := aForm;
   aGrid.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(280), ScaleValue(135));
@@ -1699,6 +1808,527 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
     lProbe.Free;
+  end;
+end;
+
+procedure TAdvGridPasswordProbe.GetEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
+begin
+  if (aCol = 1) and (aRow = 1) then
+  begin
+    aEditor := edPassword;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.PasswordCellDisclosureMatrix(aShape: Integer);
+const
+  cSecret = 'synthetic-grid-cell-password';
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lColumnGrid: TAdvColumnGrid;
+  lDisclose: Boolean;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lMasked: Boolean;
+  lProbe: TAdvGridPasswordProbe;
+  lProvider: IAccessibilityProviderNode;
+  lText: WideString;
+  lValue: OleVariant;
+  lValueProvider: IValueProvider;
+
+  procedure CheckMap(const aCommand: string; aHasSecret, aOptIn: Boolean);
+  var
+    lRequest: string;
+    lResponse: string;
+  begin
+    lRequest := '{"cmd":"' + aCommand + '","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    if aOptIn then
+    begin
+      lRequest := lRequest + ',"includeMaskedText":true';
+    end;
+    lResponse := TAccessibilityAgentBridge.Execute(lRequest + '}');
+    Assert.Contains(lResponse, '"ok":true');
+    Assert.AreEqual(aHasSecret, lResponse.Contains(cSecret), aCommand + ' disclosure');
+  end;
+
+begin
+  if aShape in [2, 3] then
+  begin
+    CreateAdvGridFixture(lForm, lGrid, TAdvColumnGridDescendant);
+  end else begin
+    CreateAdvGridFixture(lForm, lGrid);
+  end;
+  lProbe := TAdvGridPasswordProbe.Create;
+  try
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lGrid.Cells[1, 1] := cSecret;
+    lGrid.PasswordChar := '#';
+    case aShape of
+      0: lGrid.DefaultEditor := edPassword;
+      1: lGrid.OnGetEditorType := lProbe.GetEditorType;
+      2, 3:
+        begin
+          lColumnGrid := lGrid as TAdvColumnGrid;
+          while lColumnGrid.Columns.Count < lGrid.ColCount do
+          begin
+            lColumnGrid.Columns.Add;
+          end;
+          lGrid.FloatFormat := '0.00';
+          lColumnGrid.Columns[1].FloatFormat := '0.000';
+          if aShape = 2 then
+          begin
+            lColumnGrid.Columns[1].Editor := edPassword;
+          end else begin
+            lColumnGrid.Columns[1].Password := True;
+          end;
+        end;
+      4: lGrid.OnIsPasswordCell := lProbe.IsPasswordCell;
+      6: lGrid.Cells[1, 1] := '<CONTROL TYPE="PASSWORD" ID="entry" VALUE="' + cSecret + '">';
+    end;
+    lMasked := aShape <> 5;
+    lDisclose := not lMasked or TAccessibilityEditProtection.ProcessAllowsReadback;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.AreEqual(lDisclose, ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId).Contains(cSecret),
+      'UIA Name disclosure');
+    Assert.AreEqual(lMasked, ProviderIntProperty(FragmentFromSimple(lCell), UIA_IsPasswordPropertyId) <> 0);
+    Assert.AreEqual(S_OK, lCell.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+    Assert.AreEqual(lMasked and lDisclose, VarToStr(lValue).Contains(cSecret), 'UIA Value disclosure');
+    if lMasked then
+    begin
+      Assert.IsTrue(Supports(ProviderPattern(FragmentFromSimple(lCell), UIA_ValuePatternId), IValueProvider,
+        lValueProvider));
+      Assert.AreEqual(S_OK, lValueProvider.Get_Value(lText));
+      Assert.AreEqual(lDisclose, string(lText).Contains(cSecret), 'UIA Value pattern disclosure');
+    end;
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    if lDisclose then
+    begin
+      Assert.AreEqual(S_OK, lAccessible.Get_accName(CHILDID_SELF, lText));
+    end else begin
+      Assert.AreEqual(S_FALSE, lAccessible.Get_accName(CHILDID_SELF, lText));
+    end;
+    Assert.AreEqual(lDisclose, string(lText).Contains(cSecret), 'MSAA Name disclosure');
+    if lMasked then
+    begin
+      Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lText));
+    end else begin
+      Assert.AreEqual(S_FALSE, lAccessible.Get_accValue(CHILDID_SELF, lText));
+    end;
+    Assert.AreEqual(lMasked and lDisclose, string(lText).Contains(cSecret), 'MSAA Value disclosure');
+
+    CheckMap('form.map', lMasked and lDisclose, False);
+    CheckMap('form.map', lMasked, True);
+    CheckMap('form.map', lMasked and lDisclose, False);
+    CheckMap('provider.map', lDisclose, False);
+    CheckMap('provider.map', True, True);
+    CheckMap('provider.map', lDisclose, False);
+    TAccessibilityManager.Install(lForm, TmsRegistry);
+    try
+      CheckMap('provider.map', lDisclose, False);
+      CheckMap('provider.map', True, True);
+      CheckMap('provider.map', lDisclose, False);
+    finally
+      TAccessibilityManager.Uninstall;
+    end;
+
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lProvider.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.AreEqual(lDisclose, ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId).Contains(cSecret),
+      'VCL fallback row Name disclosure');
+    if aShape in [2, 3] then
+    begin
+      Assert.AreEqual('0.00', lGrid.FloatFormat, 'Accessibility queries must preserve the active editor format.');
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+
+procedure TAdvGridPasswordProbe.MaskStoredCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+begin
+  aMasked := (aRow = MaskedRow) and (aCol = MaskedColumn);
+end;
+
+function GridMap(aForm: TForm; const aCommand: string; aOptIn: Boolean = False): string;
+var
+  lRequest: string;
+begin
+  lRequest := '{"cmd":"' + aCommand + '","target":"handle","handle":' + UIntToStr(NativeUInt(aForm.Handle));
+  if aOptIn then
+  begin
+    lRequest := lRequest + ',"includeMaskedText":true';
+  end;
+  Result := TAccessibilityAgentBridge.Execute(lRequest + '}');
+  Assert.Contains(Result, '"ok":true');
+end;
+
+procedure AssertGridCellDisclosure(const aCell: IRawElementProviderSimple; const aSecret: string;
+  aMasked: Boolean);
+var
+  lAccessible: IAccessible;
+  lDisclose: Boolean;
+  lPattern: IUnknown;
+  lText: WideString;
+  lValue: OleVariant;
+  lValueProvider: IValueProvider;
+begin
+  lDisclose := not aMasked or TAccessibilityEditProtection.ProcessAllowsReadback;
+  Assert.AreEqual(S_OK, aCell.GetPropertyValue(UIA_IsPasswordPropertyId, lValue));
+  Assert.AreEqual(aMasked, Boolean(lValue), 'UIA IsPassword');
+  Assert.AreEqual(S_OK, aCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+  Assert.AreEqual(lDisclose, VarToStr(lValue).Contains(aSecret), 'UIA Name');
+  Assert.AreEqual(S_OK, aCell.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+  Assert.AreEqual(aMasked and lDisclose, VarToStr(lValue).Contains(aSecret), 'UIA Value property');
+  Assert.AreEqual(S_OK, aCell.GetPatternProvider(UIA_ValuePatternId, lPattern));
+  Assert.AreEqual(aMasked, Supports(lPattern, IValueProvider, lValueProvider), 'UIA Value pattern');
+  if aMasked then
+  begin
+    Assert.AreEqual(S_OK, lValueProvider.Get_Value(lText));
+    Assert.AreEqual(lDisclose, string(lText).Contains(aSecret), 'UIA Value');
+  end;
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(aCell);
+  Assert.IsTrue(Succeeded(lAccessible.Get_accName(CHILDID_SELF, lText)));
+  Assert.AreEqual(lDisclose, string(lText).Contains(aSecret), 'MSAA Name');
+  Assert.IsTrue(Succeeded(lAccessible.Get_accValue(CHILDID_SELF, lText)));
+  Assert.AreEqual(aMasked and lDisclose, string(lText).Contains(aSecret), 'MSAA Value');
+end;
+
+procedure TAdvStringGridAccessibilityTests.PasswordCellCoordinatesFollowStoredText(aShape: Integer;
+  aUseTmsProvider: Boolean);
+const
+  cPublic = 'synthetic-visible-neighbor';
+  cSecret = 'synthetic-remapped-password';
+var
+  lCell: IRawElementProviderSimple;
+  lDisplayCol: Integer;
+  lDisplayRow: Integer;
+  lDisclose: Boolean;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridPattern: IGridProvider;
+  lProbe: TAdvGridPasswordProbe;
+  lPublicCol: Integer;
+  lQueryCol: Integer;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IAccessibilityProviderNode;
+  lSelectedCell: IRawElementProviderSimple;
+  lSelection: PSafeArray;
+  lSelectionPattern: ISelectionProvider;
+  lSelected: IUnknown;
+  lIndex: LongInt;
+  lAccessible: IAccessible;
+  lText: WideString;
+begin
+  CreateAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridPasswordProbe.Create;
+  try
+    lGrid.UnHideColumn(3);
+    lGrid.UnHideRow(3);
+    lGrid.SplitCells(1, 2);
+    lDisplayRow := 1;
+    lProbe.MaskedColumn := 2;
+    lProbe.MaskedRow := lDisplayRow;
+    lPublicCol := 3;
+    lGrid.GridCells[2, 1] := cSecret;
+    lGrid.GridCells[lPublicCol, 1] := cPublic;
+    case aShape of
+      0: lGrid.HideColumn(1);
+      1: lGrid.HideColumn(4);
+      2:
+        begin
+          lGrid.MoveColumn(2, 1);
+          lProbe.MaskedColumn := 1;
+        end;
+      3:
+        begin
+          lGrid.GridCells[2, 2] := cSecret;
+          lGrid.GridCells[lPublicCol, 2] := cPublic;
+          lGrid.HideRow(1);
+        end;
+      4:
+        begin
+          lGrid.Cells[1, 1] := cSecret;
+          lGrid.MergeCells(1, 1, 2, 1);
+        end;
+      5:
+        begin
+          lGrid.Cells[2, 1] := 'ordinary';
+          lGrid.Cells[0, 1] := cSecret;
+          lProbe.MaskedColumn := 0;
+        end;
+    end;
+    lGrid.OnIsPasswordCell := lProbe.MaskStoredCell;
+    lDisplayCol := lGrid.DisplColIndex(lProbe.MaskedColumn);
+    if not (aShape in [4, 5]) then
+    begin
+      lGrid.Col := lDisplayCol;
+    end else begin
+      lGrid.Col := 1;
+    end;
+    lGrid.Row := lDisplayRow;
+    if aShape = 4 then
+    begin
+      lDisplayCol := 1;
+    end;
+    Assert.IsTrue(TAccessibilityGridText.HintCellIsMasked(lGrid, CenterPoint(lGrid.CellRect(lDisplayCol, lDisplayRow))),
+      'Hit-tested display cell');
+    lRegistry := nil;
+    if aUseTmsProvider then
+    begin
+      lRegistry := TmsRegistry;
+    end;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lRoot.FragmentProvider), UIA_GridPatternId),
+      IGridProvider, lGridPattern));
+    lQueryCol := lProbe.MaskedColumn;
+    if aUseTmsProvider then
+    begin
+      lQueryCol := lDisplayCol;
+      lPublicCol := lGrid.DisplColIndex(lPublicCol);
+    end;
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(lDisplayRow, lQueryCol, lCell));
+    AssertGridCellDisclosure(lCell, cSecret, True);
+    if aShape = 4 then
+    begin
+      Assert.AreEqual(S_OK, lGridPattern.GetItem(lDisplayRow, 1, lCell));
+      AssertGridCellDisclosure(lCell, cSecret, True);
+    end;
+    Assert.AreEqual(S_OK, lGridPattern.GetItem(lDisplayRow, lPublicCol, lCell));
+    AssertGridCellDisclosure(lCell, cPublic, False);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    try
+      lDisclose := TAccessibilityEditProtection.ProcessAllowsReadback;
+      Assert.AreEqual(lDisclose, GridMap(lForm, 'provider.map').Contains(cSecret));
+      if aShape <> 5 then
+      begin
+        Assert.AreEqual(lDisclose, GridMap(lForm, 'form.map').Contains(cSecret));
+        Assert.Contains(GridMap(lForm, 'form.map', True), cSecret);
+      end;
+    finally
+      TAccessibilityManager.Uninstall;
+    end;
+    if aUseTmsProvider then
+    begin
+      Exit;
+    end;
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    Assert.IsTrue(Supports(ProviderPattern(FirstChildFragment(lRoot.FragmentProvider), UIA_SelectionPatternId),
+      ISelectionProvider, lSelectionPattern));
+    Assert.AreEqual(S_OK, lSelectionPattern.GetSelection(lSelection));
+    try
+      Assert.IsNotNull(lSelection);
+      lIndex := 0;
+      Assert.AreEqual(S_OK, SafeArrayGetElement(lSelection, lIndex, lSelected));
+      Assert.IsTrue(Supports(lSelected, IRawElementProviderSimple, lSelectedCell));
+      lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lSelectedCell);
+      Assert.IsTrue(Succeeded(lAccessible.Get_accName(CHILDID_SELF, lText)));
+      Assert.IsTrue(lDisclose or not string(lText).Contains(cSecret), 'Row selection MSAA Name');
+      Assert.IsTrue(lDisclose or not ProviderStringProperty(FragmentFromSimple(lSelectedCell), UIA_NamePropertyId)
+        .Contains(cSecret), 'Row selection UIA Name');
+    finally
+      Assert.AreEqual(S_OK, SafeArrayDestroy(lSelection));
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvStringGridAccessibilityTests.DisplayPasswordCellProtectsInplaceEditor(aUseTmsProvider: Boolean;
+  aOtherIndex: Integer);
+const
+  cSecret = 'synthetic-display-password-editor';
+  cTyped = 'synthetic-typed-password-editor';
+  cOrdinary = 'synthetic-ordinary-editor';
+  cOtherEditors: array[0..3] of TEditorType = (edComboList, edCheckBox, edDateEdit, edSpinEdit);
+var
+  lAccessible: IAccessible;
+  lApi: IAdvStringGridTestUiaApi;
+  lDisclose: Boolean;
+  lDone: Boolean;
+  lEditor: TInplaceEdit;
+  lEditorHandle: HWND;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lOtherEditor: TEditorType;
+  lOtherName: string;
+  lProbe: TAdvGridPasswordProbe;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lUiaEditor: IRawElementProviderSimple;
+  lText: WideString;
+  lValue: OleVariant;
+
+  procedure TypePassword;
+  var
+    lKey: Char;
+  begin
+    lEditor.SelectAll;
+    for lKey in cTyped do
+    begin
+      SendMessage(lEditorHandle, WM_CHAR, Ord(lKey), 0);
+    end;
+    Assert.AreEqual(cTyped, lEditor.Text, 'Typing must reach the TMS edit buffer');
+  end;
+
+  procedure CheckInactiveEditor(const aStep: string);
+  begin
+    Assert.IsTrue(GetWindowLong(lEditorHandle, GWL_STYLE) and WS_VISIBLE = 0, aStep + ' must hide NormalEdit');
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('', VarToStr(lValue), aStep + ' UIA Name');
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+    Assert.AreEqual('', VarToStr(lValue), aStep + ' UIA Value');
+    lText := '';
+    lAccessible.Get_accName(CHILDID_SELF, lText);
+    Assert.AreEqual('', string(lText), aStep + ' MSAA Name');
+    lText := '';
+    lAccessible.Get_accValue(CHILDID_SELF, lText);
+    Assert.AreEqual('', string(lText), aStep + ' MSAA Value');
+    Assert.IsFalse(GridMap(lForm, 'form.map').Contains(cTyped), aStep + ' form.map');
+    Assert.IsFalse(GridMap(lForm, 'form.map', True).Contains(cTyped), aStep + ' opted-in form.map');
+    if not lDisclose then
+    begin
+      Assert.IsFalse(GridMap(lForm, 'provider.map').Contains(cTyped), aStep + ' provider.map');
+    end;
+  end;
+
+begin
+  CreateAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridPasswordProbe.Create;
+  try
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lGrid.Cells[1, 1] := cSecret;
+    lGrid.Cells[2, 1] := cOrdinary;
+    lGrid.UnHideColumn(3);
+    lGrid.Cells[3, 1] := 'combo';
+    lGrid.Cells[4, 1] := 'False';
+    lGrid.Cells[3, 2] := DateToStr(Date);
+    lGrid.Cells[4, 2] := '5';
+    lGrid.OnIsPasswordCell := lProbe.IsPasswordCell;
+    lGrid.OnGetEditorType := lProbe.MixedEditorType;
+    lGrid.Options := lGrid.Options + [goEditing];
+    lForm.Show;
+    lForm.ActiveControl := lGrid;
+    Application.ProcessMessages;
+    lRegistry := nil;
+    if aUseTmsProvider then
+    begin
+      lRegistry := TmsRegistry;
+    end;
+    lApi := TAdvStringGridTestUiaApi.Create(True, True);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    lGrid.Col := 2;
+    lGrid.EditorMode := True;
+    lEditor := TAdvGridAccess(lGrid).InplaceEditor; //PALOFF STWA6 test access to the vendor editor
+    Assert.IsNotNull(lEditor);
+    Assert.AreEqual<LRESULT>(0, SendMessage(lEditor.Handle, EM_GETPASSWORDCHAR, 0, 0));
+    lEditorHandle := lEditor.Handle;
+    Assert.AreEqual(cOrdinary, lEditor.Text);
+    Assert.AreEqual<LRESULT>(1, SendMessage(lEditor.Handle, WM_GETOBJECT, 0, UiaRootObjectId), 'Editor HWND UIA');
+    lUiaEditor := lApi.LastDirectProvider;
+    Assert.IsNotNull(lUiaEditor);
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+    Assert.AreEqual(cOrdinary, VarToStr(lValue));
+    Assert.AreEqual(S_OK, AccessibleObjectFromWindow(lEditor.Handle, OBJID_CLIENT, IAccessible, lAccessible));
+    Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lText));
+    Assert.AreEqual(cOrdinary, string(lText));
+
+    lGrid.EditorMode := False;
+    lGrid.Col := 1;
+    lGrid.EditorMode := True;
+    Assert.AreEqual(lEditorHandle, lEditor.Handle, 'TMS must reuse the in-place editor HWND');
+    Assert.AreEqual(cSecret, lEditor.Text);
+    TypePassword;
+    lDisclose := TAccessibilityEditProtection.ProcessAllowsReadback;
+    Assert.AreEqual(lDisclose, GridMap(lForm, 'form.map').Contains(cTyped), 'Editor form.map');
+    Assert.Contains(GridMap(lForm, 'form.map', True), '"value":"' + cTyped + '"');
+    if not lDisclose then
+    begin
+      Assert.IsFalse(GridMap(lForm, 'form.map', True).Contains('"accessibleName":"' + cTyped + '"'));
+    end;
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_IsPasswordPropertyId, lValue));
+    Assert.IsTrue(Boolean(lValue));
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(lDisclose, VarToStr(lValue).Contains(cTyped), 'Retained editor HWND UIA Name');
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+    Assert.AreEqual(lDisclose, VarToStr(lValue).Contains(cTyped), 'Retained editor HWND UIA Value');
+    Assert.IsTrue(Succeeded(lAccessible.Get_accName(CHILDID_SELF, lText)));
+    Assert.AreEqual(lDisclose, string(lText).Contains(cTyped), 'Retained editor HWND MSAA Name');
+    Assert.IsTrue(Succeeded(lAccessible.Get_accValue(CHILDID_SELF, lText)));
+    Assert.AreEqual(lDisclose, string(lText).Contains(cTyped), 'Retained editor HWND MSAA Value');
+
+    lApi.ClearPropertyEventText;
+    lGrid.EditorMode := False;
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    if not lDisclose then
+    begin
+      Assert.IsFalse(lApi.PropertyEventContains(cTyped), 'Closing editor published the password text');
+    end;
+    lOtherEditor := cOtherEditors[aOtherIndex];
+    lOtherName := GetEnumName(TypeInfo(TEditorType), Ord(lOtherEditor));
+    lGrid.Row := 1 + (aOtherIndex div 2);
+    lGrid.Col := 3 + (aOtherIndex mod 2);
+    lGrid.SetFocus;
+    lGrid.EditorMode := True;
+    Assert.AreEqual(Ord(lOtherEditor), Ord(lGrid.CurrentEditor), lOtherName + ' must open');
+    Assert.AreEqual(cTyped, lEditor.Text, lOtherName + ' must leave the dormant password buffer in place');
+    CheckInactiveEditor(lOtherName);
+    lGrid.HideCellEdit;
+    lGrid.EditorMode := False;
+    lGrid.SetFocus;
+    lGrid.Row := 1;
+    lGrid.Col := 2;
+    CheckInactiveEditor('Closed editor');
+    lGrid.EditorMode := True;
+    Assert.IsTrue(lGrid.CellEditor = lEditor, 'The normal editor must be active again');
+    Assert.IsTrue(IsWindowVisible(lEditorHandle), 'The normal editor must be visible again');
+    Assert.AreEqual(lEditorHandle, lEditor.Handle, 'Normal editing must reuse the same HWND');
+    Assert.AreEqual(cOrdinary, lEditor.Text, 'Grid must reload the ordinary value');
+    Assert.AreEqual(S_OK, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+    Assert.AreEqual(cOrdinary, VarToStr(lValue), 'UIA Value after an ordinary cell reload');
+    Assert.AreEqual(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lText));
+    Assert.AreEqual(cOrdinary, string(lText), 'MSAA Value after an ordinary cell reload');
+    if not lDisclose then
+    begin
+      Assert.IsFalse(lApi.PropertyEventContains(cTyped), 'Editor transitions published the password text');
+    end;
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TAdvGridPasswordProbe.MixedEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
+begin
+  if aRow = 1 then
+  begin
+    case aCol of
+      3: aEditor := edComboList;
+      4: aEditor := edCheckBox;
+    end;
+  end else if aRow = 2 then
+  begin
+    case aCol of
+      3: aEditor := edDateEdit;
+      4: aEditor := edSpinEdit;
+    end;
   end;
 end;
 

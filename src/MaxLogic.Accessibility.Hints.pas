@@ -84,9 +84,9 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Variants, Winapi.Messages, Vcl.StdActns,
+  System.SysUtils, System.Variants, Winapi.Messages, Vcl.Grids, Vcl.StdActns,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.UIAutomationCore;
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
 type
   TAccessibilityHintNotificationProvider = class(TInterfacedObject, IRawElementProviderSimple)
@@ -764,6 +764,16 @@ begin
 
     if fPassive then
     begin
+      Exit;
+    end;
+
+    // TMS can put cell text in HintStr before VCL calls this event.
+    if aCanShow and (aHintStr <> '') and not TAccessibilityEditProtection.ProcessAllowsReadback and
+      (aHintInfo.HintControl is TStringGrid) and
+      TAccessibilityGridText.HintCellIsMasked(aHintInfo.HintControl as TStringGrid, aHintInfo.CursorPos) then
+    begin
+      ClearShownHint;
+      ClearPendingBalloonFollowUp;
       Exit;
     end;
 

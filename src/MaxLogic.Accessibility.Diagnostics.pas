@@ -188,7 +188,8 @@ type
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
     // ABI entry points that invoke adapter or application code log exceptions before returning a failure.
-    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); overload; static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject; aMasked: Boolean); overload; static;
     class procedure CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
       aPropagateFailure: Boolean = False); static;
     class function BoundaryFailureCount: NativeUInt; static;
@@ -1412,6 +1413,12 @@ begin
 end;
 
 class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
+begin
+  LogBoundaryException(aBoundary, aError, False);
+end;
+
+class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject;
+  aMasked: Boolean);
 var
   lMessage: string;
 begin
@@ -1426,7 +1433,15 @@ begin
     if aError <> nil then
     begin
       lMessage := lMessage + ': ' + aError.ClassName;
-      // Application exception messages can contain protected control text.
+      if aError is Exception then
+      begin
+        if aMasked then
+        begin
+          lMessage := lMessage + ': [masked]';
+        end else begin
+          lMessage := lMessage + ': ' + (aError as Exception).Message;
+        end;
+      end;
     end;
     LogBoundaryFailure(lMessage);
   except

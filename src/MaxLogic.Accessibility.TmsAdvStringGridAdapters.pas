@@ -16,16 +16,27 @@ type
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils, System.Types, System.Variants,
+  System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.StrUtils, System.SysUtils,
+  System.Types, System.TypInfo, System.Variants,
   Winapi.ActiveX, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids,
-  AdvHTML,
+  AdvHTML, AdvObj, AsgHTMLE,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
 type
   TAccessibilityAdvStringGridAccess = class(TAdvStringGrid);
   TAccessibilityPeerStringGridAccess = class(TStringGrid);
+
+  TGridCellPolicyGuard = class(TComponent)
+  private
+    fGrid: TAdvStringGrid;
+  protected
+    procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
+  public
+    constructor Create(aGrid: TAdvStringGrid); reintroduce;
+    property Grid: TAdvStringGrid read fGrid;
+  end;
 
   TGridSelectionAxis = (saRow, saColumn);
 
@@ -61,7 +72,6 @@ type
   private
     fGrid: TAdvStringGrid;
     fGridProvider: TAccessibilityAdvStringGridProvider;
-    function CellText: string;
     function IsVisibleCell: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function IsCurrentSelection: Boolean;
@@ -71,6 +81,8 @@ type
     function SelectionTargetExists: Boolean;
     function SelectWithRollback(aUseCoordinateSetters: Boolean): HResult;
   protected
+    function CellIsMasked: Boolean; override;
+    function ReadCellText(aAllowMasked: Boolean): string; override;
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
@@ -122,7 +134,7 @@ type
     function CellBelongsToMerge(aCol: Integer; aRow: Integer; const aBaseCell: TPoint): Boolean;
     function CellProvider(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
     function CellIsMasked(aCol, aRow: Integer): Boolean;
-    function CellText(aCol: Integer; aRow: Integer): string;
+    function CellText(aCol: Integer; aRow: Integer; aAllowMasked: Boolean = False): string;
     function ChildrenPreparationIsCurrent: Boolean;
     function CurrentProviderCell: TPoint;
     function TryGetFocusableCell(out aCell: TPoint): Boolean;
@@ -173,6 +185,22 @@ type
     function GetSelection(out aRetVal: PSafeArray): HResult; stdcall;
     function TryGetFocusedItem(out aProvider: IRawElementProviderSimple; out aName: string): Boolean;
   end;
+
+constructor TGridCellPolicyGuard.Create(aGrid: TAdvStringGrid);
+begin
+  inherited Create(nil);
+  fGrid := aGrid;
+  aGrid.FreeNotification(Self);
+end;
+
+procedure TGridCellPolicyGuard.Notification(aComponent: TComponent; aOperation: TOperation);
+begin
+  inherited Notification(aComponent, aOperation);
+  if (aOperation = opRemove) and (aComponent = fGrid) then
+  begin
+    fGrid := nil;
+  end;
+end;
 
 constructor TGridSelectionSnapshot.Create(aGrid: TStringGrid);
 var
@@ -446,19 +474,24 @@ begin
     Result := SelectCore;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA AddToSelection', ExceptObject);
+    ReportBoundaryException('UIA AddToSelection', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
 
-function TAccessibilityAdvStringGridCellProvider.CellText: string;
+function TAccessibilityAdvStringGridCellProvider.CellIsMasked: Boolean;
+begin
+  Result := not IsDisconnected and (fGridProvider <> nil) and fGridProvider.CellIsMasked(fCol, fRow);
+end;
+
+function TAccessibilityAdvStringGridCellProvider.ReadCellText(aAllowMasked: Boolean): string;
 begin
   if fGridProvider = nil then
   begin
     Exit('');
   end;
 
-  Result := fGridProvider.CellText(fCol, fRow);
+  Result := fGridProvider.CellText(fCol, fRow, aAllowMasked);
 end;
 
 constructor TAccessibilityAdvStringGridCellProvider.Create(aGridProvider: TAccessibilityAdvStringGridProvider;
@@ -529,10 +562,6 @@ var
 begin
   Result := True;
   case aPropertyId of
-    UIA_NamePropertyId:
-      aValue := CellText;
-    UIA_IsPasswordPropertyId:
-      aValue := (fGridProvider <> nil) and fGridProvider.CellIsMasked(fCol, fRow);
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleCell;
     UIA_HasKeyboardFocusPropertyId:
@@ -569,7 +598,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_ColumnSpan', ExceptObject);
+    ReportBoundaryException('UIA Get_ColumnSpan', ExceptObject);
     aRetVal := 1;
     Result := E_UNEXPECTED;
   end;
@@ -583,7 +612,7 @@ begin
     Result := GetContainingGrid(aRetVal);
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_ContainingGrid', ExceptObject);
+    ReportBoundaryException('UIA Get_ContainingGrid', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -623,7 +652,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_IsSelected', ExceptObject);
+    ReportBoundaryException('UIA Get_IsSelected', ExceptObject);
     aRetVal := False;
     Result := E_UNEXPECTED;
   end;
@@ -655,7 +684,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_RowSpan', ExceptObject);
+    ReportBoundaryException('UIA Get_RowSpan', ExceptObject);
     aRetVal := 1;
     Result := E_UNEXPECTED;
   end;
@@ -669,7 +698,7 @@ begin
     Result := GetContainingGrid(aRetVal);
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_SelectionContainer', ExceptObject);
+    ReportBoundaryException('UIA Get_SelectionContainer', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -698,7 +727,7 @@ begin
     Result := SelectCore;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Select', ExceptObject);
+    ReportBoundaryException('UIA Select', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -994,51 +1023,238 @@ begin
   Result := (lCandidateBase.X = aBaseCell.X) and (lCandidateBase.Y = aBaseCell.Y);
 end;
 
-function TAccessibilityAdvStringGridProvider.CellIsMasked(aCol, aRow: Integer): Boolean;
+function AdvGridMergeBase(aGrid: TAdvStringGrid; aStoredCol, aRow: Integer): TPoint;
 var
-  lBaseCell: TPoint;
-  lCell: TPoint;
-  lDisplayRow: Integer;
-  lMasked: Boolean;
+  lMarker: TPoint;
 begin
-  Result := True;
-  if IsDisconnected or (fGrid = nil) then
+  lMarker := aGrid.BaseCell(aStoredCol, aRow);
+  Result := Point(lMarker.X, aGrid.RealRowIndex(lMarker.Y));
+  if aGrid.IsMergedNonBaseCell(aStoredCol, aRow) then
   begin
-    Exit;
-  end;
-
-  // Use the same cell policy as the renderer, including subclasses that override it.
-  try
-    lCell := RealCell(aCol, aRow);
-    lBaseCell := MergeBaseCell(aCol, aRow);
-    lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
-    lMasked := False;
-    TAccessibilityAdvStringGridAccess(fGrid).GetCellPassword(lCell.X, aRow, lMasked); //PALOFF STWA6 access class preserves the runtime type
-    if lMasked or IsDisconnected then
-    begin
-      Exit;
-    end;
-    if ((lBaseCell.X <> lCell.X) or (lDisplayRow <> aRow)) and (lDisplayRow >= 0) then
-    begin
-      TAccessibilityAdvStringGridAccess(fGrid).GetCellPassword(lBaseCell.X, lDisplayRow, lMasked); //PALOFF STWA6 access class preserves the runtime type
-      if lMasked or IsDisconnected then
-      begin
-        Exit;
-      end;
-    end;
-    Result := (aCol = fGrid.Col) and (aRow = fGrid.Row) and
-      TAccessibilityEditProtection.IsMasked(fGrid.CellEditor);
-  except
-    // A failed application password policy leaves the cell protected.
-    Result := True;
-    TAccessibilityDiagnostics.LogBoundaryException('TMS grid password policy', ExceptObject);
+    Result.Y := aGrid.RealRowIndex(aRow) - (aRow - lMarker.Y);
   end;
 end;
 
-function TAccessibilityAdvStringGridProvider.CellText(aCol: Integer; aRow: Integer): string;
+function AdvGridStorageColumn(aGrid: TStringGrid; aDisplayCol: Integer): Integer;
+begin
+  Result := (aGrid as TAdvStringGrid).RealColIndex(aDisplayCol);
+end;
+
+function TryReadAdvGridPasswordControl(const aText: string; out aValue: string): Boolean;
+var
+  lClose: Integer;
+  lControlHeight: string;
+  lControlId: string;
+  lControlLength: string;
+  lControlProp: string;
+  lControlType: string;
+  lControlWidth: string;
+  lOpen: Integer;
+  lUpperText: string;
+begin
+  aValue := '';
+  if not AsgHTMLE.HasHTMLControl(aText) then
+  begin
+    Exit(False);
+  end;
+  lUpperText := UpperCase(aText);
+  lOpen := Pos('<CONTROL ', lUpperText);
+  while lOpen > 0 do
+  begin
+    lClose := PosEx('>', lUpperText, lOpen);
+    if lClose = 0 then
+    begin
+      Break;
+    end;
+    AsgHTMLE.ParseControl(Copy(aText, lOpen, lClose - lOpen + 1), lControlType, lControlId, aValue,
+      lControlWidth, lControlHeight, lControlProp, lControlLength);
+    if lControlType = 'PASSWORD' then
+    begin
+      Exit(True);
+    end;
+    lOpen := PosEx('<CONTROL ', lUpperText, Succ(lClose));
+  end;
+  aValue := '';
+  Result := False;
+end;
+
+function AdvGridColumnEditor(aGrid: TAdvStringGrid; aCol: Integer): TEditorType;
+var
+  lClass: TClass;
+  lColumns: TCollection;
+  lItem: TCollectionItem;
+  lProp: PPropInfo;
+begin
+  Result := aGrid.DefaultEditor;
+  lClass := aGrid.ClassType;
+  while (lClass <> nil) and (lClass <> TAdvStringGrid) do
+  begin
+    if (lClass.ClassNameIs('TAdvColumnGrid') and SameText(lClass.UnitName, 'AdvCGrid')) or
+      (lClass.ClassNameIs('TDBAdvGrid') and SameText(lClass.UnitName, 'DBAdvGrid')) then
+    begin
+      // Read the vendor's published collection. GetCellEditor can change the active EditLink and FloatFormat.
+      lColumns := GetObjectProp(aGrid, GetPropInfo(lClass, 'Columns'), TCollection) as TCollection;
+      if (lColumns <> nil) and (aCol < lColumns.Count) then
+      begin
+        lItem := lColumns.Items[aCol];
+        lProp := GetPropInfo(lItem, 'Editor');
+        if (lProp <> nil) and (lProp.PropType^ = TypeInfo(TEditorType)) then
+        begin
+          Result := TEditorType(GetOrdProp(lItem, lProp));
+        end;
+      end;
+      Exit;
+    end;
+    lClass := lClass.ClassParent;
+  end;
+end;
+
+function AdvGridEditorOrDisplayIsMasked(aGrid: TAdvStringGrid; aGuard: TGridCellPolicyGuard;
+  aCol, aRow: Integer): Boolean;
+var
+  lEditor: TEditorType;
+  lMasked: Boolean;
+begin
+  lMasked := False;
+  TAccessibilityAdvStringGridAccess(aGrid).GetCellPassword(aCol, aRow, lMasked); //PALOFF STWA6 access class preserves the runtime type
+  if lMasked or (aGuard.Grid = nil) then
+  begin
+    Exit(True);
+  end;
+  if (aCol < aGrid.FixedCols) or (aRow < aGrid.FixedRows) then
+  begin
+    Exit(False);
+  end;
+  lEditor := AdvGridColumnEditor(aGrid, aCol);
+  if Assigned(aGrid.OnGetEditorType) then
+  begin
+    aGrid.OnGetEditorType(aGrid, aCol, aRow, lEditor);
+  end;
+  Result := (lEditor = edPassword) or (aGuard.Grid = nil);
+end;
+
+function AdvGridCellIsMasked(aGrid: TStringGrid; aStoredCol, aRow: Integer): Boolean;
+var
+  lBase: TPoint;
+  lCol: Integer;
+  lGrid: TAdvStringGrid;
+  lGuard: TGridCellPolicyGuard;
+  lMarker: TPoint;
+  lRealRow: Integer;
+  lRow: Integer;
+  lSpan: TPoint;
+
+  function HasPasswordControl(aCol, aRealRow: Integer): Boolean;
+  var
+    lDisplayText: string;
+    lValue: string;
+  begin
+    Result := TryReadAdvGridPasswordControl(lGrid.AllGridCells[aCol, aRealRow], lValue);
+    if not Result and (lGuard <> nil) and (Assigned(lGrid.OnGetDisplText) or Assigned(lGrid.OnGetDisplWideText)) then
+    begin
+      lDisplayText := lGrid.AllCells[aCol, aRealRow];
+      Result := (lGuard.Grid = nil) or TryReadAdvGridPasswordControl(lDisplayText, lValue);
+    end;
+  end;
+
+begin
+  lGrid := aGrid as TAdvStringGrid;
+  if (aStoredCol < 0) or (aStoredCol >= lGrid.AllColCount) or (aRow < 0) or (aRow >= lGrid.RowCount) then
+  begin
+    Exit(True);
+  end;
+  lGuard := nil;
+  try
+    lMarker := lGrid.BaseCell(aStoredCol, aRow);
+    lBase := AdvGridMergeBase(lGrid, aStoredCol, aRow);
+    lSpan := lGrid.CellSpan(aStoredCol, aRow);
+    lRealRow := lGrid.RealRowIndex(aRow);
+    if (lGrid.ClassType = TAdvStringGrid) and (lBase.X = aStoredCol) and (lBase.Y = lRealRow) and
+      (lSpan.X = 0) and (lSpan.Y = 0) and not Assigned(lGrid.OnIsPasswordCell) and
+      not Assigned(lGrid.OnGetEditorType) and not Assigned(lGrid.OnGetDisplText) and
+      not Assigned(lGrid.OnGetDisplWideText) then
+    begin
+      Exit(((lGrid.DefaultEditor = edPassword) and (aStoredCol >= lGrid.FixedCols) and (aRow >= lGrid.FixedRows)) or
+        ((aStoredCol = lGrid.RealCol) and (aRow = lGrid.Row) and
+        TAccessibilityEditProtection.IsMaskedWithoutGridContext(lGrid.CellEditor)) or
+        HasPasswordControl(aStoredCol, lRealRow));
+    end;
+    lGuard := TGridCellPolicyGuard.Create(lGrid);
+    try
+      // The fallback reads the requested stored cell. The TMS provider reads the merge base.
+      if HasPasswordControl(aStoredCol, lRealRow) or
+        (((lBase.X <> aStoredCol) or (lBase.Y <> lRealRow)) and HasPasswordControl(lBase.X, lBase.Y)) then
+      begin
+        Exit(True);
+      end;
+      // Each position in a merge can supply the same accessible name or value.
+      for lRow := lMarker.Y to Min(Pred(lGrid.RowCount), lMarker.Y + lSpan.Y) do
+      begin
+        for lCol := lMarker.X to Min(Pred(lGrid.AllColCount), lMarker.X + lSpan.X) do
+        begin
+          if AdvGridEditorOrDisplayIsMasked(lGrid, lGuard, lCol, lRow) or
+            ((lCol = lGrid.RealCol) and (lRow = lGrid.Row) and
+            TAccessibilityEditProtection.IsMaskedWithoutGridContext(lGrid.CellEditor)) then
+          begin
+            Exit(True);
+          end;
+        end;
+      end;
+      Result := False;
+    finally
+      lGuard.Free;
+    end;
+  except
+    // A failed application password policy leaves the cell protected.
+    TAccessibilityDiagnostics.LogBoundaryException('TMS grid password policy', ExceptObject,
+      not TAccessibilityEditProtection.ProcessAllowsReadback);
+    Result := True;
+  end;
+end;
+
+function AdvGridInplaceEditorTextState(aEditor: TInplaceEdit;
+  aCheckPassword: Boolean): TAccessibilityInplaceEditorTextState;
+var
+  lGrid: TAdvStringGrid;
+begin
+  if not (aEditor.Parent is TAdvStringGrid) then
+  begin
+    Exit(ietsOther);
+  end;
+  lGrid := aEditor.Parent as TAdvStringGrid;
+  if aEditor <> lGrid.NormalEdit then
+  begin
+    Exit(ietsOther);
+  end;
+
+  // CellEditor falls back to NormalEdit for some separate editors, including the checkbox.
+  if not lGrid.EditorMode or (lGrid.CellEditor <> aEditor) or
+    not (lGrid.CurrentEditor in [edNormal, edValidChars, edNumeric, edPositiveNumeric, edFloat, edPositiveFloat,
+      edCapital, edMixedCase, edPassword, edUpperCase, edLowerCase]) or
+    not aEditor.HandleAllocated or not IsWindowVisible(aEditor.Handle) then
+  begin
+    Exit(ietsUnavailable);
+  end;
+
+  Result := TAccessibilityEditProtection.InplaceEditorLoadedText(aEditor);
+  if aCheckPassword and (Result = ietsOrdinary) and AdvGridCellIsMasked(lGrid, lGrid.RealCol, lGrid.Row) then
+  begin
+    Result := ietsMasked;
+  end;
+end;
+
+function TAccessibilityAdvStringGridProvider.CellIsMasked(aCol, aRow: Integer): Boolean;
+begin
+  Result := not IsDisconnected and (fGrid <> nil) and
+    AdvGridCellIsMasked(fGrid, fGrid.RealColIndex(aCol), aRow);
+end;
+
+function TAccessibilityAdvStringGridProvider.CellText(aCol: Integer; aRow: Integer;
+  aAllowMasked: Boolean): string;
 var
   lBaseCell: TPoint;
   lDisplayRow: Integer;
+  lPasswordControlValue: string;
 begin
   Result := '';
   if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
@@ -1047,13 +1263,17 @@ begin
   end;
 
   lBaseCell := MergeBaseCell(aCol, aRow);
-  if not TAccessibilityEditProtection.ProcessAllowsReadback and CellIsMasked(aCol, aRow) then
+  if not TAccessibilityEditProtection.CanReadMaskedText(aAllowMasked) and CellIsMasked(aCol, aRow) then
   begin
     Exit;
   end;
   if IsDisconnected then
   begin
     Exit;
+  end;
+  if TryReadAdvGridPasswordControl(fGrid.AllGridCells[lBaseCell.X, lBaseCell.Y], lPasswordControlValue) then
+  begin
+    Exit(lPasswordControlValue);
   end;
   lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
   if fGrid.IsHiddenColumn(lBaseCell.X) or fGrid.IsHiddenRow(lBaseCell.Y) then
@@ -1362,7 +1582,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA ElementProviderFromPoint', ExceptObject);
+    ReportBoundaryException('UIA ElementProviderFromPoint', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1467,7 +1687,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetFocus', ExceptObject);
+    ReportBoundaryException('UIA GetFocus', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1495,7 +1715,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetItem', ExceptObject);
+    ReportBoundaryException('UIA GetItem', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1581,7 +1801,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetSelection', ExceptObject);
+    ReportBoundaryException('UIA GetSelection', ExceptObject);
     if aRetVal <> nil then
     begin
       SafeArrayDestroy(aRetVal); //PALOFF WARN44 release the unreturned array
@@ -1679,9 +1899,6 @@ begin
 end;
 
 function TAccessibilityAdvStringGridProvider.MergeBaseCell(aCol: Integer; aRow: Integer): TPoint;
-var
-  lMarkerCell: TPoint;
-  lRealCell: TPoint;
 begin
   Result := Point(aCol, aRow);
   if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
@@ -1689,13 +1906,7 @@ begin
     Exit;
   end;
 
-  lRealCell := RealCell(aCol, aRow);
-  lMarkerCell := fGrid.BaseCell(lRealCell.X, lRealCell.Y);
-  Result := Point(lMarkerCell.X, fGrid.RealRowIndex(lMarkerCell.Y));
-  if fGrid.IsMergedNonBaseCell(lRealCell.X, lRealCell.Y) then
-  begin
-    Result.Y := fGrid.RealRowIndex(aRow) - (aRow - lMarkerCell.Y);
-  end;
+  Result := AdvGridMergeBase(fGrid, fGrid.RealColIndex(aCol), aRow);
 end;
 
 function TAccessibilityAdvStringGridProvider.MergeBaseIsVisible(const aBaseCell: TPoint): Boolean;
@@ -2254,5 +2465,13 @@ begin
     aRegistry.RegisterAdapter(TAdvStringGrid, TAdvStringGridAdapter.Create);
   end;
 end;
+
+initialization
+  TAccessibilityEditProtection.RegisterInplaceEditorTextPolicy(AdvGridInplaceEditorTextState);
+  TAccessibilityGridText.RegisterTmsMaskPolicy(AdvGridCellIsMasked, AdvGridStorageColumn);
+
+finalization
+  TAccessibilityEditProtection.RegisterInplaceEditorTextPolicy(nil);
+  TAccessibilityGridText.RegisterTmsMaskPolicy(nil, nil);
 
 end.

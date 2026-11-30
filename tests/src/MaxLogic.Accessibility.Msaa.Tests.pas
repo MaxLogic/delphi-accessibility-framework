@@ -1602,7 +1602,7 @@ begin
     lRoot.Fail := True;
     if aFocus then
     begin
-      lExpectedFailure := 'UIA GetFocus failed: EInvalidOperation';
+      lExpectedFailure := 'UIA GetFocus failed: EInvalidOperation: Synthetic fragment focus failure.';
       lChild := CHILDID_SELF;
       Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
       Assert.IsTrue(VarIsEmpty(lChild));
@@ -1610,7 +1610,7 @@ begin
       Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
       Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
     end else begin
-      lExpectedFailure := 'UIA GetPatternProvider failed: EInvalidOperation';
+      lExpectedFailure := 'UIA GetPatternProvider failed: EInvalidOperation: Synthetic default action pattern failure.';
       Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
       lRoot.Fail := False;
       Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));

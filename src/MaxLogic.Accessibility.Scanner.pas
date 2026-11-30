@@ -5,7 +5,7 @@ interface
 uses
   System.Generics.Collections,
   Winapi.Windows,
-  Vcl.Controls, Vcl.Forms;
+  Vcl.Controls, Vcl.Forms, Vcl.Grids;
 
 type
   TAccessibilityTextInfo = record
@@ -78,10 +78,22 @@ type
     function ResolveAdapter(aControl: TControl): IAccessibilityControlAdapter;
   end;
 
+  TAccessibilityInplaceEditorTextState = (ietsOther, ietsUnavailable, ietsOrdinary, ietsMasked);
+  TAccessibilityInplaceEditorTextPolicy = function(aEditor: TInplaceEdit;
+    aCheckPassword: Boolean): TAccessibilityInplaceEditorTextState;
+  TAccessibilityInplaceEditorLoadPolicy = function(aEditor: TInplaceEdit): TAccessibilityInplaceEditorTextState;
+
   TAccessibilityEditProtection = record
   public
+    class function CanReadMaskedText(aAllowMasked: Boolean = False): Boolean; static;
+    class function BoundaryMessageIsProtected(aControl: TControl): Boolean; static;
     class function CanMask(aControl: TControl): Boolean; static;
     class function IsMasked(aControl: TControl): Boolean; static;
+    class function IsMaskedWithoutGridContext(aControl: TControl): Boolean; static;
+    class function InplaceEditorTextIsUnavailable(aControl: TControl): Boolean; static;
+    class function InplaceEditorLoadedText(aEditor: TInplaceEdit): TAccessibilityInplaceEditorTextState; static;
+    class procedure RegisterInplaceEditorTextPolicy(aPolicy: TAccessibilityInplaceEditorTextPolicy); static;
+    class procedure RegisterInplaceEditorLoadedText(aPolicy: TAccessibilityInplaceEditorLoadPolicy); static;
     class function MustCheckStoredName(aControl: TControl): Boolean; static;
     class function ProcessAllowsReadback: Boolean; static;
     class function ReadEditText(aControl: TControl): string; static;
@@ -114,7 +126,7 @@ uses
   System.Actions, System.Classes, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
   Winapi.Messages,
-  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, Vcl.ToolWin,
+  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
 type
@@ -1243,6 +1255,22 @@ begin
   Result := InspectChildren(aParent, lFirstChild, 1) and lMasked;
 end;
 
+class function TAccessibilityEditProtection.CanReadMaskedText(aAllowMasked: Boolean): Boolean;
+begin
+  Result := aAllowMasked or ProcessAllowsReadback;
+end;
+
+class function TAccessibilityEditProtection.BoundaryMessageIsProtected(aControl: TControl): Boolean;
+begin
+  try
+    Result := InplaceEditorTextIsUnavailable(aControl) or
+      (not ProcessAllowsReadback and IsMasked(aControl));
+  except
+    // A mask getter can itself raise. Keep the original message private when the mask is unknown.
+    Result := True;
+  end;
+end;
+
 class function TAccessibilityEditProtection.CanMask(aControl: TControl): Boolean;
 var
   lProperties: TMaskProperties;
@@ -1259,7 +1287,53 @@ begin
   Result := lProperties.HasMaskProperty or CanInspectComposite(aControl, lProperties);
 end;
 
+var
+  gInplaceEditorTextPolicy: TAccessibilityInplaceEditorTextPolicy;
+  gInplaceEditorLoadedText: TAccessibilityInplaceEditorLoadPolicy;
+
+function InplaceEditorTextState(aControl: TControl; aCheckPassword: Boolean): TAccessibilityInplaceEditorTextState;
+begin
+  if Assigned(gInplaceEditorTextPolicy) and (aControl is TInplaceEdit) then
+  begin
+    Exit(gInplaceEditorTextPolicy(aControl as TInplaceEdit, aCheckPassword));
+  end;
+  Result := ietsOther;
+end;
+
+class procedure TAccessibilityEditProtection.RegisterInplaceEditorTextPolicy(
+  aPolicy: TAccessibilityInplaceEditorTextPolicy);
+begin
+  gInplaceEditorTextPolicy := aPolicy;
+end;
+
+class procedure TAccessibilityEditProtection.RegisterInplaceEditorLoadedText(
+  aPolicy: TAccessibilityInplaceEditorLoadPolicy);
+begin
+  gInplaceEditorLoadedText := aPolicy;
+end;
+
+class function TAccessibilityEditProtection.InplaceEditorLoadedText(
+  aEditor: TInplaceEdit): TAccessibilityInplaceEditorTextState;
+begin
+  if Assigned(gInplaceEditorLoadedText) then
+  begin
+    Exit(gInplaceEditorLoadedText(aEditor));
+  end;
+  Result := ietsUnavailable;
+end;
+
+class function TAccessibilityEditProtection.InplaceEditorTextIsUnavailable(aControl: TControl): Boolean;
+begin
+  Result := InplaceEditorTextState(aControl, False) = ietsUnavailable;
+end;
+
 class function TAccessibilityEditProtection.IsMasked(aControl: TControl): Boolean;
+begin
+  Result := (InplaceEditorTextState(aControl, True) in [ietsUnavailable, ietsMasked]) or
+    IsMaskedWithoutGridContext(aControl);
+end;
+
+class function TAccessibilityEditProtection.IsMaskedWithoutGridContext(aControl: TControl): Boolean;
 var
   lHandle: HWND;
   lProperties: TMaskProperties;
@@ -1341,7 +1415,7 @@ var
   lVariant: Variant;
 begin
   Result := '';
-  if aControl = nil then
+  if (aControl = nil) or InplaceEditorTextIsUnavailable(aControl) then
   begin
     Exit;
   end;
@@ -1418,7 +1492,11 @@ end;
 class function TAccessibilityEditProtection.ProtectText(aControl: TControl; const aText: string;
   aRedact, aAllowSafeText: Boolean): string;
 begin
-  if not aRedact or (aText = '') then
+  if (aText = '') or InplaceEditorTextIsUnavailable(aControl) then
+  begin
+    Exit('');
+  end;
+  if not aRedact then
   begin
     Exit(aText);
   end;
@@ -1543,7 +1621,7 @@ var
 begin
   Result := Default(TAccessibilityTextInfo);
   aEditTextName := False;
-  if aControl = nil then
+  if (aControl = nil) or TAccessibilityEditProtection.InplaceEditorTextIsUnavailable(aControl) then
   begin
     Exit;
   end;

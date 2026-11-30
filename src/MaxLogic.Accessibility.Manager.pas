@@ -51,8 +51,10 @@ type
   public
     class function ApplicationInstalled: Boolean; static;
     class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
+    class function GridDescriptionReadsSuppressed: Boolean; static;
     class function InstalledFormCount: Integer; static;
     class function ListMaintenanceWindow: HWND; static;
+    class procedure NotifyDrawGridDescriptionChanged(aGrid: TWinControl); static;
     class procedure NotifyGridHeadersChanged(aGrid: TWinControl); static;
     class function ReadHintController: TComponent; static;
     class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
@@ -323,6 +325,7 @@ type
     fListBoxSelectionTracker: IAccessibilityListBoxSelectionTracker;
     fMsaaAccessible: IAccessible;
     fNativeListDispatchActive: Boolean;
+    fCheckListSpaceInProgress: Boolean;
     fOriginalWindowProc: TWndMethod;
     fPassive: Boolean;
     fPreserveNativeWindowAccessibility: Boolean;
@@ -351,6 +354,7 @@ type
     procedure RememberGridEditorLoad(const aCell: TPoint);
     procedure HandleHostedGridClick(var aMessage: TMessage);
     procedure HandleHostedGridWheel(var aMessage: TMessage);
+    procedure HandleCheckListSpace(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -792,30 +796,14 @@ end;
 
 function ShouldHookMissingWindowControl(aControl: TWinControl): Boolean;
 begin
-  Result := (aControl is TPageControl) or ((not aControl.TabStop) and (aControl.ControlCount > 0));
+  Result := (aControl is TPageControl) or (aControl is TRadioGroup) or
+    ((not aControl.TabStop) and (aControl.ControlCount > 0));
 end;
 
 function ShouldPreserveNativeWindowAccessibility(aControl: TWinControl): Boolean;
 begin
   Result := (aControl is TCustomCheckBox) or ((aControl is TRadioButton) and
     not ((aControl.Parent is TRadioGroup) or (aControl.Parent is TCustomGroupBox)));
-end;
-
-procedure EnsureRadioGroupButtonHandles(aControl: TControl);
-var
-  i: Integer;
-  lRadioGroup: TRadioGroup;
-begin
-  if not (aControl is TRadioGroup) then
-  begin
-    Exit;
-  end;
-
-  lRadioGroup := TRadioGroup(aControl); //PALOFF STWA6 guarded by is TRadioGroup
-  for i := 0 to Pred(lRadioGroup.Items.Count) do
-  begin
-    lRadioGroup.Buttons[i].HandleNeeded;
-  end;
 end;
 
 function MouseCoordinateWord(aValue: Integer): Word;
@@ -2584,7 +2572,7 @@ begin
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed form hook form=%s hwnd=%d childHooks=%d',
-      [ControlDescription(aForm), aForm.Handle, fChildHooks.Count]));
+      [ControlDescription(aForm), TAccessibilityScanner.AllocatedControlHandle(aForm), fChildHooks.Count]));
   end;
   if lNativeLabelNames then
   begin
@@ -3074,7 +3062,6 @@ begin
   if Supports(aProvider, IAccessibilityVclControlProviderInfo, lInfo) then
   begin
     lControl := lInfo.Control;
-    EnsureRadioGroupButtonHandles(lControl);
     if lControl is TRadioGroup then
     begin
       HookRadioGroupButtonWindows(TRadioGroup(lControl), aProvider);
@@ -3145,12 +3132,12 @@ begin
     Exit;
   end;
 
-  for i := 0 to Pred(aRadioGroup.Items.Count) do
+  for i := 0 to Pred(aRadioGroup.ControlCount) do
   begin
-    lButton := aRadioGroup.Buttons[i];
-    lButton.HandleNeeded;
-    if TryFindProviderForControl(aProvider, lButton, lButtonProvider) then
+    if (aRadioGroup.Controls[i] is TRadioButton) and
+      TryFindProviderForControl(aProvider, aRadioGroup.Controls[i], lButtonProvider) then
     begin
+      lButton := TRadioButton(aRadioGroup.Controls[i]);
       HookControlWindow(lButton, lButtonProvider, False);
     end;
   end;
@@ -3503,8 +3490,7 @@ begin
   Result := False;
   TAccessibilityProviderEvents.BeginEventBatch;
   try
-    if not TAccessibilityProviderEvents.ClientsAreListening(fApi) or not RuntimeSyncActive or
-      not fForm.HandleAllocated then
+    if not TAccessibilityProviderEvents.ClientsAreListening(fApi) or not RuntimeSyncActive then
     begin
       Exit;
     end;
@@ -3518,7 +3504,11 @@ begin
       lLiveSetting := UIA_LiveSetting_Polite;
     end;
 
-    lHwnd := fForm.Handle;
+    lHwnd := TAccessibilityScanner.AllocatedControlHandle(fForm);
+    if lHwnd = 0 then
+    begin
+      Exit;
+    end;
     lSender := CreateFormNotificationSender(lHwnd, fApi);
     lStatus := TAccessibilityProviderEvents.RaiseNotificationResult(lSender,
       NotificationKind_Other, lProcessing, aText, aActivityId, fApi);
@@ -3527,7 +3517,7 @@ begin
       Exit(True);
     end;
     if ((lStatus <> UIA_E_NOTIFICATION_EXPORT_MISSING) and (lStatus <> E_NOTIMPL)) or
-      not RuntimeSyncActive or not fForm.HandleAllocated or (fForm.Handle <> lHwnd) then
+      not RuntimeSyncActive or (TAccessibilityScanner.AllocatedControlHandle(fForm) <> lHwnd) then
     begin
       Exit;
     end;
@@ -3754,8 +3744,11 @@ begin
     begin
       Exit;
     end;
+    // A registered callback owns Name on demand. Ordinary text changes are not Name events.
     if fRuntimeGridNames.TryGetValue(lIdentity, lOldGridItem) and aPublishChanges and
-      (lOldGridItem.Name <> lNewGridItem.Name) then
+      (lOldGridItem.Name <> lNewGridItem.Name) and
+      (not (TObject(aGridKey) is TDrawGrid) or
+        (TAccessibilityGridDescriptionDeclaration.Find(TObject(aGridKey) as TDrawGrid) = nil)) then
     begin
       lOldName := TAccessibilityEditProtection.ProtectText(nil, lOldGridItem.Name,
         lNewGridItem.ProtectedEdit and not lOldGridItem.ProtectedEdit);
@@ -4076,6 +4069,7 @@ begin
     Exit;
   end;
 
+  TAccessibilityDiagnostics.RecordIdleProbe(aipFormWalk);
   if ReconcileRuntimeHierarchy(True) then
   begin
     Exit;
@@ -4193,7 +4187,8 @@ begin
     fHoverCache.ClearMiss;
   end;
 
-  if (not fPassive) and (fForm <> nil) and (fProvider <> nil) and (aMessage.Msg = WM_GETOBJECT) then
+  if (not fPassive) and (fForm <> nil) and fForm.HandleAllocated and (fProvider <> nil) and
+    (aMessage.Msg = WM_GETOBJECT) then
   begin
     if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) and
       TAccessibilityProviderWindowMessages.TryHandleGetObject(fForm.Handle, aMessage.WParam, aMessage.LParam,
@@ -4271,6 +4266,7 @@ constructor TAccessibilityControlWindowHook.Create(aControl: TWinControl;
   aDirectGridEditor: Boolean);
 var
   lProviderNode: IAccessibilityProviderNodeInternal;
+  lProviderObject: TObject;
 begin
   inherited Create(nil);
   if aControl = nil then
@@ -4288,6 +4284,12 @@ begin
     (lProviderNode.ProviderObject is TAccessibilityHostedFragmentRoot);
   fProviderTracksControlWindow := aControl.HandleAllocated and
     (ProviderNativeWindowHandle(aProvider) = aControl.Handle);
+  if not fProviderTracksControlWindow and Supports(fProvider, IAccessibilityProviderNodeInternal, lProviderNode) then
+  begin
+    lProviderObject := lProviderNode.ProviderObject;
+    fProviderTracksControlWindow := (lProviderObject is TAccessibilityProviderNode) and
+      (TAccessibilityProviderNodeAccess(lProviderObject).NativeWindowOwner = aControl);
+  end;
   fRootProvider := aRootProvider;
   fDirectGridEditor := aDirectGridEditor;
   fGridEditorLoadedCell := Point(-1, -1);
@@ -4309,7 +4311,7 @@ begin
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed child hook control=%s hwnd=%d',
-      [ControlDescription(aControl), aControl.Handle]));
+      [ControlDescription(aControl), TAccessibilityScanner.AllocatedControlHandle(aControl)]));
   end;
 end;
 
@@ -4380,7 +4382,7 @@ end;
 
 procedure TAccessibilityControlWindowHook.InitializeListBoxItemTracking;
 begin
-  if fControl is TCustomListBox then
+  if (fControl is TCustomListBox) and fControl.HandleAllocated then
   begin
     fLastListBoxIndex := TCustomListBox(fControl).ItemIndex;
     fHasLastListBoxIndex := True;
@@ -4415,7 +4417,7 @@ end;
 function TAccessibilityControlWindowHook.NativeListBoxShouldHandleGetObject(const aMessage: TMessage): Boolean;
 begin
   Result := (not fPassive) and (fControl is TCustomListBox) and (fProvider <> nil) and
-    (aMessage.Msg = WM_GETOBJECT) and not ProviderPublishesControlNativeWindowHandle;
+    fControl.HandleAllocated and (aMessage.Msg = WM_GETOBJECT) and not ProviderPublishesControlNativeWindowHandle;
 end;
 
 function TAccessibilityControlWindowHook.NativeListBoxShouldHandleNavigationMessage(
@@ -4459,7 +4461,7 @@ var
   lHwnd: HWND;
 begin
   Result := False;
-  if (fControl = nil) or (fProvider = nil) then
+  if (fControl = nil) or (fProvider = nil) or not fControl.HandleAllocated then
   begin
     Exit;
   end;
@@ -5016,6 +5018,10 @@ begin
         ((aMessage.Msg = WM_MOUSEWHEEL) or (aMessage.Msg = CM_MOUSEWHEEL)) and OwnsFocusWindow(GetFocus) then
       begin
         HandleHostedGridWheel(aMessage);
+      end else if (aMessage.Msg = WM_CHAR) and (aMessage.WParam = Ord(' ')) and
+        not fCheckListSpaceInProgress and (fControl is TCustomCheckListBox) then
+      begin
+        HandleCheckListSpace(aMessage);
       end else begin
         HandleActiveWindowMessage(aMessage);
       end;
@@ -5045,6 +5051,61 @@ begin
       LogProviderBoundaryException(lProvider, 'Control WM_GETOBJECT', ExceptObject);
     end;
     aMessage.Result := 0;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleCheckListSpace(var aMessage: TMessage);
+var
+  lBefore, lAfter: TCheckBoxState;
+  lCount, lIndex: Integer;
+  lList: TCustomCheckListBox;
+  lPublisher: IAccessibilityCheckListStatePublisher;
+  lReadState: Boolean;
+  lText: string;
+begin
+  lBefore := cbUnchecked;
+  lCount := 0;
+  lIndex := -1;
+  lReadState := False;
+  lList := fControl as TCustomCheckListBox;
+  try
+    if (lList <> nil) and lList.HandleAllocated and Supports(fProvider, IAccessibilityCheckListStatePublisher,
+      lPublisher) and TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+    begin
+      lIndex := lList.ItemIndex;
+      lCount := lList.Items.Count;
+      if (lIndex >= 0) and (lIndex < lCount) and not lList.Header[lIndex] then
+      begin
+        lBefore := lList.State[lIndex];
+        lText := lList.Items[lIndex];
+        lReadState := True;
+      end;
+    end;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('CheckList state before Space', ExceptObject);
+  end;
+
+  fCheckListSpaceInProgress := True;
+  try
+    HandleActiveWindowMessage(aMessage);
+  finally
+    fCheckListSpaceInProgress := False;
+    if lReadState then
+    begin
+      try
+        if not fPassive and (fControl = lList) and lList.HandleAllocated and
+          (lList.Items.Count = lCount) and (lList.Items[lIndex] = lText) and not lList.Header[lIndex] then
+        begin
+          lAfter := lList.State[lIndex];
+          if lAfter <> lBefore then
+          begin
+            lPublisher.PublishCheckStateChange(lIndex, ToggleState(Ord(lBefore)), ToggleState(Ord(lAfter)));
+          end;
+        end;
+      except
+        TAccessibilityDiagnostics.LogBoundaryException('CheckList state after Space', ExceptObject);
+      end;
+    end;
   end;
 end;
 
@@ -5355,8 +5416,8 @@ begin
     fFormHook.NativeLabelNameWindowDestroying(fControl);
   end;
 
-  if (not fPreserveNativeWindowAccessibility) and (not fPassive) and (fControl <> nil) and (fProvider <> nil) and
-    (aMessage.Msg = WM_GETOBJECT) then
+  if (not fPreserveNativeWindowAccessibility) and (not fPassive) and (fControl <> nil) and
+    fControl.HandleAllocated and (fProvider <> nil) and (aMessage.Msg = WM_GETOBJECT) then
   begin
     if GetObjectIdMatches(aMessage.LParam, DWORD(UiaRootObjectId)) then
     begin
@@ -5517,6 +5578,15 @@ begin
   if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and (fFormHook <> nil) then
   begin
     fFormHook.NativeLabelNameWindowCreated(fControl);
+  end;
+  if (aMessage.Msg = WM_PARENTNOTIFY) and (TWMParentNotify(aMessage).Event = WM_CREATE) and
+    (fControl is TRadioGroup) and (fFormHook <> nil) then
+  begin
+    // VCL creates streamed radio buttons from the group's CreateWnd, after its own WM_CREATE.
+    if fFormHook.ReconcileRuntimeHierarchy(True) and fPassive then
+    begin
+      Exit;
+    end;
   end;
   if lIsBlurMessage then
   begin
@@ -5942,6 +6012,8 @@ begin
           lState.ScheduleListMaintenance;
         end;
       end else begin
+        // A protection token from a detached outer dispatch must not survive an ordinary idle.
+        lState.fNativeListProtectedIdleDepth := 0;
         lState.CancelListMaintenance;
         lState.SynchronizeInstalledFormProperties;
       end;
@@ -6884,7 +6956,7 @@ begin
   end;
 
   try
-    if (aForm = nil) or not aForm.HandleAllocated or not HasAnnouncementText(aText) then
+    if (TAccessibilityScanner.AllocatedControlHandle(aForm) = 0) or not HasAnnouncementText(aText) then
     begin
       Exit;
     end;
@@ -6931,6 +7003,15 @@ begin
   AccessibilityActionMenuWinEventProc(0, EVENT_OBJECT_FOCUS, aHwnd, Longint(OBJID_CLIENT), aChildId, 0, 0);
 end;
 
+class function TAccessibilityManagerInternals.GridDescriptionReadsSuppressed: Boolean;
+var
+  lState: TAccessibilityManagerState;
+begin
+  // UIA and WinEvent publication can synchronously cause a client Name read.
+  Result := gIdleForwarding or (gNativeListDispatchDepth > 0) or
+    (TryGetManagerState(lState) and lState.fSynchronizingForms);
+end;
+
 class function TAccessibilityManagerInternals.InstalledFormCount: Integer;
 var
   lState: TAccessibilityManagerState;
@@ -6951,6 +7032,38 @@ begin
   begin
     Result := lState.fMaintenanceWindow;
   end;
+end;
+
+class procedure TAccessibilityManagerInternals.NotifyDrawGridDescriptionChanged(aGrid: TWinControl);
+var
+  lFormHook: TAccessibilityFormWindowHook;
+  lHook: TAccessibilityControlWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(GetParentForm(aGrid));
+  if (lMarker = nil) or (lMarker.fHook = nil) then
+  begin
+    Exit;
+  end;
+  lFormHook := lMarker.fHook;
+  if not lFormHook.RuntimeSyncActive or (lFormHook.fObservedScan = nil) then
+  begin
+    Exit;
+  end;
+
+  // A window omitted by the scanner can still have a form-root forwarding hook.
+  if lFormHook.fChildHooksByControl.TryGetValue(Pointer(aGrid), lHook) and (lHook <> nil) and
+    (lHook.fProvider = lFormHook.fProvider.RawElementProvider) then
+  begin
+    lFormHook.fChildHooks.Remove(lHook);
+    lFormHook.fChildHooksByControl.Remove(lHook.fControlKey);
+    if not lHook.Passivate then
+    begin
+      lHook.Free;
+    end;
+  end;
+  lFormHook.fObservedScan.Refresh;
+  lFormHook.ReconcileRuntimeHierarchy(True); //PALOFF WARN44 explicit refresh has no caller result
 end;
 
 class procedure TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid: TWinControl);

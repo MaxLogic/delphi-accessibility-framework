@@ -3,9 +3,20 @@ unit MaxLogic.Accessibility.Scanner;
 interface
 
 uses
-  System.Generics.Collections, Vcl.Controls, Vcl.Forms, Vcl.Grids;
+  System.Classes, System.Generics.Collections,
+  Winapi.Windows,
+  Vcl.Controls, Vcl.Forms, Vcl.Grids;
 
 type
+  TAccessibilityGridCellDescription = function(aGrid: TDrawGrid; aCol, aRow: Integer): string of object;
+
+  TAccessibilityGridDescriptionDeclaration = class(TComponent)
+  public
+    Callback: TAccessibilityGridCellDescription;
+    class function Find(aGrid: TDrawGrid): TAccessibilityGridDescriptionDeclaration; static;
+    class function IsForDrawGrid(aControl: TControl): Boolean; static;
+  end;
+
   TAccessibilityTextInfo = record
     Name: string;
     HelpText: string;
@@ -127,6 +138,8 @@ type
     // Explicit VCL-thread audit. The report contains component identifiers and reason codes.
     class function AuditFormNames(aForm: TCustomForm; aMaxControls: Integer = 512):
       TAccessibilityNameAuditReport; static;
+
+    class function AllocatedControlHandle(aControl: TControl): HWND; static;
     class function ObserveForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
       IAccessibilityObservedFormScan; static;
     class procedure ReleaseRetainedControlHooks; static;
@@ -137,9 +150,9 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
+  System.Actions, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
-  Winapi.Messages, Winapi.Windows,
+  Winapi.Messages,
   Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
@@ -756,6 +769,10 @@ begin
       Continue;
     end;
 
+    if aIncludeHiddenParents and TAccessibilityEditProtection.IsMasked(aChildren[i]) then
+    begin
+      Continue;
+    end;
     lText := TAccessibilityText.Clean(ReadStringProperty(aChildren[i], 'Caption', aCache));
     if lText = '' then
     begin
@@ -874,6 +891,30 @@ end;
 function TAccessibilityTextInfo.IsEmpty: Boolean;
 begin
   Result := (Name = '') and (HelpText = '');
+end;
+
+class function TAccessibilityGridDescriptionDeclaration.Find(aGrid: TDrawGrid): TAccessibilityGridDescriptionDeclaration;
+var
+  i: Integer;
+  lComponent: TComponent;
+begin
+  Result := nil;
+  if aGrid <> nil then
+  begin
+    for i := Pred(aGrid.ComponentCount) downto 0 do
+    begin
+      lComponent := aGrid.Components[i];
+      if lComponent is TAccessibilityGridDescriptionDeclaration then
+      begin
+        Exit(lComponent as TAccessibilityGridDescriptionDeclaration);
+      end;
+    end;
+  end;
+end;
+
+class function TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl: TControl): Boolean;
+begin
+  Result := (aControl is TDrawGrid) and not (aControl is TStringGrid) and (Find(aControl as TDrawGrid) <> nil);
 end;
 
 class function TAccessibilityControlInfo.Include(aControl: TControl; const aName: string; const aHelpText: string):
@@ -1085,7 +1126,7 @@ begin
   end;
 end;
 
-function AllocatedControlHandle(aControl: TControl): HWND;
+class function TAccessibilityScanner.AllocatedControlHandle(aControl: TControl): HWND;
 begin
   Result := 0;
   if aControl is TWinControl then
@@ -1375,7 +1416,7 @@ begin
   end;
   if (aControl.ClassType = TEdit) or (aControl.ClassType = TMemo) then
   begin
-    lHandle := AllocatedControlHandle(aControl);
+    lHandle := TAccessibilityScanner.AllocatedControlHandle(aControl);
     Exit((TScannerEditAccess(aControl).PasswordChar <> #0) or
       ((lHandle <> 0) and ControlWindowIsMasked(lHandle, aControl)));
   end;
@@ -1385,7 +1426,7 @@ begin
   begin
     Exit(True);
   end;
-  lHandle := AllocatedControlHandle(aControl);
+  lHandle := TAccessibilityScanner.AllocatedControlHandle(aControl);
   if lHandle = 0 then
   begin
     Exit(False);
@@ -1421,7 +1462,7 @@ var
   lLength: Integer;
 begin
   // Stock edits can return short text without a separate WM_GETTEXTLENGTH call.
-  if (aControl.ClassType = TEdit) and (AllocatedControlHandle(aControl) <> 0) then
+  if (aControl.ClassType = TEdit) and (TAccessibilityScanner.AllocatedControlHandle(aControl) <> 0) then
   begin
     FillChar(lBuffer, SizeOf(lBuffer), 0);
     lLength := aControl.GetTextBuf(lBuffer, Length(lBuffer));
@@ -2272,6 +2313,11 @@ begin
     Exit;
   end;
 
+  if TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl) then
+  begin
+    Exit(TAccessibilityControlInfo.Include(aControl, lText.Name, lText.HelpText));
+  end;
+
   if (aControl is TWinControl) and TWinControl(aControl).TabStop and not aTextInput then
   begin
     Exit(TAccessibilityControlInfo.Omit);
@@ -2304,6 +2350,11 @@ var
   lNextParent: TAccessibilityScanNode;
   lTextInput: Boolean;
 begin
+  // Uncreated grids can own dormant in-place editors whose getters request the grid window.
+  if (aParent is TCustomGrid) and not aParent.HandleAllocated then
+  begin
+    Exit;
+  end;
   lChildren := SortedChildren(aParent, aOwnerOrder);
   lFocusLabels := nil;
   lLabelsPrepared := False;

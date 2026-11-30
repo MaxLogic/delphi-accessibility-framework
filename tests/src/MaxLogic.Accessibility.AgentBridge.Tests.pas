@@ -72,6 +72,14 @@ type
     procedure FormMapFullAvoidsRttiForStandardVclStringProperties;
     [Test]
     procedure FormMapDoesNotAllocateHiddenControlHandles;
+    [TestCase('Form summary', 'forms.list,False')]
+    [TestCase('Window geometry', 'window.info,False')]
+    [TestCase('Full form dump', 'form.map,False')]
+    [TestCase('Full provider dump', 'provider.map,False')]
+    [TestCase('Full form dump with tabs', 'form.map,True')]
+    [TestCase('Full provider dump with tabs', 'provider.map,True')]
+    [Category('AgentBridge,A11Y196')]
+    procedure DiagnosticDumpLeavesUncreatedWindowsLazy(const aCommand: string; aWithPages: Boolean);
     [Test]
     procedure ControlInfoEnrichesOneSnapshotRefWithoutFullMapScan;
     [Test]
@@ -2692,6 +2700,86 @@ begin
       Assert.IsFalse(lHiddenEdit.HandleAllocated, 'form.map should not allocate HWNDs for hidden controls.');
     finally
       lMap.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+function AllocatedFixtureWindowCount(const aWindows: array of TWinControl): Integer;
+var
+  lControl: TWinControl;
+begin
+  Result := 0;
+  for lControl in aWindows do
+  begin
+    if lControl.HandleAllocated then
+    begin
+      Inc(Result);
+    end;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.DiagnosticDumpLeavesUncreatedWindowsLazy(const aCommand: string;
+  aWithPages: Boolean);
+var
+  lActivePage: TTabSheet;
+  lBefore: Integer;
+  lCombo: TComboBox;
+  lEdit: TEdit;
+  lForm: TForm;
+  lInactiveEdit: TEdit;
+  lInactivePage: TTabSheet;
+  lList: TListBox;
+  lMemo: TMemo;
+  lPages: TPageControl;
+  lResponse: TJSONObject;
+  lWindows: TArray<TWinControl>;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.Name := 'DiagnosticLazyForm';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Visible := False;
+    lEdit.Parent := lForm;
+    lEdit.Text := 'Synthetic hidden value';
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lMemo := TMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.Text := 'Synthetic memo line';
+    lCombo := TComboBox.Create(lForm);
+    lCombo.Parent := lForm;
+    lWindows := [lForm, lEdit, lList, lMemo, lCombo];
+    if aWithPages then
+    begin
+      lPages := TPageControl.Create(lForm);
+      lPages.Parent := lForm;
+      lActivePage := TTabSheet.Create(lForm);
+      lActivePage.PageControl := lPages;
+      lInactivePage := TTabSheet.Create(lForm);
+      lInactivePage.PageControl := lPages;
+      lPages.ActivePage := lActivePage;
+      lInactiveEdit := TEdit.Create(lForm);
+      lInactiveEdit.Parent := lInactivePage;
+      lWindows := lWindows + [lPages, lActivePage, lInactivePage, lInactiveEdit];
+      Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    end else begin
+      Assert.IsFalse(lForm.HandleAllocated);
+    end;
+    Assert.IsFalse(lEdit.HandleAllocated);
+    Assert.IsFalse(lList.HandleAllocated);
+    Assert.IsFalse(lMemo.HandleAllocated);
+    Assert.IsFalse(lCombo.HandleAllocated);
+    lBefore := AllocatedFixtureWindowCount(lWindows);
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(Format(
+      '{"cmd":"%s","target":"name","name":"DiagnosticLazyForm","detail":"full","maxDepth":6}', [aCommand])));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lBefore, AllocatedFixtureWindowCount(lWindows), 'Fixture HWNDs after ' + aCommand + '.');
+    finally
+      lResponse.Free;
     end;
   finally
     lForm.Free;

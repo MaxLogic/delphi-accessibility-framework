@@ -54,7 +54,7 @@ type
     SortedChildrenSortCount: Integer;
   end;
 
-  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape);
+  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape, aipFormWalk);
 
   TAccessibilityProviderHotspotMetrics = record
   public
@@ -968,6 +968,7 @@ begin
     ',"idlePropertySnapshotProbeCount":' + IntToStr(IdleProbeCounts[aipPropertySnapshot]) +
     ',"idleGridNameProbeCount":' + IntToStr(IdleProbeCounts[aipGridName]) +
     ',"idleGridShapeProbeCount":' + IntToStr(IdleProbeCounts[aipGridShape]) +
+    ',"idleFormWalkCount":' + IntToStr(IdleProbeCounts[aipFormWalk]) +
     ',"managerHookLookupCount":' + IntToStr(ManagerHookLookupCount) +
     ',"managerHookLookupProbeCount":' + IntToStr(ManagerHookLookupProbeCount) +
     ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +

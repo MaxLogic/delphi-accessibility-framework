@@ -209,7 +209,34 @@ For controls such as `TVirtualStringTree` that already provide their own accessi
 
 Negative hover caching is conservative for custom providers. Built-in form, panel, and group-box providers implement `IAccessibilityVclHoverGeometryPartition` only when their direct VCL child rectangles fully describe every possible hover target. A custom provider with virtual or non-VCL children should not implement this optional interface. A custom provider may opt in by implementing it and returning `True` only when the same direct-child geometry guarantee holds; otherwise the manager resolves every hover point so virtual targets cannot be hidden by a stale miss.
 
+## Programmatic announcements
+
+Call `TAccessibilityManager.TryAnnounce` on the VCL thread with an installed form and a status message supplied by the application.
+
+```pascal
+uses
+  MaxLogic.Accessibility.Manager;
+
+// In a form method, after installing accessibility.
+if TAccessibilityManager.TryAnnounce(Self, 'Report saved.') then
+begin
+  // UI Automation accepted the event.
+end;
+
+TAccessibilityManager.TryAnnounce(Self, 'Connection lost.', apUrgent, 'connection');
+```
+
+The simple call uses `apNormal` and the activity ID `vcl-announcement`. The priority overload also defaults to that activity ID. Supply a stable ID to group updates that belong to the same activity. Normal priority asks UI Automation to process the most recent announcement. Urgent priority requests important processing. If the notification API is unavailable, the framework raises a polite or assertive live-region event from a sender backed by the form HWND. The announcement adds no child to the UIA or MSAA tree. The screen reader decides whether to speak or interrupt.
+
+The Boolean result is true when a UI Automation event was raised. An unavailable form or listener, a call from another thread, and publication failure return false. Text containing only whitespace or NUL characters returns false, as does text longer than 4,096 UTF-16 code units. The framework sends accepted text unchanged and creates no hint. Diagnostics record the text length when publication raises an exception.
+
 ## Diagnostics
+
+### Accessible-name audit
+
+Call `TAccessibilityScanner.AuditFormNames(Form)` on the VCL thread to review the naming of a form's text inputs, tab stops, and speed buttons. Use `MaxLogic.Accessibility.Scanner` and read the returned `Issues` array. It contains component names, class names, and reason codes for missing names, fallback names, ambiguous labels, and protected controls. Review fallback and ambiguous names in context. The audit recognizes intentional captions and explicit names. For text inputs, it also recognizes unambiguous linked or adjacent labels with the same parent.
+
+Each explicit call examines at most 512 child controls and can take a lower limit as its second argument. `ControlsExamined` and `Truncated` indicate how much of the form was checked. The audit includes hidden controls and inactive pages. It uses VCL naming properties and label relationships and creates no window handles. It does not verify native UIA or MSAA properties or use an editable value as a name. A truncated report can omit labels and controls. The report exports only component names, class names, and reason codes.
 
 The `providerCallsOffMainThread` field in the provider metrics JSON is the cumulative number of off-main UI Automation provider calls for the lifetime of the process. It stays active with timing metrics disabled and survives timing metric resets, so a new measurement preserves earlier violations. Diagnostics logs the first violation observed while logging is enabled.
 

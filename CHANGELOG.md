@@ -3,6 +3,8 @@
 ## 2026-11-29
 
 ### Changed
+- Applications can audit a form's accessible names on demand and report missing names, fallback names, ambiguous labels, and protected controls.
+- Applications can publish status announcements through TAccessibilityManager.TryAnnounce. The API supports normal and urgent priority and uses a window-backed live-region event when UI Automation notifications are unavailable.
 - Linking `MaxLogic.Accessibility.TmsAdvStringGridAdapters` enables protection for TMS password cell names, values, events and framework hint announcements. Password cells follow the same readback opt-ins as masked edits.
 - The local agent bridge pipe accepts request lines up to 1 MiB of UTF-8 and returns a protocol error for larger lines. Read and write deadlines release stalled connections.
 - Applications can opt in to UI Automation row and column header associations on individual VCL and TMS string grids. Data cell names stay cell-only.

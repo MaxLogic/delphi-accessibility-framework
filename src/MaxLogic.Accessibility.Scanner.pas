@@ -108,8 +108,25 @@ type
     class function Extract(aControl: TControl): TAccessibilityTextInfo; static;
   end;
 
+  TAccessibilityNameAuditKind = (nakMissingName, nakFallbackName, nakAmbiguousLabel, nakProtected);
+
+  TAccessibilityNameAuditIssue = record
+    ControlName: string;
+    ControlClass: string;
+    Kind: TAccessibilityNameAuditKind;
+  end;
+
+  TAccessibilityNameAuditReport = record
+    ControlsExamined: Integer;
+    Truncated: Boolean;
+    Issues: TArray<TAccessibilityNameAuditIssue>;
+  end;
+
   TAccessibilityScanner = record
   public
+    // Explicit VCL-thread audit. The report contains component identifiers and reason codes.
+    class function AuditFormNames(aForm: TCustomForm; aMaxControls: Integer = 512):
+      TAccessibilityNameAuditReport; static;
     class function ObserveForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
       IAccessibilityObservedFormScan; static;
     class procedure ReleaseRetainedControlHooks; static;
@@ -123,7 +140,7 @@ uses
   System.Actions, System.Classes, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
   Winapi.Messages, Winapi.Windows,
-  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
+  Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
 type
@@ -132,6 +149,8 @@ type
     OriginalIndex: Integer;
     SortKey: Integer;
   end;
+
+  TScannerLabelResolution = (slrNone, slrResolved, slrAmbiguous);
 
   TScannerLabelCandidate = record
     Control: TControl;
@@ -663,8 +682,9 @@ begin
   Result := MaxInt;
 end;
 
-function TryFindAssociatedLabel(aControl: TControl; const aLabels: TArray<TScannerLabelCandidate>;
-  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; out aLabel: TScannerLabelCandidate): Boolean;
+function FindAssociatedLabel(aControl: TControl; const aLabels: TArray<TScannerLabelCandidate>;
+  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; out aLabel: TScannerLabelCandidate):
+  TScannerLabelResolution;
 var
   i: Integer;
   lAmbiguous: Boolean;
@@ -672,7 +692,7 @@ var
   lCandidate: TScannerLabelCandidate;
   lCandidateScore: Integer;
 begin
-  Result := False;
+  Result := slrNone;
   aLabel := Default(TScannerLabelCandidate);
   if (aControl = nil) or (aControl.Parent = nil) then
   begin
@@ -681,7 +701,7 @@ begin
 
   if (aFocusLabels <> nil) and aFocusLabels.TryGetValue(aControl, aLabel) then
   begin
-    Exit(True);
+    Exit(slrResolved);
   end;
 
   lAmbiguous := False;
@@ -705,12 +725,20 @@ begin
       lAmbiguous := True;
     end;
   end;
-  Result := (lBestScore < MaxInt) and not lAmbiguous;
+  if lBestScore < MaxInt then
+  begin
+    if lAmbiguous then
+    begin
+      Result := slrAmbiguous;
+    end else begin
+      Result := slrResolved;
+    end;
+  end;
 end;
 
 function BuildLabelCandidates(const aChildren: TArray<TControl>;
   out aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>;
-  aCache: TRttiPropertyCache): TArray<TScannerLabelCandidate>;
+  aCache: TRttiPropertyCache; aIncludeHiddenParents: Boolean = False): TArray<TScannerLabelCandidate>;
 var
   i: Integer;
   lCount: Integer;
@@ -722,7 +750,8 @@ begin
   lCount := 0;
   for i := 0 to High(aChildren) do
   begin
-    if not IsLabelControl(aChildren[i]) or not ControlIsInActiveVisibleTree(aChildren[i]) then
+    if not IsLabelControl(aChildren[i]) or not aChildren[i].Visible or
+      (not aIncludeHiddenParents and not ControlIsInActiveVisibleTree(aChildren[i])) then
     begin
       Continue;
     end;
@@ -2219,8 +2248,7 @@ var
 begin
   aAssociatedLabelControl := nil;
   lText := ExtractText(aControl, aCache, aMasked, aEditTextName);
-  if aTextInput and TryFindAssociatedLabel(aControl, aLabels, aFocusLabels,
-    lAssociatedLabel) then
+  if aTextInput and (FindAssociatedLabel(aControl, aLabels, aFocusLabels, lAssociatedLabel) = slrResolved) then
   begin
     lText.Name := lAssociatedLabel.Text;
     aAssociatedLabelControl := lAssociatedLabel.Control;
@@ -2316,6 +2344,195 @@ begin
     end;
   finally
     lFocusLabels.Free;
+  end;
+end;
+
+function IsAuditNameSource(const aText: string): Boolean;
+begin
+  Result := (aText <> '') and not TAccessibilityText.IsIconFontOnly(aText);
+end;
+
+function HasDeclaredAuditName(aControl: TControl; aTextInput: Boolean; aCache: TRttiPropertyCache): Boolean;
+var
+  lAction: TContainedAction;
+  lActionObject: TObject;
+  lHelp: string;
+  lName: string;
+begin
+  if IsAuditNameSource(ReadStringProperty(aControl, 'AccessibleName', aCache)) or
+    IsAuditNameSource(ReadNestedStringProperty(aControl, 'EditLabel', 'Caption', aCache)) then
+  begin
+    Exit(True);
+  end;
+  if not aTextInput and IsAuditNameSource(ReadStringProperty(aControl, 'Caption', aCache)) then
+  begin
+    Exit(True);
+  end;
+
+  lActionObject := ReadObjectProperty(aControl, 'Action', aCache);
+  if lActionObject is TContainedAction then
+  begin
+    lAction := lActionObject as TContainedAction;
+    if IsAuditNameSource(TAccessibilityText.Clean(lAction.Caption)) then
+    begin
+      Exit(True);
+    end;
+    TAccessibilityText.SplitHint(lAction.Hint, lName, lHelp);
+    if IsAuditNameSource(lName) then
+    begin
+      Exit(True);
+    end;
+  end;
+  TAccessibilityText.SplitHint(ReadStringProperty(aControl, 'Hint', aCache), lName, lHelp);
+  Result := IsAuditNameSource(lName);
+end;
+
+function AuditLabelResolution(aControl: TControl; const aLabels: TArray<TScannerLabelCandidate>;
+  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>): TScannerLabelResolution;
+var
+  lCandidate: TScannerLabelCandidate;
+  lLabel: TScannerLabelCandidate;
+begin
+  Result := FindAssociatedLabel(aControl, aLabels, aFocusLabels, lLabel);
+  if (Result = slrResolved) and (lLabel.FocusControl = aControl) then
+  begin
+    for lCandidate in aLabels do
+    begin
+      if (lCandidate.FocusControl = aControl) and (lCandidate.Control <> lLabel.Control) then
+      begin
+        Exit(slrAmbiguous);
+      end;
+    end;
+  end;
+end;
+
+function TryAuditNameIssue(aControl: TControl; const aLabels: TArray<TScannerLabelCandidate>;
+  aFocusLabels: TDictionary<TControl, TScannerLabelCandidate>; aCache: TRttiPropertyCache;
+  out aKind: TAccessibilityNameAuditKind): Boolean;
+var
+  lTextInput: Boolean;
+begin
+  lTextInput := IsTextInputControl(aControl);
+  if (aControl is TInplaceEdit) or not (lTextInput or ((aControl is TWinControl) and TWinControl(aControl).TabStop) or
+    (aControl is TSpeedButton)) then
+  begin
+    Exit(False);
+  end;
+  if TAccessibilityEditProtection.IsMasked(aControl) then
+  begin
+    aKind := nakProtected;
+    Exit(True);
+  end;
+  if HasDeclaredAuditName(aControl, lTextInput, aCache) then
+  begin
+    Exit(False);
+  end;
+  if lTextInput then
+  begin
+    case AuditLabelResolution(aControl, aLabels, aFocusLabels) of
+      slrResolved: Exit(False);
+      slrAmbiguous:
+        begin
+          aKind := nakAmbiguousLabel;
+          Exit(True);
+        end;
+    end;
+  end;
+  if aControl.Name = '' then
+  begin
+    aKind := nakMissingName;
+  end else begin
+    aKind := nakFallbackName;
+  end;
+  Result := True;
+end;
+
+procedure AuditChildNames(aParent: TWinControl; aMaxControls: Integer; aCache: TRttiPropertyCache;
+  aIssues: TList<TAccessibilityNameAuditIssue>; var aReport: TAccessibilityNameAuditReport);
+var
+  i: Integer;
+  lChild: TControl;
+  lChildren: TArray<TControl>;
+  lChildCount: Integer;
+  lCount: Integer;
+  lFocusLabels: TDictionary<TControl, TScannerLabelCandidate>;
+  lIssue: TAccessibilityNameAuditIssue;
+  lLabels: TArray<TScannerLabelCandidate>;
+begin
+  lChildCount := aParent.ControlCount;
+  lCount := lChildCount;
+  if lCount > aMaxControls - aReport.ControlsExamined then
+  begin
+    lCount := aMaxControls - aReport.ControlsExamined;
+    aReport.Truncated := True;
+  end;
+  if lCount = 0 then
+  begin
+    Exit;
+  end;
+
+  SetLength(lChildren, lCount);
+  for i := 0 to Pred(lCount) do
+  begin
+    lChildren[i] := aParent.Controls[i];
+  end;
+  Inc(aReport.ControlsExamined, lCount);
+  lFocusLabels := nil;
+  try
+    lLabels := BuildLabelCandidates(lChildren, lFocusLabels, aCache, True);
+    for lChild in lChildren do
+    begin
+      if TryAuditNameIssue(lChild, lLabels, lFocusLabels, aCache, lIssue.Kind) then
+      begin
+        lIssue.ControlName := lChild.Name;
+        lIssue.ControlClass := lChild.ClassName;
+        aIssues.Add(lIssue);
+      end;
+    end;
+  finally
+    lFocusLabels.Free;
+  end;
+
+  for lChild in lChildren do
+  begin
+    if lChild is TWinControl then
+    begin
+      AuditChildNames(TWinControl(lChild), aMaxControls, aCache, aIssues, aReport);
+    end;
+  end;
+end;
+
+class function TAccessibilityScanner.AuditFormNames(aForm: TCustomForm; aMaxControls: Integer):
+  TAccessibilityNameAuditReport;
+var
+  lCache: TRttiPropertyCache;
+  lIssues: TList<TAccessibilityNameAuditIssue>;
+begin
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    raise EInvalidOperation.Create('The accessible-name audit must run on the VCL thread.');
+  end;
+  if aForm = nil then
+  begin
+    raise EArgumentNilException.Create('Form must not be nil.');
+  end;
+  if (aMaxControls < 1) or (aMaxControls > 512) then
+  begin
+    raise EArgumentOutOfRangeException.Create('The accessible-name audit limit must be between 1 and 512 controls.');
+  end;
+
+  Result := Default(TAccessibilityNameAuditReport);
+  lCache := TRttiPropertyCache.Create;
+  try
+    lIssues := TList<TAccessibilityNameAuditIssue>.Create;
+    try
+      AuditChildNames(aForm, aMaxControls, lCache, lIssues, Result);
+      Result.Issues := lIssues.ToArray;
+    finally
+      lIssues.Free;
+    end;
+  finally
+    lCache.Free;
   end;
 end;
 

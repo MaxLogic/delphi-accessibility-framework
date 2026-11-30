@@ -281,6 +281,9 @@ type
     class function RaiseNotification(const aProvider: IRawElementProviderSimple; aNotificationKind: NotificationKind;
       aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString; const aActivityId: WideString;
       const aApi: IAccessibilityUiaApi = nil): Boolean; static;
+    class function RaiseNotificationResult(const aProvider: IRawElementProviderSimple;
+      aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
+      const aActivityId: WideString; const aApi: IAccessibilityUiaApi): HResult; static;
     class function RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
       aStructureChangeType: StructureChangeType; const aRuntimeId: array of Integer;
       const aApi: IAccessibilityUiaApi = nil): Boolean; static;
@@ -2487,12 +2490,20 @@ end;
 class function TAccessibilityProviderEvents.RaiseNotification(const aProvider: IRawElementProviderSimple;
   aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
   const aActivityId: WideString; const aApi: IAccessibilityUiaApi): Boolean;
+begin
+  Result := RaiseNotificationResult(aProvider, aNotificationKind, aNotificationProcessing, aDisplayString,
+    aActivityId, aApi) = S_OK;
+end;
+
+class function TAccessibilityProviderEvents.RaiseNotificationResult(const aProvider: IRawElementProviderSimple;
+  aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
+  const aActivityId: WideString; const aApi: IAccessibilityUiaApi): HResult;
 var
   lApi: IAccessibilityUiaApi;
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
-  Result := False;
+  Result := S_FALSE;
   if aProvider = nil then
   begin
     Exit;
@@ -2510,14 +2521,14 @@ begin
   end;
   try
     Result := lApi.RaiseNotification(aProvider, aNotificationKind, aNotificationProcessing, aDisplayString,
-      aActivityId) = S_OK;
+      aActivityId);
   finally
     if lMetricsEnabled then
     begin
       TAccessibilityDiagnostics.RecordProviderNotification(lStopwatch.ElapsedTicks);
     end;
   end;
-  if Result then
+  if Result = S_OK then
   begin
     TAccessibilityDiagnostics.RecordSupplementalUiaNotificationEvent;
   end;

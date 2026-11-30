@@ -81,6 +81,7 @@ type
     function SelectionTargetExists: Boolean;
     function SelectWithRollback(aUseCoordinateSetters: Boolean): HResult;
   protected
+    function CanReadCellDescription: Boolean; override;
     function CellIsMasked: Boolean; override;
     function ReadCellText(aAllowMasked: Boolean): string; override;
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
@@ -503,6 +504,12 @@ begin
   fGrid := aGrid;
   SetProperty(UIA_ClassNamePropertyId, 'TAdvStringGridCell');
   SetProperty(UIA_HelpTextPropertyId, '');
+end;
+
+function TAccessibilityAdvStringGridCellProvider.CanReadCellDescription: Boolean;
+begin
+  Result := IsVisibleCell and (TAccessibilityEditProtection.ProcessAllowsReadback or
+    not CellIsMasked);
 end;
 
 function TAccessibilityAdvStringGridCellProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
@@ -1994,6 +2001,13 @@ begin
     Exit;
   end;
 
+  // A marker can stand for a different physical cell. Only skip the search when
+  // no merge base can be hidden anywhere in the grid.
+  if (fGrid.NumHiddenRows = 0) and (fGrid.NumHiddenColumns = 0) then
+  begin
+    Exit;
+  end;
+
   lRealCell := RealCell(aCol, aRow);
   lMarkerCell := Point(lRealCell.X, aRow);
   for lPair in fCells do
@@ -2288,7 +2302,6 @@ end;
 
 procedure TAccessibilityAdvStringGridProvider.RefreshVisibleCells;
 var
-  lCell: IAccessibilityProviderNode;
   lCellRect: TRect;
   lCellProbeCount: Integer;
   lCol: Integer;
@@ -2300,6 +2313,8 @@ var
   lGridHasWindow: Boolean;
   lGridIsVisible: Boolean;
   lKey: Int64;
+  lRemovalIndex: Integer;
+  lRemovedCells: TArray<IAccessibilityProviderNode>;
   lKeysToRemove: TList<Int64>;
   lLastScrollableCol: Integer;
   lLastScrollableRow: Integer;
@@ -2347,13 +2362,20 @@ begin
 
     if lKeysToRemove <> nil then
     begin
+      if lKeysToRemove.Count = 1 then
+      begin
+        RemoveChildNode(fCells[lKeysToRemove[0]], False);
+      end else begin
+        SetLength(lRemovedCells, lKeysToRemove.Count);
+        for lRemovalIndex := 0 to Pred(lKeysToRemove.Count) do
+        begin
+          lRemovedCells[lRemovalIndex] := fCells[lKeysToRemove[lRemovalIndex]];
+        end;
+        RemoveChildNodes(lRemovedCells, False);
+      end;
       for lKey in lKeysToRemove do
       begin
-        if fCells.TryGetValue(lKey, lCell) then
-        begin
-          RemoveChildNode(lCell, False);
-          fCells.Remove(lKey);
-        end;
+        fCells.Remove(lKey);
       end;
     end;
   finally

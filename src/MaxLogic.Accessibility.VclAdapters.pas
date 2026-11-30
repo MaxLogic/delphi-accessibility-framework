@@ -41,6 +41,13 @@ type
     procedure StartSelectionTracking;
   end;
 
+  IAccessibilityCheckListStatePublisher = interface
+    ['{9BD451E9-9DCD-494D-9484-A355020128CC}']
+    procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
+  end;
+
+  TAccessibilityGridCellDescription = MaxLogic.Accessibility.Scanner.TAccessibilityGridCellDescription;
+
   IAccessibilityGridCellText = interface
     ['{6D3BC06A-BA79-40D7-9331-AB57DE7A53D0}']
     function HasMaskedCellValue: Boolean;
@@ -82,11 +89,15 @@ type
   TAccessibilityVclAdapters = record
   public
     class function ControlActionIsReachable(aControl: TControl): Boolean; static;
+    class procedure ClearGridCellDescription(aGrid: TDrawGrid); static;
     class procedure ClearGridHeaders(aGrid: TStringGrid); static;
     class function CreateTmsInplaceEditorProvider(aEditor: TInplaceEdit; const aApi: IAccessibilityUiaApi):
       IRawElementProviderSimple; static;
     class function CreateDefaultRegistry: IAccessibilityAdapterRegistry; static;
     class procedure RegisterDefaultAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
+    // Internal scanner predicate for an opted-in grid without a string-grid adapter.
+    class function HasDrawGridCellDescription(aControl: TControl): Boolean; static;
+    class procedure SetGridCellDescription(aGrid: TDrawGrid; aDescription: TAccessibilityGridCellDescription); static;
     class procedure SetGridHeaders(aGrid: TStringGrid; const aHeaderRows, aHeaderColumns: array of Integer); static;
     class function SetHostedGridFocus(aGrid: TWinControl): HResult; static;
     class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
@@ -108,6 +119,7 @@ type
     function HasHeaderWindow: Boolean;
     function ReadHeaders(aAxis: TGridHeaderAxis; aFirst, aCount: Integer; out aRetVal: PSafeArray): HResult;
   protected
+    constructor CreateDrawGridRoot(aGrid: TDrawGrid; aRuntimeId: Integer; const aApi: IAccessibilityUiaApi);
     constructor CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer; const aApi: IAccessibilityUiaApi);
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer; virtual;
@@ -121,19 +133,25 @@ type
     function Get_RowOrColumnMajor(out aRetVal: RowOrColumnMajor): HResult; stdcall;
   end;
 
-  TAccessibilityGridTableItemProvider = class abstract(TAccessibilityGridCellProvider, ITableItemProvider)
+  TAccessibilityGridTableItemProvider = class abstract(TAccessibilityGridCellProvider, ITableItemProvider,
+    IAccessibilityOnDemandName)
   private
+    fDescriptionGrid: TDrawGrid;
     fTableProvider: TAccessibilityGridTableProvider;
     function GetHeaderItems(aAxis: TGridHeaderAxis; out aRetVal: PSafeArray): HResult;
     function HasTableItem: Boolean;
   protected
     fCol: Integer;
     fRow: Integer;
+    constructor CreateDrawGridItem(aTableProvider: TAccessibilityGridTableProvider; aGrid: TDrawGrid;
+      aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
     constructor CreateTableItem(aTableProvider: TAccessibilityGridTableProvider; aGrid: TStringGrid;
       aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    function CanReadCellDescription: Boolean; virtual;
   public
+    function TryGetOnDemandName(out aName: string): Boolean;
     function GetRowHeaderItems(out aRetVal: PSafeArray): HResult; stdcall;
     function GetColumnHeaderItems(out aRetVal: PSafeArray): HResult; stdcall;
   end;
@@ -165,8 +183,8 @@ implementation
 uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
   System.TypInfo, System.Variants,
-  Winapi.Messages,
-  Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
+  Winapi.CommCtrl, Winapi.Messages,
+  Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
 type
@@ -177,9 +195,12 @@ type
   end;
 
   TAccessibilityVclCheckBoxAccess = class(TCustomCheckBox);
+  TAccessibilityVclCheckListAccess = class(TCustomCheckListBox);
   TAccessibilityVclControlAccess = class(TControl);
+  TAccessibilityVclLabelAccess = class(TCustomLabel);
+  TAccessibilityVclStaticTextAccess = class(TCustomStaticText);
   TAccessibilityListBoxAccess = class(TCustomListBox);
-  TAccessibilityStringGridAccess = class(TStringGrid);
+  TAccessibilityDrawGridAccess = class(TDrawGrid);
 
   TGridSelectionEventPause = class(TInterfacedObject)
   private
@@ -431,13 +452,33 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityListBoxProvider = class(TAccessibilityVclControlProvider, IRawElementProviderFragmentRoot,
-    ISelectionProvider, IAccessibilityListBoxSelectionTracker)
+  TAccessibilityCheckListItemProvider = class(TAccessibilityListBoxItemProvider, IToggleProvider)
   private
+    fRevision: Integer;
+    function CheckList: TCustomCheckListBox;
+    function CanToggle(aList: TCustomCheckListBox): Boolean;
+  protected
+    function BoundaryMessageIsProtected: Boolean; override;
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+    function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+  public
+    constructor Create(aOwner: TAccessibilityListBoxProvider; aIndex: Integer; const aRawText, aCleanText: string);
+    function Get_ToggleState(out aRetVal: ToggleState): HResult; stdcall;
+    function IsDisconnected: Boolean; override;
+    function Toggle: HResult; stdcall;
+  end;
+
+  TAccessibilityListBoxProvider = class(TAccessibilityVclControlProvider, IRawElementProviderFragmentRoot,
+    ISelectionProvider, IAccessibilityListBoxSelectionTracker, IAccessibilityCheckListStatePublisher)
+  private
+    fCheckListMutationDepth: Integer;
+    fCheckListRevision: Integer;
+    fCheckListWindow: HWND;
     fItemIndexes: TList<Integer>;
     fItems: TDictionary<Integer, IAccessibilityProviderNode>;
     fItemRawTexts: TDictionary<Integer, string>;
     fListBox: TCustomListBox;
+    fPreparedCheckListRevision: Integer;
     fPreparedClientHeight: Integer;
     fPreparedClientWidth: Integer;
     fPreparedFirstVisibleIndex: Integer;
@@ -462,6 +503,7 @@ type
     function CreateSelectionArrayForSelectedIndexes(const aSelectedIndexes: TArray<Integer>;
       out aProviderCount: Integer): PSafeArray;
     function CreateSingleSelection(out aItemProbeCount: Integer; out aProviderCount: Integer): PSafeArray;
+    function EnsureCheckListWindow: Boolean;
     function EnsureItemProvider(aIndex: Integer): IAccessibilityProviderNode;
     procedure ItemSelectionChanged(aIndex: Integer; aSelected: Boolean);
     function ItemProvider(aIndex: Integer): IAccessibilityProviderNode;
@@ -496,6 +538,7 @@ type
     function GetSelection(out aRetVal: PSafeArray): HResult; stdcall;
     procedure SelectionMayHaveChanged;
     procedure StartSelectionTracking;
+    procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
   end;
 
   TAccessibilityStatusBarProvider = class(TAccessibilityVclOwnedProvider, IAccessibilityVclControlProviderInfo)
@@ -516,12 +559,13 @@ type
   TAccessibilityStringGridCellProvider = class(TAccessibilityGridTableItemProvider, IGridItemProvider,
     ISelectionItemProvider)
   private
-    fGrid: TStringGrid;
+    fGrid: TDrawGrid;
     fGridProvider: TAccessibilityStringGridProvider;
     function IsVisibleCell: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function SelectCore: HResult;
   protected
+    function CanReadCellDescription: Boolean; override;
     function CellIsMasked: Boolean; override;
     function HasMaskedCellValue: Boolean; override;
     function ReadCellText(aAllowMasked: Boolean): string; override;
@@ -530,7 +574,7 @@ type
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
   public
-    constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TStringGrid; aCol: Integer;
+    constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TDrawGrid; aCol: Integer;
       aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
     function AddToSelection: HResult; stdcall;
     function Get_Column(out aRetVal: Integer): HResult; stdcall;
@@ -544,11 +588,13 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityStringGridRowProvider = class(TAccessibilityProviderNode, IGridItemProvider, ISelectionItemProvider)
+  TAccessibilityStringGridRowProvider = class(TAccessibilityProviderNode, IGridItemProvider, ISelectionItemProvider,
+    IAccessibilityOnDemandName)
   private
-    fGrid: TStringGrid;
+    fGrid: TDrawGrid;
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
+    function CanReadRowDescription: Boolean;
     function IsVisibleRow: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function SelectCore: HResult;
@@ -558,8 +604,9 @@ type
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
   public
-    constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TStringGrid; aRow: Integer;
+    constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TDrawGrid; aRow: Integer;
       const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+    function TryGetOnDemandName(out aName: string): Boolean;
     function AddToSelection: HResult; stdcall;
     function Get_Column(out aRetVal: Integer): HResult; stdcall;
     function Get_ColumnSpan(out aRetVal: Integer): HResult; stdcall;
@@ -576,7 +623,7 @@ type
     IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
   private
     fCells: TDictionary<Int64, IAccessibilityProviderNode>;
-    fGrid: TStringGrid;
+    fGrid: TDrawGrid;
     fHelpText: string;
     fLiveHelpText: Boolean;
     fLiveName: Boolean;
@@ -626,7 +673,7 @@ type
     function HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode; override;
     procedure PrepareChildrenForNavigation; override;
   public
-    constructor Create(aGrid: TStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
+    constructor Create(aGrid: TDrawGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi);
     destructor Destroy; override;
     function Control: TControl;
@@ -658,6 +705,32 @@ begin
 end;
 
 function ControlIsInActiveVisibleTree(aControl: TControl): Boolean; forward;
+
+threadvar
+  gReadingGridCellDescription: Boolean;
+
+function GridDescriptionReadAllowed: Boolean;
+begin
+  Result := (GetCurrentThreadId = MainThreadID) and not gReadingGridCellDescription and
+    not TAccessibilityManagerInternals.GridDescriptionReadsSuppressed;
+end;
+
+function ReadGridCellDescription(aGrid: TDrawGrid; aCol, aRow: Integer;
+  aCallback: TAccessibilityGridCellDescription): string;
+begin
+  gReadingGridCellDescription := True;
+  try
+    try
+      Result := aCallback(aGrid, aCol, aRow);
+    except
+      TAccessibilityDiagnostics.LogBoundaryException('Grid cell description callback', ExceptObject,
+        not TAccessibilityEditProtection.ProcessAllowsReadback);
+      Result := '';
+    end;
+  finally
+    gReadingGridCellDescription := False;
+  end;
+end;
 
 function FindGridHeaderDeclaration(aGrid: TStringGrid): TGridHeaderDeclaration;
 var
@@ -761,12 +834,22 @@ begin
   end;
 end;
 
-constructor TAccessibilityGridTableProvider.CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer;
+constructor TAccessibilityGridTableProvider.CreateDrawGridRoot(aGrid: TDrawGrid; aRuntimeId: Integer;
   const aApi: IAccessibilityUiaApi);
 begin
   inherited CreateNode([aRuntimeId], TAccessibilityScanner.AllocatedControlHandle(aGrid), aApi, aGrid);
   NativeWindowOwner := aGrid;
-  fHeaderGrid := aGrid;
+  SetMsaaChildrenAreVirtual;
+  if aGrid is TStringGrid then
+  begin
+    fHeaderGrid := TStringGrid(aGrid); //PALOFF STWA6 guarded by is TStringGrid
+  end;
+end;
+
+constructor TAccessibilityGridTableProvider.CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer;
+  const aApi: IAccessibilityUiaApi);
+begin
+  CreateDrawGridRoot(aGrid, aRuntimeId, aApi);
 end;
 
 function TAccessibilityGridTableProvider.HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer;
@@ -1047,13 +1130,58 @@ begin
   end;
 end;
 
-constructor TAccessibilityGridTableItemProvider.CreateTableItem(aTableProvider: TAccessibilityGridTableProvider;
-  aGrid: TStringGrid; aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+constructor TAccessibilityGridTableItemProvider.CreateDrawGridItem(aTableProvider: TAccessibilityGridTableProvider;
+  aGrid: TDrawGrid; aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
 begin
   inherited CreateNode(aRuntimeId, 0, aApi, aGrid);
+  fDescriptionGrid := aGrid;
   fTableProvider := aTableProvider;
   fCol := aCol;
   fRow := aRow;
+end;
+
+constructor TAccessibilityGridTableItemProvider.CreateTableItem(aTableProvider: TAccessibilityGridTableProvider;
+  aGrid: TStringGrid; aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+begin
+  CreateDrawGridItem(aTableProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
+end;
+
+function TAccessibilityGridTableItemProvider.CanReadCellDescription: Boolean;
+begin
+  Result := False;
+end;
+
+function TAccessibilityGridTableItemProvider.TryGetOnDemandName(out aName: string): Boolean;
+var
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
+  lName: string;
+begin
+  aName := '';
+  Result := False;
+  if IsDisconnected or not GridDescriptionReadAllowed then
+  begin
+    Exit;
+  end;
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fDescriptionGrid);
+  if (lDeclaration = nil) or not CanReadCellDescription or IsDisconnected then
+  begin
+    Exit;
+  end;
+
+  // The TMS mask policy itself can call application code that changes the registration.
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fDescriptionGrid);
+  if lDeclaration = nil then
+  begin
+    Exit;
+  end;
+  lName := ReadGridCellDescription(fDescriptionGrid, fCol, fRow, lDeclaration.Callback);
+
+  // Application code can destroy the grid, scroll the viewport or activate a masked editor.
+  if (lName <> '') and not IsDisconnected and CanReadCellDescription and not IsDisconnected then
+  begin
+    aName := lName;
+    Result := True;
+  end;
 end;
 
 function TAccessibilityGridTableItemProvider.HasTableItem: Boolean;
@@ -1513,7 +1641,7 @@ begin
   end;
 end;
 
-function GridUsesRowSelection(aGrid: TStringGrid): Boolean;
+function GridUsesRowSelection(aGrid: TDrawGrid): Boolean;
 begin
   Result := (aGrid <> nil) and (goRowSelect in aGrid.Options);
 end;
@@ -1523,7 +1651,7 @@ begin
   Result := (aCellRect.Width > 0) and (aCellRect.Height > 0);
 end;
 
-function TryGetVisibleGridCellRect(aGrid: TStringGrid; aCol: Integer; aRow: Integer;
+function TryGetVisibleGridCellRect(aGrid: TDrawGrid; aCol: Integer; aRow: Integer;
   out aCellRect: TRect): Boolean;
 begin
   aCellRect := TRect.Empty;
@@ -1538,7 +1666,16 @@ begin
   Result := IsVisibleCellRect(aCellRect);
 end;
 
-function GridCellIsVisible(aGrid: TStringGrid; aCol: Integer; aRow: Integer): Boolean;
+function TryGetClippedGridCellRect(aGrid: TDrawGrid; aCol, aRow: Integer; out aCellRect: TRect): Boolean;
+var
+  lCellRect: TRect;
+begin
+  aCellRect := TRect.Empty;
+  Result := TryGetVisibleGridCellRect(aGrid, aCol, aRow, lCellRect) and
+    IntersectRect(aCellRect, lCellRect, aGrid.ClientRect);
+end;
+
+function GridCellIsVisible(aGrid: TDrawGrid; aCol: Integer; aRow: Integer): Boolean;
 var
   lCellRect: TRect;
 begin
@@ -1591,10 +1728,10 @@ var
   gTmsGridCellMask: TAccessibilityTmsGridCellMask;
   gTmsGridStorageColumn: TAccessibilityTmsGridStorageColumn;
 
-function GridEditorIsMasked(aGrid: TStringGrid; aRow: Integer): Boolean;
+function GridEditorIsMasked(aGrid: TDrawGrid; aRow: Integer): Boolean;
 begin
   Result := (aGrid <> nil) and (aGrid.Row = aRow) and aGrid.EditorMode and
-    TAccessibilityEditProtection.IsMasked(TAccessibilityStringGridAccess(aGrid).InplaceEditor); //PALOFF STWA6 access class preserves the runtime type
+    TAccessibilityEditProtection.IsMasked(TAccessibilityDrawGridAccess(aGrid).InplaceEditor); //PALOFF STWA6 access class preserves the runtime type
 end;
 
 class function TAccessibilityGridText.IsTmsGrid(aGrid: TStringGrid): Boolean;
@@ -1627,7 +1764,7 @@ begin
   end;
   lGrid := aEditor.Parent as TStringGrid;
   Result := IsTmsGrid(lGrid) and
-    (TAccessibilityStringGridAccess(lGrid).InplaceEditor = aEditor); //PALOFF STWA6 access class preserves the runtime type
+    (TAccessibilityDrawGridAccess(lGrid).InplaceEditor = aEditor); //PALOFF STWA6 access class preserves the runtime type
 end;
 
 class function TAccessibilityGridText.UsesTmsMaskPolicy(aGrid: TStringGrid): Boolean;
@@ -1644,6 +1781,22 @@ begin
   end;
 end;
 
+function GridHeaderNeedsTmsMaskPolicy(aGrid: TStringGrid; aCol, aRow: Integer): Boolean;
+var
+  lDeclaration: TGridHeaderDeclaration;
+  lPosition: Integer;
+begin
+  Result := False;
+  if not TAccessibilityGridText.IsTmsGrid(aGrid) then
+  begin
+    Exit;
+  end;
+  lDeclaration := FindGridHeaderDeclaration(aGrid);
+  Result := (lDeclaration <> nil) and
+    (((aRow < aGrid.FixedRows) and TArray.BinarySearch<Integer>(lDeclaration.HeaderRows, aRow, lPosition)) or
+    ((aCol < aGrid.FixedCols) and TArray.BinarySearch<Integer>(lDeclaration.HeaderColumns, aCol, lPosition)));
+end;
+
 class function TAccessibilityGridText.CellIsMasked(aGrid: TStringGrid; aStoredCol, aRow: Integer): Boolean;
 begin
   if aGrid = nil then
@@ -1654,7 +1807,9 @@ begin
   begin
     Exit(gTmsGridCellMask(aGrid, aStoredCol, aRow));
   end;
-  Result := (aStoredCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow);
+  // The optional TMS unit supplies the vendor policy. Suppress newly declared headings when it is unavailable.
+  Result := GridHeaderNeedsTmsMaskPolicy(aGrid, aStoredCol, aRow) or
+    ((aStoredCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow));
 end;
 
 class function TAccessibilityGridText.ReadCellText(aGrid: TStringGrid; aStoredCol, aRow: Integer;
@@ -1771,27 +1926,33 @@ begin
   end;
 end;
 
-function GridRowIsMasked(aGrid: TStringGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): Boolean;
+function GridRowIsMasked(aGrid: TDrawGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): Boolean;
 var
   lCol: Integer;
   lHeaderRow: Integer;
   lIncludeHeaders: Boolean;
   lLastCol: Integer;
+  lStringGrid: TStringGrid;
 
   function CellCouldSupplyName(aCol: Integer): Boolean;
   begin
-    Result := TAccessibilityGridText.CellIsMasked(aGrid, aCol, aRow) or aProvider.IsDisconnected or
-      (lIncludeHeaders and TAccessibilityGridText.CellIsMasked(aGrid, aCol, lHeaderRow));
+    Result := TAccessibilityGridText.CellIsMasked(lStringGrid, aCol, aRow) or aProvider.IsDisconnected or
+      (lIncludeHeaders and TAccessibilityGridText.CellIsMasked(lStringGrid, aCol, lHeaderRow));
   end;
 
 begin
-  if not TAccessibilityGridText.UsesTmsMaskPolicy(aGrid) then
+  if not (aGrid is TStringGrid) then
+  begin
+    Exit(GridEditorIsMasked(aGrid, aRow));
+  end;
+  lStringGrid := aGrid as TStringGrid;
+  if not TAccessibilityGridText.UsesTmsMaskPolicy(lStringGrid) then
   begin
     Exit(GridEditorIsMasked(aGrid, aRow));
   end;
 
   lHeaderRow := Pred(aGrid.FixedRows);
-  lIncludeHeaders := GridRowHasVisibleHeader(aGrid, aRow);
+  lIncludeHeaders := GridRowHasVisibleHeader(lStringGrid, aRow);
   for lCol := 0 to Pred(aGrid.FixedCols) do
   begin
     if CellCouldSupplyName(lCol) then
@@ -1858,7 +2019,7 @@ begin
   aText := aText + lCellText;
 end;
 
-function GridRowAccessibleText(aGrid: TStringGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): string;
+function GridRowAccessibleText(aGrid: TDrawGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): string;
 var
   lCellProbeCount: Integer;
   lCol: Integer;
@@ -1869,10 +2030,11 @@ var
   lLastScrollableCol: Integer;
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
+  lStringGrid: TStringGrid;
   lUseHeaderFormat: Boolean;
 begin
   Result := '';
-  if (aGrid = nil) or not aGrid.HandleAllocated or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if not (aGrid is TStringGrid) or not aGrid.HandleAllocated or (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -1885,7 +2047,8 @@ begin
     lStopwatch := TStopwatch.StartNew;
   end;
 
-  lUseHeaderFormat := GridRowHasVisibleHeader(aGrid, aRow);
+  lStringGrid := aGrid as TStringGrid;
+  lUseHeaderFormat := GridRowHasVisibleHeader(lStringGrid, aRow);
   lHeaderRow := Pred(aGrid.FixedRows);
   try
     lFixedColCount := Min(aGrid.FixedCols, aGrid.ColCount); //PALOFF WARN52 same-width bounded count
@@ -1896,7 +2059,7 @@ begin
         Inc(lCellProbeCount);
       end;
 
-      AppendGridRowAccessibleCell(aGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
+      AppendGridRowAccessibleCell(lStringGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
         lHeaderProbeCount, aProvider);
       if aProvider.IsDisconnected then
       begin
@@ -1916,7 +2079,7 @@ begin
           begin
             Inc(lCellProbeCount);
           end;
-          AppendGridRowAccessibleCell(aGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
+          AppendGridRowAccessibleCell(lStringGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
             lHeaderProbeCount, aProvider);
           if aProvider.IsDisconnected then
           begin
@@ -1933,7 +2096,7 @@ begin
   end;
 end;
 
-procedure IncludeGridRowBoundsCell(aGrid: TStringGrid; aRow: Integer; aCol: Integer; var aLeft: Integer;
+procedure IncludeGridRowBoundsCell(aGrid: TDrawGrid; aRow: Integer; aCol: Integer; var aLeft: Integer;
   var aRight: Integer; var aTop: Integer; var aHeight: Integer; var aVisibleCellFound: Boolean;
   aMetricsEnabled: Boolean; var aCellProbeCount: Integer);
 var
@@ -2436,7 +2599,7 @@ begin
   Result := S_OK;
 end;
 
-function GridRowIsVisible(aGrid: TStringGrid; aRow: Integer): Boolean;
+function GridRowIsVisible(aGrid: TDrawGrid; aRow: Integer): Boolean;
 var
   lCol: Integer;
   lFirstScrollableCol: Integer;
@@ -2696,6 +2859,12 @@ begin
     begin
       Exit(lProviderAdapter.CreateProvider(aNode.Control, aNextRuntimeId, aNode.Name, aNode.HelpText, aApi));
     end;
+  end;
+
+  if (lAdapter = nil) and TAccessibilityVclAdapters.HasDrawGridCellDescription(aNode.Control) then
+  begin
+    Exit(TAccessibilityStringGridProvider.Create(aNode.Control as TDrawGrid, aNextRuntimeId, aNode.Name,
+      aNode.HelpText, aApi) as IAccessibilityProviderNode);
   end;
 
   Result := TAccessibilityVclControlProvider.Create(aNode.Control, [aNextRuntimeId], ControlTypeFor(aNode.Control),
@@ -3194,7 +3363,11 @@ begin
       Continue;
     end;
     if not fProviderNodesByControl.TryGetValue(Pointer(aScanNode.Child(i).Control), lChildProvider) or
-      (lChildProvider = nil) or lChildProvider.IsDisconnected then
+      (lChildProvider = nil) or lChildProvider.IsDisconnected or
+      ((aScanNode.Child(i).Control is TDrawGrid) and not (aScanNode.Child(i).Control is TStringGrid) and
+        ((fRegistry = nil) or (fRegistry.ResolveAdapter(aScanNode.Child(i).Control) = nil)) and
+        (TAccessibilityVclAdapters.HasDrawGridCellDescription(aScanNode.Child(i).Control) <>
+          TAccessibilityVclAdapters.UsesStringGridProvider(lChildProvider.RawElementProvider))) then
     begin
       if lChildProvider <> nil then
       begin
@@ -3937,6 +4110,104 @@ begin
   end;
 end;
 
+function KeyboardTextIsProtected(aControl: TControl): Boolean;
+begin
+  Result := not TAccessibilityEditProtection.ProcessAllowsReadback and TAccessibilityEditProtection.IsMasked(aControl);
+end;
+
+function LabelMnemonicCaption(aLabel: TControl; aTarget: TWinControl): string;
+begin
+  Result := '';
+  if (aTarget = nil) or not TAccessibilityVclAdapters.ControlActionIsReachable(aTarget) or not aTarget.CanFocus or
+    not TAccessibilityVclAdapters.ControlActionIsReachable(aLabel) or KeyboardTextIsProtected(aLabel) or
+    KeyboardTextIsProtected(aTarget) then
+  begin
+    Exit;
+  end;
+  if (aLabel is TCustomLabel) and TAccessibilityVclLabelAccess(aLabel).ShowAccelChar and
+    (TAccessibilityVclLabelAccess(aLabel).FocusControl = aTarget) then
+  begin
+    Result := TAccessibilityVclLabelAccess(aLabel).Caption;
+  end else if (aLabel is TCustomStaticText) and TAccessibilityVclStaticTextAccess(aLabel).ShowAccelChar and
+    (TAccessibilityVclStaticTextAccess(aLabel).FocusControl = aTarget) then
+  begin
+    Result := TAccessibilityVclStaticTextAccess(aLabel).Caption;
+  end;
+end;
+
+function LocalizedMnemonic(const aCaption: string): string;
+var
+  lAlt: string;
+  lKey: string;
+begin
+  Result := '';
+  lKey := GetHotkey(aCaption);
+  if (Length(lKey) <> 1) or (lKey[1] <= ' ') or
+    (VkKeyScanExW(lKey[1], GetKeyboardLayout(0)) = -1) then
+  begin
+    Exit;
+  end;
+  lAlt := ShortCutToText(ShortCut(Ord('A'), [ssAlt]));
+  Result := Copy(lAlt, 1, Pred(Length(lAlt))) + AnsiUpperCase(lKey);
+end;
+
+function FrameworkKeyboardKey(aControl: TControl; aPropertyId: PROPERTYID): string;
+var
+  i: Integer;
+  lAction: TCustomAction;
+  lCaption: string;
+  lParent: TWinControl;
+  lRadioGroupButton: Boolean;
+begin
+  Result := '';
+  if (aControl = nil) or not TAccessibilityVclAdapters.ControlActionIsReachable(aControl) then
+  begin
+    Exit;
+  end;
+
+  lRadioGroupButton := (aControl is TRadioButton) and ShouldPublishNativeWindowHandle(aControl);
+  if (aControl is TSpeedButton) or lRadioGroupButton or (aControl is TToolButton) then
+  begin
+    if KeyboardTextIsProtected(aControl) then
+    begin
+      Exit;
+    end;
+    if aPropertyId = UIA_AcceleratorKeyPropertyId then
+    begin
+      if aControl.Action is TCustomAction then
+      begin
+        lAction := aControl.Action as TCustomAction;
+        if lAction.Enabled and (lAction.ActionList <> nil) and (lAction.ActionList.State = asNormal) then
+        begin
+          Result := ShortCutToText(lAction.ShortCut);
+        end;
+      end;
+      Exit;
+    end;
+
+    if (aControl is TSpeedButton) or ((aControl is TWinControl) and TWinControl(aControl).CanFocus) then
+    begin
+      Result := LocalizedMnemonic(TAccessibilityVclControlAccess(aControl).Caption);
+    end;
+    if (Result = '') and (aControl is TWinControl) and (aControl.Parent <> nil) then
+    begin
+      lParent := aControl.Parent;
+      for i := 0 to Pred(lParent.ControlCount) do
+      begin
+        lCaption := LabelMnemonicCaption(lParent.Controls[i], TWinControl(aControl));
+        Result := LocalizedMnemonic(lCaption);
+        if Result <> '' then
+        begin
+          Exit;
+        end;
+      end;
+    end;
+  end else if (aPropertyId = UIA_AccessKeyPropertyId) and (aControl is TCustomLabel) then
+  begin
+    Result := LocalizedMnemonic(LabelMnemonicCaption(aControl, TAccessibilityVclLabelAccess(aControl).FocusControl));
+  end;
+end;
+
 function EditIsEffectivelyEnabled(aControl: TControl): Boolean; forward;
 
 function TAccessibilityVclControlProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
@@ -3947,6 +4218,16 @@ var
 begin
   Result := True;
   case aPropertyId of
+    UIA_AcceleratorKeyPropertyId, UIA_AccessKeyPropertyId:
+      begin
+        lValue := FrameworkKeyboardKey(fControl, aPropertyId);
+        if lValue <> '' then
+        begin
+          aValue := lValue;
+        end else begin
+          Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+        end;
+      end;
     UIA_HasKeyboardFocusPropertyId:
       aValue := (fControl is TWinControl) and TWinControl(fControl).Focused;
     UIA_IsEnabledPropertyId:
@@ -4743,6 +5024,7 @@ constructor TAccessibilityMemoProvider.Create(aMemo: TCustomMemo; aRuntimeId: In
   const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
   inherited Create(aMemo, [aRuntimeId], UIA_EditControlTypeId, aName, aHelpText, aApi);
+  SetMsaaChildrenAreVirtual;
   SetPublishNativeWindowHandle(True);
   fMemo := aMemo;
   fProviderRuntimeId := aRuntimeId;
@@ -5093,7 +5375,8 @@ var
   lRawText: string;
 begin
   Result := '';
-  if (fListBox = nil) or not fListBox.HandleAllocated or not ListBoxItemIndexExists(fListBox, fIndex) then
+  if (fListBox = nil) or not fListBox.HandleAllocated or BoundaryMessageIsProtected or
+    not ListBoxItemIndexExists(fListBox, fIndex) then
   begin
     Exit;
   end;
@@ -5162,6 +5445,152 @@ begin
       aValue := not IsVisibleItem;
   else
     Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+  end;
+end;
+
+constructor TAccessibilityCheckListItemProvider.Create(aOwner: TAccessibilityListBoxProvider;
+  aIndex: Integer; const aRawText, aCleanText: string);
+begin
+  fRevision := aOwner.fCheckListRevision;
+  inherited Create(aOwner, aOwner.fListBox, aIndex, [aOwner.fProviderRuntimeId, aIndex, fRevision],
+    aOwner.fUiaApi, aRawText, aCleanText);
+end;
+
+function TAccessibilityCheckListItemProvider.BoundaryMessageIsProtected: Boolean;
+begin
+  Result := not TAccessibilityEditProtection.ProcessAllowsReadback and TAccessibilityEditProtection.IsMasked(fListBox);
+end;
+
+function TAccessibilityCheckListItemProvider.CanToggle(aList: TCustomCheckListBox): Boolean;
+begin
+  Result := aList.ItemEnabled[fIndex] and TAccessibilityVclAdapters.ControlActionIsReachable(aList);
+end;
+
+function TAccessibilityCheckListItemProvider.IsDisconnected: Boolean;
+begin
+  Result := inherited IsDisconnected or (fOwner.fCheckListWindow = 0) or
+    (fOwner.fCheckListMutationDepth <> 0) or (fRevision <> fOwner.fCheckListRevision);
+end;
+
+function TAccessibilityCheckListItemProvider.CheckList: TCustomCheckListBox;
+var
+  lList: TCustomCheckListBox;
+begin
+  Result := nil;
+  if IsDisconnected or not (fListBox is TCustomCheckListBox) or not fListBox.HandleAllocated or
+    not ListBoxItemIndexExists(fListBox, fIndex) then
+  begin
+    Exit;
+  end;
+
+  lList := fListBox as TCustomCheckListBox;
+  if not lList.Header[fIndex] then
+  begin
+    Result := lList;
+  end;
+end;
+
+function TAccessibilityCheckListItemProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if (aPatternId = UIA_TogglePatternId) and (CheckList <> nil) then
+  begin
+    Exit(Self as IToggleProvider);
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityCheckListItemProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
+  out aValue: OleVariant): Boolean;
+var
+  lList: TCustomCheckListBox;
+begin
+  if (aPropertyId = UIA_ToggleToggleStatePropertyId) or (aPropertyId = UIA_IsEnabledPropertyId) then
+  begin
+    lList := CheckList;
+    if lList <> nil then
+    begin
+      if aPropertyId = UIA_ToggleToggleStatePropertyId then
+      begin
+        aValue := Ord(lList.State[fIndex]);
+      end else begin
+        aValue := CanToggle(lList);
+      end;
+      Exit(True);
+    end;
+  end;
+  Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+end;
+
+function TAccessibilityCheckListItemProvider.Get_ToggleState(out aRetVal: ToggleState): HResult;
+var
+  lList: TCustomCheckListBox;
+begin
+  aRetVal := ToggleState_Off;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('CheckList Get_ToggleState');
+    lList := CheckList;
+    if lList = nil then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
+    aRetVal := ToggleState(Ord(lList.State[fIndex]));
+    Result := S_OK;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Get_ToggleState', ExceptObject);
+    aRetVal := ToggleState_Off;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+function TAccessibilityCheckListItemProvider.Toggle: HResult;
+var
+  lBefore, lAfter: TCheckBoxState;
+  lList: TCustomCheckListBox;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('CheckList Toggle');
+    lList := CheckList;
+    if lList = nil then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
+    if not CanToggle(lList) then
+    begin
+      Exit(UIA_E_ELEMENTNOTENABLED);
+    end;
+
+    // VCL's private ToggleClickCheck uses this cycle before calling the virtual ClickCheck.
+    // Its keyboard entry point uses ItemIndex, which would change the selection here.
+    lBefore := lList.State[fIndex];
+    case lBefore of
+      cbChecked: lAfter := cbUnchecked;
+      cbGrayed: lAfter := cbChecked;
+    else
+      if lList.AllowGrayed then
+      begin
+        lAfter := cbGrayed;
+      end else begin
+        lAfter := cbChecked;
+      end;
+    end;
+    lList.State[fIndex] := lAfter;
+    TAccessibilityVclCheckListAccess(lList).ClickCheck;
+
+    // The application callback can mutate the list or undo the change.
+    lList := CheckList;
+    if lList <> nil then
+    begin
+      lAfter := lList.State[fIndex];
+      if lAfter <> lBefore then
+      begin
+        TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(RawElementProvider, //PALOFF WARN44 notification result is non-actionable
+          UIA_ToggleToggleStatePropertyId, Ord(lBefore), Ord(lAfter), fOwner.fUiaApi);
+      end;
+    end;
+    Result := S_OK;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Toggle', ExceptObject);
+    Result := E_UNEXPECTED;
   end;
 end;
 
@@ -5283,10 +5712,69 @@ begin
   Result := S_OK;
 end;
 
+function CheckListWindowProc(aWindow: HWND; aMsg: UINT; aWParam: WPARAM; aLParam: LPARAM;
+  aSubclassId: UINT_PTR; aRefData: DWORD_PTR): LRESULT; stdcall;
+var
+  lKeepAlive: IAccessibilityProviderNode;
+  lOwner: TAccessibilityListBoxProvider;
+begin
+  case aMsg of
+    WM_NCDESTROY:
+      begin
+        lOwner := TAccessibilityListBoxProvider(Pointer(aRefData));
+        lOwner.fCheckListWindow := 0;
+        Inc(lOwner.fCheckListRevision);
+        RemoveWindowSubclass(aWindow, CheckListWindowProc, aSubclassId); //PALOFF WARN44 the window is being destroyed
+      end;
+    LB_ADDSTRING, LB_INSERTSTRING, LB_DELETESTRING, LB_RESETCONTENT, LB_SETCOUNT, LB_DIR, LB_ADDFILE:
+      begin
+        lOwner := TAccessibilityListBoxProvider(Pointer(aRefData));
+        lKeepAlive := lOwner as IAccessibilityProviderNode;
+        Inc(lOwner.fCheckListRevision);
+        Inc(lOwner.fCheckListMutationDepth);
+        try
+          Exit(DefSubclassProc(aWindow, aMsg, aWParam, aLParam));
+        finally
+          Dec(lOwner.fCheckListMutationDepth);
+          lKeepAlive := nil;
+        end;
+      end;
+  end;
+  Result := DefSubclassProc(aWindow, aMsg, aWParam, aLParam);
+end;
+
+function TAccessibilityListBoxProvider.EnsureCheckListWindow: Boolean;
+var
+  lCommonControls: TInitCommonControlsEx;
+  lWindow: HWND;
+begin
+  if not fListBox.HandleAllocated or (fCheckListMutationDepth <> 0) then
+  begin
+    Exit(False);
+  end;
+
+  // Install only when a checklist item fragment is requested. The subclass
+  // observes structural messages and forwards native navigation untouched.
+  lWindow := fListBox.Handle;
+  if fCheckListWindow = lWindow then
+  begin
+    Exit(True);
+  end;
+  lCommonControls.dwSize := SizeOf(lCommonControls);
+  lCommonControls.dwICC := ICC_STANDARD_CLASSES;
+  InitCommonControlsEx(lCommonControls); //PALOFF WARN44 initializes the VCL binding for window subclassing
+  Result := SetWindowSubclass(lWindow, CheckListWindowProc, UINT_PTR(Self), DWORD_PTR(Self));
+  if Result then
+  begin
+    fCheckListWindow := lWindow;
+  end;
+end;
+
 constructor TAccessibilityListBoxProvider.Create(aListBox: TCustomListBox; aRuntimeId: Integer;
   const aName: string; const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
   inherited Create(aListBox, [aRuntimeId], UIA_ListControlTypeId, aName, aHelpText, aApi);
+  SetMsaaChildrenAreVirtual;
   SetUseHostRawElementProvider(False);
   fItemIndexes := TList<Integer>.Create;
   fItems := TDictionary<Integer, IAccessibilityProviderNode>.Create;
@@ -5346,8 +5834,8 @@ end;
 
 function TAccessibilityListBoxProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
-  Result := fPreparedValid and (fListBox <> nil) and fListBox.HandleAllocated and
-    (fPreparedHandle = fListBox.Handle) and
+  Result := fPreparedValid and (fPreparedCheckListRevision = fCheckListRevision) and
+    (fListBox <> nil) and fListBox.HandleAllocated and (fPreparedHandle = fListBox.Handle) and
     (fPreparedItemCount = fListBox.Items.Count) and (fPreparedTopIndex = fListBox.TopIndex) and
     (fPreparedClientWidth = fListBox.ClientWidth) and (fPreparedClientHeight = fListBox.ClientHeight);
   if Result and not ListBoxUsesUniformItemHeight(fListBox) then
@@ -5510,6 +5998,10 @@ end;
 
 destructor TAccessibilityListBoxProvider.Destroy;
 begin
+  if fCheckListWindow <> 0 then
+  begin
+    RemoveWindowSubclass(fCheckListWindow, CheckListWindowProc, UINT_PTR(Self)); //PALOFF WARN44 the provider is being destroyed
+  end;
   fSelectedIndexes.Free;
   fItemIndexes.Free;
   fItems.Free;
@@ -5579,14 +6071,23 @@ var
   lRawText: string;
 begin
   Result := nil;
-  if (fListBox = nil) or (aIndex < 0) or (aIndex >= fListBox.Items.Count) then
+  if (fListBox = nil) or not fListBox.HandleAllocated or (aIndex < 0) or (aIndex >= fListBox.Items.Count) then
   begin
     Exit;
   end;
 
+  if (fListBox is TCustomCheckListBox) and not EnsureCheckListWindow then
+  begin
+    Exit;
+  end;
+  if fItems.TryGetValue(aIndex, Result) and Result.IsDisconnected then
+  begin
+    RemoveItemProvider(aIndex, Result, True);
+    Result := nil;
+  end;
+
   lRawText := ListBoxRawItemText(fListBox, aIndex);
   lCreated := False;
-  Result := ItemProvider(aIndex);
   if Result <> nil then
   begin
     if fItemRawTexts.TryGetValue(aIndex, lCachedRawText) and (lCachedRawText = lRawText) then
@@ -5621,11 +6122,33 @@ begin
   if Result = nil then
   begin
     lCreated := True;
-    Result := TAccessibilityListBoxItemProvider.Create(Self, fListBox, aIndex, [fProviderRuntimeId, aIndex], fUiaApi,
-      lRawText, lCleanText) as IAccessibilityProviderNode;
+    if fListBox is TCustomCheckListBox then
+    begin
+      Result := TAccessibilityCheckListItemProvider.Create(Self, aIndex, lRawText, lCleanText) as
+        IAccessibilityProviderNode;
+    end else begin
+      Result := TAccessibilityListBoxItemProvider.Create(Self, fListBox, aIndex, [fProviderRuntimeId, aIndex],
+        fUiaApi, lRawText, lCleanText) as IAccessibilityProviderNode;
+    end;
     AddItemProvider(aIndex, lRawText, Result);
   end;
   TAccessibilityDiagnostics.RecordListBoxEnsureItemProvider(lCreated);
+end;
+
+procedure TAccessibilityListBoxProvider.PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
+var
+  lItem: IAccessibilityProviderNode;
+begin
+  if IsDisconnected or not (fListBox is TCustomCheckListBox) or not fListBox.HandleAllocated then
+  begin
+    Exit;
+  end;
+  lItem := EnsureItemProvider(aIndex);
+  if lItem <> nil then
+  begin
+    TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(lItem.RawElementProvider, UIA_ToggleToggleStatePropertyId,
+      Ord(aOldState), Ord(aNewState), fUiaApi); //PALOFF WARN44 notification result is non-actionable
+  end;
 end;
 
 function TAccessibilityListBoxProvider.GetFocus(out aRetVal: IRawElementProviderFragment): HResult;
@@ -5977,6 +6500,7 @@ end;
 procedure TAccessibilityListBoxProvider.RememberChildrenPreparation(aFirstVisibleIndex: Integer;
   aLastVisibleIndex: Integer);
 begin
+  fPreparedCheckListRevision := fCheckListRevision;
   if fListBox = nil then
   begin
     fPreparedValid := False;
@@ -6238,14 +6762,36 @@ begin
 end;
 
 constructor TAccessibilityStringGridCellProvider.Create(aGridProvider: TAccessibilityStringGridProvider;
-  aGrid: TStringGrid; aCol: Integer; aRow: Integer; const aRuntimeId: array of Integer;
+  aGrid: TDrawGrid; aCol: Integer; aRow: Integer; const aRuntimeId: array of Integer;
   const aApi: IAccessibilityUiaApi);
 begin
-  inherited CreateTableItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
+  inherited CreateDrawGridItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
   fGridProvider := aGridProvider;
   fGrid := aGrid;
   SetProperty(UIA_ClassNamePropertyId, 'TStringGridCell');
   SetProperty(UIA_HelpTextPropertyId, '');
+end;
+
+function TAccessibilityStringGridCellProvider.CanReadCellDescription: Boolean;
+var
+  lCellRect: TRect;
+  lStringGrid: TStringGrid;
+begin
+  Result := ControlIsInActiveVisibleTree(fGrid) and TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
+  if not Result or TAccessibilityEditProtection.ProcessAllowsReadback then
+  begin
+    Exit;
+  end;
+  if fGrid is TStringGrid then
+  begin
+    lStringGrid := fGrid as TStringGrid;
+    // An unregistered TMS policy cannot classify a callback's arbitrary cell description.
+    if TAccessibilityGridText.IsTmsGrid(lStringGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lStringGrid) then
+    begin
+      Exit(False);
+    end;
+  end;
+  Result := not CellIsMasked;
 end;
 
 function TAccessibilityStringGridCellProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
@@ -6276,7 +6822,13 @@ begin
       Inc(lCellProbeCount);
     end;
 
-    if not TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect) then
+    if fGrid is TStringGrid then
+    begin
+      if not TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect) then
+      begin
+        Exit;
+      end;
+    end else if not TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect) then
     begin
       Exit;
     end;
@@ -6297,21 +6849,36 @@ end;
 
 function TAccessibilityStringGridCellProvider.CellIsMasked: Boolean;
 begin
-  Result := not IsDisconnected and TAccessibilityGridText.CellIsMasked(fGrid, fCol, fRow);
+  Result := False;
+  if IsDisconnected then
+  begin
+    Exit;
+  end;
+  if fGrid is TStringGrid then
+  begin
+    Exit(TAccessibilityGridText.CellIsMasked(fGrid as TStringGrid, fCol, fRow));
+  end;
+  Result := (fCol = fGrid.Col) and GridEditorIsMasked(fGrid, fRow);
 end;
 
 function TAccessibilityStringGridCellProvider.HasMaskedCellValue: Boolean;
 begin
   // The generic in-place EDIT keeps its native value and the cell keeps its existing patterns.
-  Result := TAccessibilityGridText.UsesTmsMaskPolicy(fGrid) and inherited HasMaskedCellValue;
+  Result := False;
+  if IsDisconnected or not (fGrid is TStringGrid) then
+  begin
+    Exit;
+  end;
+  Result := (TAccessibilityGridText.UsesTmsMaskPolicy(fGrid as TStringGrid) or
+    GridHeaderNeedsTmsMaskPolicy(fGrid as TStringGrid, fCol, fRow)) and inherited HasMaskedCellValue;
 end;
 
 function TAccessibilityStringGridCellProvider.ReadCellText(aAllowMasked: Boolean): string;
 begin
   Result := '';
-  if not IsDisconnected then
+  if not IsDisconnected and (fGrid is TStringGrid) then
   begin
-    Result := TAccessibilityGridText.ReadCellText(fGrid, fCol, fRow, aAllowMasked);
+    Result := TAccessibilityGridText.ReadCellText(fGrid as TStringGrid, fCol, fRow, aAllowMasked);
   end;
 end;
 
@@ -6509,7 +7076,7 @@ begin
 
   // Col and Row each call FocusCell. Call it once with both requested coordinates
   // so VCL evaluates OnSelectCell and updates the editor for a single move.
-  TAccessibilityStringGridAccess(fGrid).FocusCell(fCol, fRow, True);
+  TAccessibilityDrawGridAccess(fGrid).FocusCell(fCol, fRow, True);
   if IsDisconnected or not IsVisibleCell then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
@@ -6534,7 +7101,7 @@ begin
 end;
 
 constructor TAccessibilityStringGridRowProvider.Create(aGridProvider: TAccessibilityStringGridProvider;
-  aGrid: TStringGrid; aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+  aGrid: TDrawGrid; aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
 begin
   inherited CreateNode(aRuntimeId, 0, aApi, aGrid);
   fGridProvider := aGridProvider;
@@ -6778,6 +7345,76 @@ begin
   Result := GridRowIsVisible(fGrid, fRow);
 end;
 
+function TAccessibilityStringGridRowProvider.CanReadRowDescription: Boolean;
+begin
+  Result := not IsDisconnected and IsVisibleRow and
+    (TAccessibilityEditProtection.ProcessAllowsReadback or not GridEditorIsMasked(fGrid, fRow));
+end;
+
+function TAccessibilityStringGridRowProvider.TryGetOnDemandName(out aName: string): Boolean;
+var
+  lCol: Integer;
+  lFixedColCount: Integer;
+  lFirstScrollableCol: Integer;
+  lLastScrollableCol: Integer;
+  lName: string;
+
+  function AppendColumn(aCol: Integer): Boolean;
+  var
+    lDeclaration: TAccessibilityGridDescriptionDeclaration;
+    lCellName: string;
+  begin
+    if not GridCellIsVisible(fGrid, aCol, fRow) then
+    begin
+      Exit(True);
+    end;
+    lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
+    if lDeclaration = nil then
+    begin
+      Exit(False);
+    end;
+    lCellName := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow, lDeclaration.Callback));
+    Result := CanReadRowDescription and GridCellIsVisible(fGrid, aCol, fRow);
+    if Result and (lCellName <> '') then
+    begin
+      if lName <> '' then
+      begin
+        lName := lName + ', ';
+      end;
+      lName := lName + lCellName;
+    end;
+  end;
+
+begin
+  aName := '';
+  Result := False;
+  if IsDisconnected or (fGrid is TStringGrid) or not GridDescriptionReadAllowed or
+    not CanReadRowDescription then
+  begin
+    Exit;
+  end;
+
+  lFixedColCount := Min(fGrid.FixedCols, fGrid.ColCount); //PALOFF WARN52 same-width bounded count
+  lFirstScrollableCol := Max(lFixedColCount, fGrid.LeftCol);
+  lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
+  for lCol := 0 to Pred(lFixedColCount) do
+  begin
+    if not AppendColumn(lCol) then
+    begin
+      Exit;
+    end;
+  end;
+  for lCol := lFirstScrollableCol to lLastScrollableCol do
+  begin
+    if not AppendColumn(lCol) then
+    begin
+      Exit;
+    end;
+  end;
+  aName := lName;
+  Result := aName <> '';
+end;
+
 function TAccessibilityStringGridRowProvider.RemoveFromSelection: HResult;
 begin
   TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
@@ -6918,7 +7555,7 @@ begin
   end;
 
   if (Result = nil) and (fGrid <> nil) and fGrid.HandleAllocated and
-    (aCol >= 0) and (aCol < fGrid.ColCount) and (aRow >= 0) and (aRow < fGrid.RowCount) then
+    ((fGrid is TStringGrid) or IsVisibleCell(aCol, aRow)) and (aCol >= 0) and (aCol < fGrid.ColCount) and (aRow >= 0) and (aRow < fGrid.RowCount) then
   begin
     Result := TAccessibilityStringGridCellProvider.Create(Self, fGrid, aCol, aRow,
       [fProviderRuntimeId, aRow, aCol], fUiaApi) as
@@ -7022,6 +7659,8 @@ var
   lFirstScrollableCol: Integer;
   lFirstScrollableRow: Integer;
   lKey: Int64;
+  lRemovalIndex: Integer;
+  lRemovedCells: TArray<IAccessibilityProviderNode>;
   lKeysToRemove: TList<Int64>;
   lLastScrollableCol: Integer;
   lLastScrollableRow: Integer;
@@ -7030,7 +7669,6 @@ var
   lMetricsEnabled: Boolean;
   lPair: TPair<Int64, IAccessibilityProviderNode>;
   lRow: Integer;
-  lCell: IAccessibilityProviderNode;
   lStopwatch: TStopwatch;
 begin
   if (fGrid = nil) or IsDisconnected then
@@ -7071,13 +7709,20 @@ begin
 
     if lKeysToRemove <> nil then
     begin
+      if lKeysToRemove.Count = 1 then
+      begin
+        RemoveChildNode(fCells[lKeysToRemove[0]], False);
+      end else begin
+        SetLength(lRemovedCells, lKeysToRemove.Count);
+        for lRemovalIndex := 0 to Pred(lKeysToRemove.Count) do
+        begin
+          lRemovedCells[lRemovalIndex] := fCells[lKeysToRemove[lRemovalIndex]];
+        end;
+        RemoveChildNodes(lRemovedCells, False);
+      end;
       for lKey in lKeysToRemove do
       begin
-        if fCells.TryGetValue(lKey, lCell) then
-        begin
-          RemoveChildNode(lCell, False);
-          fCells.Remove(lKey);
-        end;
+        fCells.Remove(lKey);
       end;
     end;
   finally
@@ -7262,12 +7907,12 @@ begin
   end;
 end;
 
-constructor TAccessibilityStringGridProvider.Create(aGrid: TStringGrid; aRuntimeId: Integer; const aName: string;
+constructor TAccessibilityStringGridProvider.Create(aGrid: TDrawGrid; aRuntimeId: Integer; const aName: string;
   const aHelpText: string; const aApi: IAccessibilityUiaApi);
 var
   lTextInfo: TAccessibilityTextInfo;
 begin
-  inherited CreateTableRoot(aGrid, aRuntimeId, aApi);
+  inherited CreateDrawGridRoot(aGrid, aRuntimeId, aApi);
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fRows := TDictionary<Integer, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;
@@ -7656,7 +8301,10 @@ begin
     // The fallback provider addresses each cell by its TStringGrid storage slot.
     lStoredCol := fGrid.Col;
     lItem := EnsureCellProviderDirect(lStoredCol, fGrid.Row);
-    aName := TAccessibilityGridText.ReadCellText(fGrid, lStoredCol, fGrid.Row, False);
+    if fGrid is TStringGrid then
+    begin
+      aName := TAccessibilityGridText.ReadCellText(fGrid as TStringGrid, lStoredCol, fGrid.Row, False);
+    end;
   end;
 
   if lItem = nil then
@@ -7675,8 +8323,15 @@ begin
 end;
 
 function TAccessibilityStringGridProvider.IsVisibleCell(aCol: Integer; aRow: Integer): Boolean;
+var
+  lCellRect: TRect;
 begin
-  Result := GridCellIsVisible(fGrid, aCol, aRow);
+  if fGrid is TStringGrid then
+  begin
+    Exit(GridCellIsVisible(fGrid, aCol, aRow));
+  end;
+  Result := (fGrid <> nil) and ControlIsInActiveVisibleTree(fGrid) and
+    TryGetClippedGridCellRect(fGrid, aCol, aRow, lCellRect);
 end;
 
 procedure TAccessibilityStringGridProvider.PrepareChildrenForNavigation;
@@ -7690,6 +8345,63 @@ begin
   RefreshVisibleCells;
   RefreshVisibleRows;
   RememberChildrenPreparation;
+end;
+
+class function TAccessibilityVclAdapters.HasDrawGridCellDescription(aControl: TControl): Boolean;
+begin
+  Result := TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl);
+end;
+
+class procedure TAccessibilityVclAdapters.ClearGridCellDescription(aGrid: TDrawGrid);
+var
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
+begin
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    raise EInvalidOperation.Create('Grid cell descriptions must be configured on the VCL thread.');
+  end;
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(aGrid);
+  if lDeclaration <> nil then
+  begin
+    lDeclaration.Free;
+    if not (aGrid is TStringGrid) then
+    begin
+      TAccessibilityManagerInternals.NotifyDrawGridDescriptionChanged(aGrid);
+    end;
+  end;
+end;
+
+class procedure TAccessibilityVclAdapters.SetGridCellDescription(aGrid: TDrawGrid;
+  aDescription: TAccessibilityGridCellDescription);
+var
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
+begin
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    raise EInvalidOperation.Create('Grid cell descriptions must be configured on the VCL thread.');
+  end;
+  if aGrid = nil then
+  begin
+    raise EArgumentNilException.Create('Grid must not be nil.');
+  end;
+  if not Assigned(aDescription) then
+  begin
+    ClearGridCellDescription(aGrid);
+    Exit;
+  end;
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(aGrid);
+  if lDeclaration <> nil then
+  begin
+    lDeclaration.Callback := aDescription;
+    Exit;
+  end;
+
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Create(aGrid);
+  lDeclaration.Callback := aDescription;
+  if not (aGrid is TStringGrid) then
+  begin
+    TAccessibilityManagerInternals.NotifyDrawGridDescriptionChanged(aGrid);
+  end;
 end;
 
 class procedure TAccessibilityVclAdapters.ClearGridHeaders(aGrid: TStringGrid);

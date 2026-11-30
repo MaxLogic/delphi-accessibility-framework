@@ -170,6 +170,8 @@ const
   UIA_ControlTypePropertyId = 30003;
   UIA_LocalizedControlTypePropertyId = 30004;
   UIA_NamePropertyId = 30005;
+  UIA_AcceleratorKeyPropertyId = 30006;
+  UIA_AccessKeyPropertyId = 30007;
   UIA_HasKeyboardFocusPropertyId = 30008;
   UIA_IsKeyboardFocusablePropertyId = 30009;
   UIA_IsEnabledPropertyId = 30010;

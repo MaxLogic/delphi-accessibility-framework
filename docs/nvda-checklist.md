@@ -41,7 +41,7 @@ Use this checklist on a real VCL application or on a manual sample built from th
 - Steps 1-5 change form/control properties, add an explicitly labeled edit, reparent it, and remove it. Confirm current names, values, hints, enabled/visible/bounds state, exact label association, provider identity, and one structure/reorder event for each hierarchy transition.
 - Steps 6-9 change the ambiguous sample into one geometrically inferred relationship and back, then remove and restore the `TLabeledEdit` label. Verify the current Name and `LabeledBy` through the framework tree and confirm that the ambiguous and unlabeled inputs have no framework relationship.
 - Steps 10-11 change cell values, grow both `TStringGrid` and `TAdvStringGrid`, then shrink and restore their original data. Confirm new edge cells appear once, removed cells disappear, and the restored TMS hidden-base merges retain correct text and spans.
-- Steps 12-13 recreate the `TStringGrid` and form HWNDs. Compare the displayed old/new handles with bridge, provider, and external UIA maps; focus, selection, hit testing, `WM_GETOBJECT`, and the current form name must continue without reinstalling accessibility.
+- Steps 12-13 recreate the `TStringGrid` and form HWNDs. See [Window re-creation behaviour](../README.md#window-re-creation-behaviour).
 - Reset the walkthrough after Step 13. The original form caption, timer, label relationships, layout, and grid data should return.
 
 ## Hints

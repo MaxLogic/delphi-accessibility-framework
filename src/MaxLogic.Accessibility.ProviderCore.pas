@@ -95,6 +95,12 @@ type
       HResult;
   end;
 
+  // A client request can obtain an application name without changing internal property snapshots.
+  IAccessibilityOnDemandName = interface
+    ['{19FE386B-A986-47A4-9B94-2E21E4AD1EFF}']
+    function TryGetOnDemandName(out aName: string): Boolean;
+  end;
+
   TAccessibilityProviderNode = class(TInterfacedObject, IAccessibilityProviderNode,
     IAccessibilityProviderNodeInternal, IAccessibilityProviderHierarchyInternal, IAccessibilityProviderNativeWindow,
     IAccessibilityProviderDirectAccess, IAccessibilityProviderGeometryAccess, IAccessibilityProviderSpeechAccess,
@@ -126,6 +132,7 @@ type
     fHwnd: HWND;
     fItemStatusProperty: string;
     fItemTypeProperty: string;
+    fMsaaChildrenAreVirtual: Boolean;
     fNameProperty: string;
     fNativeWindowOwner: TComponent;
     fOwnerLink: TComponent;
@@ -196,6 +203,7 @@ type
     procedure RemoveChildNodes(const aChildren: TArray<IAccessibilityProviderNode>; aDisconnect: Boolean);
     function RemoveChildNodesByIndexFlags(const aRemovalFlags: TArray<Boolean>;
       aRemovedCount: Integer; aDisconnect: Boolean): Boolean;
+    procedure SetMsaaChildrenAreVirtual;
     procedure SetOverrideNativeProvider(aValue: Boolean);
     procedure SetPublishNativeWindowHandle(aValue: Boolean);
     procedure SetUseHostRawElementProvider(aValue: Boolean);
@@ -218,13 +226,16 @@ type
     function GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult; stdcall;
     function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
     function GetRuntimeId(out aRetVal: PSafeArray): HResult; stdcall;
-    function IsDisconnected: Boolean;
+    function IsDisconnected: Boolean; virtual;
     procedure ReportBoundaryException(const aBoundary: string; aError: TObject);
     procedure InsertChildAt(aIndex: Integer; const aChild: IAccessibilityProviderNode);
     function Navigate(aDirection: NavigateDirection; out aRetVal: IRawElementProviderFragment): HResult; stdcall;
     function NativeWindowHandle: HWND;
     function ProviderObject: TObject;
     function RawElementProvider: IRawElementProviderSimple;
+    function SemanticChildIndex(const aChild: IRawElementProviderSimple): Integer;
+    function SemanticParentProvider: IRawElementProviderSimple;
+    property MsaaChildrenAreVirtual: Boolean read fMsaaChildrenAreVirtual;
     function SetFocus: HResult; stdcall;
     function SupportsPatternDirect(aPatternId: PATTERNID): Boolean;
     procedure SetProperty(aPropertyId: PROPERTYID; const aValue: OleVariant);
@@ -908,6 +919,28 @@ begin
     (aChild.fParentIndex < fChildren.Count) and (FromNode(fChildren[aChild.fParentIndex]) = aChild);
 end;
 
+function TAccessibilityProviderNode.SemanticChildIndex(const aChild: IRawElementProviderSimple): Integer;
+var
+  lInternal: IAccessibilityProviderNodeInternal;
+  lNode: TAccessibilityProviderNode;
+begin
+  Result := -1;
+  if Supports(aChild, IAccessibilityProviderNodeInternal, lInternal) and
+    (lInternal.ProviderObject is TAccessibilityProviderNode) then
+  begin
+    lNode := lInternal.ProviderObject as TAccessibilityProviderNode;
+    if HasCurrentChildIndex(lNode) then
+    begin
+      Result := lNode.fParentIndex;
+    end;
+  end;
+end;
+
+function TAccessibilityProviderNode.SemanticParentProvider: IRawElementProviderSimple;
+begin
+  Result := ParentRawElementProvider;
+end;
+
 function TAccessibilityProviderNode.ParentRawElementProvider: IRawElementProviderSimple;
 begin
   Result := nil;
@@ -1146,7 +1179,7 @@ begin
     StartProviderBoundaryTiming('Get_BoundingRectangle', lStopwatch, lMetricsEnabled);
     try
       aRetVal := Default(UiaRect);
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1174,7 +1207,7 @@ begin
     StartProviderBoundaryTiming('Get_FragmentRoot', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1207,7 +1240,7 @@ begin
     StartProviderBoundaryTiming('Get_HostRawElementProvider', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1254,7 +1287,7 @@ begin
     StartProviderBoundaryTiming('Get_ProviderOptions', lStopwatch, lMetricsEnabled);
     try
       aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1297,7 +1330,7 @@ begin
     StartProviderBoundaryTiming('GetPatternProvider', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1317,6 +1350,8 @@ end;
 
 function TAccessibilityProviderNode.GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult;
 var
+  lName: string;
+  lOnDemand: IAccessibilityOnDemandName;
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
   lValue: OleVariant;
@@ -1325,7 +1360,18 @@ begin
     StartProviderBoundaryTiming('GetPropertyValue', lStopwatch, lMetricsEnabled);
     try
       aRetVal := Unassigned;
-      if fDisconnected then
+      if IsDisconnected then
+      begin
+        Exit(UIA_E_ELEMENTNOTAVAILABLE);
+      end;
+
+      if (aPropertyId = UIA_NamePropertyId) and Supports(Self, IAccessibilityOnDemandName, lOnDemand) and
+        lOnDemand.TryGetOnDemandName(lName) then
+      begin
+        aRetVal := lName;
+        Exit(S_OK);
+      end;
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1356,7 +1402,7 @@ begin
   try
     StartProviderBoundaryTiming('GetRuntimeId', lStopwatch, lMetricsEnabled);
     try
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1412,7 +1458,7 @@ begin
     StartProviderBoundaryTiming('Navigate', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1436,7 +1482,7 @@ begin
             if not lParent.CanUsePreparedSiblingNavigation(Self) then
             begin
               lParent.PrepareChildrenForNavigation;
-              if fDisconnected or (fParent <> lParent) then
+              if IsDisconnected or (fParent <> lParent) then
               begin
                 Exit(S_OK);
               end;
@@ -1456,7 +1502,7 @@ begin
             if not lParent.CanUsePreparedSiblingNavigation(Self) then
             begin
               lParent.PrepareChildrenForNavigation;
-              if fDisconnected or (fParent <> lParent) then
+              if IsDisconnected or (fParent <> lParent) then
               begin
                 Exit(S_OK);
               end;
@@ -1826,7 +1872,7 @@ begin
   try
     StartProviderBoundaryTiming('SetFocus', lStopwatch, lMetricsEnabled);
     try
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1849,7 +1895,7 @@ var
   lValue: OleVariant;
 begin
   Result := False;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit;
   end;
@@ -1926,6 +1972,11 @@ function TAccessibilityProviderNode.TryGetFallbackProperty(aPropertyId: PROPERTY
   Boolean;
 begin
   Result := (fProperties <> nil) and fProperties.TryGetValue(aPropertyId, aValue);
+end;
+
+procedure TAccessibilityProviderNode.SetMsaaChildrenAreVirtual;
+begin
+  fMsaaChildrenAreVirtual := True;
 end;
 
 procedure TAccessibilityProviderNode.SetOverrideNativeProvider(aValue: Boolean);
@@ -2139,7 +2190,7 @@ var
   lValue: OleVariant;
 begin
   aValue := Unassigned;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(False);
   end;

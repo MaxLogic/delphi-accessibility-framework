@@ -186,9 +186,16 @@ const
   UIA_IsOffscreenPropertyId = 30022;
   UIA_FrameworkIdPropertyId = 30024;
   UIA_ItemStatusPropertyId = 30026;
+  UIA_IsTablePatternAvailablePropertyId = 30038;
+  UIA_IsTableItemPatternAvailablePropertyId = 30039;
   UIA_ValueValuePropertyId = 30045;
   UIA_SelectionItemIsSelectedPropertyId = 30079;
   UIA_SelectionItemSelectionContainerPropertyId = 30080;
+  UIA_TableRowHeadersPropertyId = 30081;
+  UIA_TableColumnHeadersPropertyId = 30082;
+  UIA_TableRowOrColumnMajorPropertyId = 30083;
+  UIA_TableItemRowHeaderItemsPropertyId = 30084;
+  UIA_TableItemColumnHeaderItemsPropertyId = 30085;
   UIA_ToggleToggleStatePropertyId = 30086;
   UIA_ProviderDescriptionPropertyId = 30107;
 

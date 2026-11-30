@@ -178,6 +178,27 @@ The opt-in TMS registrar adds only `TAdvStringGrid` DataGrid/DataItem support: s
 
 When `TAdvStringGrid` synchronizes row or column selection through `SyncGrid`, or uses `MouseActions.DisjunctRowSelect`, one UIA cell selection can call `OnCellChanging` twice. If the application rejects a move, the adapter attempts to restore selection and scroll position for the source and each surviving grid in the synchronization chain. Restoring a VCL peer's current cell calls its usual `OnSelectCell` and `OnClick` handlers. `E_FAIL` reports a rejected request. `E_ABORT` reports that a restore failed. With diagnostics enabled, the framework logs failed restores and peers destroyed during rollback.
 
+#### Declared grid headers
+
+Declare headers on each grid that uses fixed cells as headings. Call the API on the VCL thread after setting `FixedRows` and `FixedCols`. Pass zero-based fixed row indices for column headers and zero-based fixed column indices for row headers.
+
+```pascal
+uses
+  MaxLogic.Accessibility.VclAdapters;
+
+// Row 0 labels the columns, and column 0 labels the rows.
+TAccessibilityVclAdapters.SetGridHeaders(OrdersGrid, [0], [0]);
+
+// Remove this grid's declaration.
+TAccessibilityVclAdapters.ClearGridHeaders(OrdersGrid);
+```
+
+Use `SetGridHeaders` for explicit declarations on either grid type. Applications that already use `MaxLogic.Accessibility.TmsAdvStringGridAdapters` can call `TAccessibilityTmsAdvStringGridAdapters.SetGridHeadersFromNative(AdvOrdersGrid)`. It declares row 0 when the TMS `ColumnHeaders` list is populated and column 0 when `RowHeaders` is populated, provided that fixed row or column exists. Existing TMS grids keep their current UI Automation behavior until the application calls a declaration API. Pass an empty array for an unused axis or clear both axes. Calling the API again replaces the declaration. The TMS convenience call clears the declaration when neither native list applies.
+
+Header lists are virtualized like the grid's items. The Table pattern lists the headers for realized rows and columns. TableItem supplies the realized headers for the data cell or its merged span as clients request them. Providers for headers that scroll out of view are disconnected along with the other scrolled-out cells. Changing or clearing a declaration on an installed grid raises one UI Automation ChildrenInvalidated event.
+
+UI Automation exposes the declared headings through Table and TableItem. It keeps each data cell's Name and GridItem coordinates, including undeclared fixed cells. A merged TMS heading uses its visible representative and hidden headings are omitted. Header names use the grid's existing masked-text policy. Screen readers can announce the associated headings when the current cell changes.
+
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 
 ## Native Fallback

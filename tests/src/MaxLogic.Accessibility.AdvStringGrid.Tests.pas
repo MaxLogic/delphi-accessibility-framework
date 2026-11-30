@@ -27,6 +27,9 @@ type
     [Test]
     [Category('AdvStringGridAccessibility,A11y190Grid')]
     procedure MaskedCellReadbackUsesTheGridPasswordRule;
+    [Test]
+    [Category('AdvStringGridAccessibility,Grid,A11Y202')]
+    procedure DeclaredMergedHeadersUseVisibleRepresentativesAndRedactText;
     [Category('AdvStringGridAccessibility,A11Y198')]
     [TestCase('Accepted', 'False')]
     [TestCase('Vetoed', 'True')]
@@ -150,6 +153,7 @@ type
   TAdvGridPasswordProbe = class
   public
     procedure IsPasswordCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+    procedure IsPasswordHeader(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
   end;
 
   IAdvStringGridTestUiaApi = interface(IAccessibilityUiaApi)
@@ -1701,6 +1705,107 @@ end;
 procedure TAdvGridPasswordProbe.IsPasswordCell(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
 begin
   aMasked := (aRow = 1) and (aCol = 1);
+end;
+
+procedure TAdvGridPasswordProbe.IsPasswordHeader(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+begin
+  aMasked := (aRow = 0) and (aCol = 1);
+end;
+
+procedure TAdvStringGridAccessibilityTests.DeclaredMergedHeadersUseVisibleRepresentativesAndRedactText;
+const
+  cSecret = 'Secret column header';
+var
+  lArray: PSafeArray;
+  lCell: IRawElementProviderSimple;
+  lExpected: string;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lGridFragment: IRawElementProviderFragment;
+  lGridPattern: IGridProvider;
+  lHeader: IRawElementProviderSimple;
+  lHeaderFragment: IRawElementProviderFragment;
+  lHeaderItem: IGridItemProvider;
+  lIndex: LongInt;
+  lOtherHeader: IRawElementProviderSimple;
+  lProbe: TAdvGridPasswordProbe;
+  lProvider: IAccessibilityProviderNode;
+  lSpan: Integer;
+  lTable: ITableProvider;
+  lTableItem: ITableItemProvider;
+  lUpper: LongInt;
+  lUnknown: IUnknown;
+begin
+  CreateScrollableAdvGridFixture(lForm, lGrid);
+  lProbe := TAdvGridPasswordProbe.Create;
+  try
+    lGrid.MergeCells(1, 0, 3, 1);
+    lGrid.Cells[1, 0] := '<b>' + cSecret + '</b>';
+    lGrid.Cells[4, 0] := 'Other column';
+    lGrid.Cells[0, 3] := 'Visible row heading';
+    lGrid.Cells[2, 3] := 'Visible data';
+    lGrid.OnIsPasswordCell := lProbe.IsPasswordHeader;
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    lGrid.HideColumn(1);
+    lGrid.HideRow(2);
+    lGrid.Width := ScaleValue(395);
+    lForm.Show;
+
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(0, 1, lHeader));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(0, 2, lOtherHeader));
+    Assert.IsTrue(lHeader = lOtherHeader, 'Both visible columns must resolve to the merged header.');
+    lHeaderFragment := FragmentFromSimple(lHeader);
+    Assert.AreEqual(UIA_HeaderItemControlTypeId, ProviderIntProperty(lHeaderFragment, UIA_ControlTypePropertyId));
+    Assert.IsTrue(Supports(ProviderPattern(lHeaderFragment, UIA_GridItemPatternId), IGridItemProvider, lHeaderItem));
+    Assert.AreEqual<HRESULT>(S_OK, lHeaderItem.Get_ColumnSpan(lSpan));
+    Assert.AreEqual(2, lSpan);
+    lExpected := '';
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      lExpected := cSecret;
+    end;
+    Assert.AreEqual(lExpected, ProviderStringProperty(lHeaderFragment, UIA_NamePropertyId));
+    Assert.AreNotEqual(0, ProviderIntProperty(lHeaderFragment, UIA_IsPasswordPropertyId));
+
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 1, lCell));
+    Assert.AreEqual('Visible data', ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));
+    Assert.IsTrue(Supports(ProviderPattern(FragmentFromSimple(lCell), UIA_TableItemPatternId),
+      ITableItemProvider, lTableItem));
+    lIndex := 0;
+    Assert.AreEqual<HRESULT>(S_OK, lTableItem.GetColumnHeaderItems(lArray));
+    try
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lArray, 1, lUpper));
+      Assert.AreEqual(0, lUpper);
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetElement(lArray, lIndex, lUnknown));
+      Assert.IsTrue(Supports(lUnknown, IRawElementProviderSimple, lOtherHeader));
+      Assert.IsTrue(lHeader = lOtherHeader);
+    finally
+      SafeArrayDestroy(lArray);
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, lTableItem.GetRowHeaderItems(lArray));
+    try
+      lUnknown := nil;
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetElement(lArray, lIndex, lUnknown));
+      Assert.IsTrue(Supports(lUnknown, IRawElementProviderSimple, lOtherHeader));
+      Assert.AreEqual('Visible row heading', ProviderStringProperty(FragmentFromSimple(lOtherHeader), UIA_NamePropertyId));
+    finally
+      SafeArrayDestroy(lArray);
+    end;
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_TablePatternId), ITableProvider, lTable));
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetColumnHeaders(lArray));
+    try
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lArray, 1, lUpper));
+      Assert.AreEqual(4, lUpper, 'Skip the corner and hidden column and return the merge only once.');
+    finally
+      SafeArrayDestroy(lArray);
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
 end;
 
 procedure TAdvStringGridAccessibilityTests.MaskedCellReadbackUsesTheGridPasswordRule;

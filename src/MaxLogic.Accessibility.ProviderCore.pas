@@ -95,6 +95,12 @@ type
       HResult;
   end;
 
+  // A client request can obtain an application name without changing internal property snapshots.
+  IAccessibilityOnDemandName = interface
+    ['{19FE386B-A986-47A4-9B94-2E21E4AD1EFF}']
+    function TryGetOnDemandName(out aName: string): Boolean;
+  end;
+
   TAccessibilityProviderNode = class(TInterfacedObject, IAccessibilityProviderNode,
     IAccessibilityProviderNodeInternal, IAccessibilityProviderHierarchyInternal, IAccessibilityProviderNativeWindow,
     IAccessibilityProviderDirectAccess, IAccessibilityProviderGeometryAccess, IAccessibilityProviderSpeechAccess,
@@ -1286,6 +1292,8 @@ end;
 
 function TAccessibilityProviderNode.GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult;
 var
+  lName: string;
+  lOnDemand: IAccessibilityOnDemandName;
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
   lValue: OleVariant;
@@ -1294,6 +1302,17 @@ begin
     StartProviderBoundaryTiming('GetPropertyValue', lStopwatch, lMetricsEnabled);
     try
       aRetVal := Unassigned;
+      if IsDisconnected then
+      begin
+        Exit(UIA_E_ELEMENTNOTAVAILABLE);
+      end;
+
+      if (aPropertyId = UIA_NamePropertyId) and Supports(Self, IAccessibilityOnDemandName, lOnDemand) and
+        lOnDemand.TryGetOnDemandName(lName) then
+      begin
+        aRetVal := lName;
+        Exit(S_OK);
+      end;
       if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);

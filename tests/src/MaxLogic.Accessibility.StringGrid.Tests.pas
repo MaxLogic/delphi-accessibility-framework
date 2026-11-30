@@ -43,6 +43,13 @@ type
     procedure UiaRawSiblingWalkPreservesHostedGridNeighbors;
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
+    [TestCase('Before installation', 'True')]
+    [TestCase('After installation', 'False')]
+    [Category('DrawGridDescription,AdapterRegistrars,WindowRoots')]
+    procedure DrawGridDescriptionTogglesTheHostedCellTree(aSetBeforeInstall: Boolean);
+    [Test]
+    [Category('DrawGridDescription')]
+    procedure StringGridDescriptionIsOnDemandAndRespectsMaskedText;
     [Category('StringGridAccessibility,A11Y198')]
     [TestCase('Accepted cell select', 'Accepted')]
     [TestCase('Accepted cell add to selection', 'Add')]
@@ -208,6 +215,8 @@ type
     fDisconnectTarget: IRawElementProviderSimple;
     fFocusEvents: Integer;
     fFocusTarget: IRawElementProviderSimple;
+    fGridNameReadCount: Integer;
+    fReadGridNameOnPropertyChange: Boolean;
     fListensOnlyForMsaa: Boolean;
     fNotifications: Integer;
     fSelectionEvents: Integer;
@@ -338,8 +347,15 @@ end;
 
 function TGridScrollUiaRecorder.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
+var
+  lName: OleVariant;
 begin
   Result := S_OK;
+  if fReadGridNameOnPropertyChange and (aPropertyId = UIA_NamePropertyId) then
+  begin
+    Inc(fGridNameReadCount);
+    Result := aProvider.GetPropertyValue(UIA_NamePropertyId, lName);
+  end;
 end;
 
 function TGridScrollUiaRecorder.RaiseNotification(const aProvider: IRawElementProviderSimple;
@@ -1418,6 +1434,185 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     lForm.Free;
+  end;
+end;
+
+type
+  TGridCellDescriptionProbe = class
+  public
+    Calls: Integer;
+    RaiseOnRead: Boolean;
+    function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+  end;
+
+function TGridCellDescriptionProbe.Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Assert.AreEqual<DWORD>(MainThreadID, GetCurrentThreadId);
+  Inc(Calls);
+  if RaiseOnRead then
+  begin
+    raise EInvalidOperation.Create('Owner-drawn probe exception.');
+  end;
+  Result := Format('%s [%d,%d]', [aGrid.Name, aCol, aRow]);
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionTogglesTheHostedCellTree(aSetBeforeInstall: Boolean);
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lFragment: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TDrawGrid;
+  lGridItem: IGridItemProvider;
+  lGridPattern: IGridProvider;
+  lGridRoot: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lRoot: IRawElementProviderSimple;
+  lProbe: TGridCellDescriptionProbe;
+  lValue: OleVariant;
+  lChildCount: Integer;
+  lIndex: Integer;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Name := 'DrawnGrid';
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 210, 100);
+    lGrid.RowCount := 100;
+    lGrid.ColCount := 25;
+    lGrid.HandleNeeded;
+    if aSetBeforeInstall then
+    begin
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    end;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    if not aSetBeforeInstall then
+    begin
+      Assert.IsFalse(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    end;
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.IsTrue(Supports(lGridRoot, IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.IsNotNull(lCell);
+    Assert.AreEqual(0, lProbe.Calls);
+    Assert.IsTrue(Supports(lCell, IRawElementProviderFragment, lFragment));
+    Assert.AreEqual('DrawnGrid [1,1]', ProviderStringProperty(lFragment, UIA_NamePropertyId));
+    Assert.IsTrue(Supports(lCell, IGridItemProvider, lGridItem));
+    Assert.AreEqual<HRESULT>(S_OK, lGridItem.Get_Row(lIndex));
+    Assert.AreEqual(1, lIndex);
+    Assert.AreEqual<HRESULT>(S_OK, lGridItem.Get_Column(lIndex));
+    Assert.AreEqual(1, lIndex);
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(80, 20, lCell));
+    Assert.IsTrue(lCell = nil);
+    Assert.AreEqual(1, lProbe.Calls);
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+      (lFragment as IRawElementProviderSimple).GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGrid.Handle, OBJID_CLIENT, IID_IAccessible,
+      lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lChildCount));
+    Assert.AreEqual(0, lChildCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.StringGridDescriptionIsOnDemandAndRespectsMaskedText;
+const
+  cOrdinaryText = 'Ordinary cell value';
+var
+  lApi: TGridScrollUiaRecorder;
+  lCell, lOffscreen: IRawElementProviderSimple;
+  lEditor: HWND;
+  lBoundaryFailures: NativeUInt;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridPattern: IGridProvider;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TGridCellDescriptionProbe;
+  lRoot, lGridRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+  lIdleDone: Boolean;
+  lCalls: Integer;
+begin
+  TAccessibilityManager.Uninstall;
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cOrdinaryText;
+    lForm.Show;
+    lGrid.SetFocus;
+    lGrid.EditorMode := True;
+    lEditor := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditor));
+    lApi := TGridScrollUiaRecorder.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.IsTrue(Supports(lGridRoot, IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(lGrid.Row, lGrid.Col, lCell));
+    lGrid.Cells[lGrid.Col, lGrid.Row] := 'Changed ordinary value';
+    lApi.fReadGridNameOnPropertyChange := True;
+    lIdleDone := True;
+    Application.OnIdle(Application, lIdleDone);
+    Assert.IsTrue(lApi.fGridNameReadCount > 0, 'The event sink must reenter the Name query during idle.');
+    Assert.AreEqual(0, lProbe.Calls, 'A client query reentered from an idle event must use the ordinary name.');
+    lApi.fReadGridNameOnPropertyChange := False;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(Format('%s [%d,%d]', [lGrid.Name, lGrid.Col, lGrid.Row]), string(lValue));
+    Assert.AreEqual(1, lProbe.Calls);
+
+    lProbe.RaiseOnRead := True;
+    lBoundaryFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Changed ordinary value', string(lValue));
+    Assert.AreEqual<NativeUInt>(lBoundaryFailures + 1, TAccessibilityDiagnostics.BoundaryFailureCount);
+    lProbe.RaiseOnRead := False;
+    lCalls := lProbe.Calls;
+
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual<LRESULT>(Ord('*'), SendMessage(lEditor, EM_GETPASSWORDCHAR, 0, 0));
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual(Format('%s [%d,%d]', [lGrid.Name, lGrid.Col, lGrid.Row]), string(lValue));
+      Inc(lCalls);
+    end else begin
+      Assert.AreEqual('', string(lValue));
+    end;
+    Assert.AreEqual(lCalls, lProbe.Calls);
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, 0, 0);
+
+    lGrid.RowCount := 100;
+    lGrid.Cells[1, 90] := 'Offscreen ordinary value';
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(90, 1, lOffscreen));
+    Assert.IsNotNull(lOffscreen);
+    Assert.AreEqual<HRESULT>(S_OK, lOffscreen.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Offscreen ordinary value', string(lValue));
+    Assert.AreEqual(lCalls, lProbe.Calls);
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Changed ordinary value', string(lValue));
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
   end;
 end;
 

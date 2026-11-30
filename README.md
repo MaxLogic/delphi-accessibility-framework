@@ -199,6 +199,25 @@ Header lists are virtualized like the grid's items. The Table pattern lists the 
 
 UI Automation exposes the declared headings through Table and TableItem. It keeps each data cell's Name and GridItem coordinates, including undeclared fixed cells. A merged TMS heading uses its visible representative and hidden headings are omitted. Header names use the grid's existing masked-text policy. Screen readers can announce the associated headings when the current cell changes.
 
+#### Experimental owner-drawn cell descriptions
+
+A plain TDrawGrid keeps its native accessibility until the application supplies a cell description callback. The callback also works with owner-drawn TStringGrid descendants that use the framework's VCL or opt-in TMS provider.
+
+```pascal
+function TOrdersForm.DescribeCell(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Result := OrderDescription(aCol, aRow);
+end;
+
+// On the VCL thread, before or after installing the accessibility manager.
+TAccessibilityVclAdapters.SetGridCellDescription(OrdersGrid, DescribeCell);
+TAccessibilityVclAdapters.ClearGridCellDescription(OrdersGrid);
+```
+
+The framework requests the name of a realized viewport cell on the VCL thread and passes zero-based grid coordinates. An empty result or a callback exception uses the ordinary cell text. Masking follows the grid's existing masked-text rules. Each registration belongs to one grid, can be replaced or cleared at any time, and is released with the grid. Clear the registration before freeing a separate object that supplies the callback.
+
+This prototype exposes descriptions as UI Automation Name and MSAA Name. Open questions are whether the text should also appear as Value, whether any results should be cached, and which change notification an application should use when the description changes.
+
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 
 ## Native Fallback

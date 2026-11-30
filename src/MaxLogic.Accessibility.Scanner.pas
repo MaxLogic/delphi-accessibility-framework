@@ -112,7 +112,7 @@ uses
   System.TypInfo, System.Variants,
   Winapi.Messages, Winapi.Windows,
   Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, Vcl.ToolWin,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
 
 type
   TSortedChildEntry = record
@@ -2164,6 +2164,11 @@ begin
       aAssociatedLabelControl := nil;
     end;
     Exit;
+  end;
+
+  if TAccessibilityVclAdapters.HasDrawGridCellDescription(aControl) then
+  begin
+    Exit(TAccessibilityControlInfo.Include(aControl, lText.Name, lText.HelpText));
   end;
 
   if (aControl is TWinControl) and TWinControl(aControl).TabStop and not aTextInput then

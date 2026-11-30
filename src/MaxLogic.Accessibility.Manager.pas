@@ -46,8 +46,10 @@ type
   public
     class function ApplicationInstalled: Boolean; static;
     class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
+    class function GridDescriptionReadsSuppressed: Boolean; static;
     class function InstalledFormCount: Integer; static;
     class function ListMaintenanceWindow: HWND; static;
+    class procedure NotifyDrawGridDescriptionChanged(aGrid: TWinControl); static;
     class procedure NotifyGridHeadersChanged(aGrid: TWinControl); static;
     class function ReadHintController: TComponent; static;
     class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
@@ -6657,6 +6659,15 @@ begin
   AccessibilityActionMenuWinEventProc(0, EVENT_OBJECT_FOCUS, aHwnd, Longint(OBJID_CLIENT), aChildId, 0, 0);
 end;
 
+class function TAccessibilityManagerInternals.GridDescriptionReadsSuppressed: Boolean;
+var
+  lState: TAccessibilityManagerState;
+begin
+  // UIA and WinEvent publication can synchronously cause a client Name read.
+  Result := gIdleForwarding or (gNativeListDispatchDepth > 0) or
+    (TryGetManagerState(lState) and lState.fSynchronizingForms);
+end;
+
 class function TAccessibilityManagerInternals.InstalledFormCount: Integer;
 var
   lState: TAccessibilityManagerState;
@@ -6677,6 +6688,38 @@ begin
   begin
     Result := lState.fMaintenanceWindow;
   end;
+end;
+
+class procedure TAccessibilityManagerInternals.NotifyDrawGridDescriptionChanged(aGrid: TWinControl);
+var
+  lFormHook: TAccessibilityFormWindowHook;
+  lHook: TAccessibilityControlWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(GetParentForm(aGrid));
+  if (lMarker = nil) or (lMarker.fHook = nil) then
+  begin
+    Exit;
+  end;
+  lFormHook := lMarker.fHook;
+  if not lFormHook.RuntimeSyncActive or (lFormHook.fObservedScan = nil) then
+  begin
+    Exit;
+  end;
+
+  // A window omitted by the scanner can still have a form-root forwarding hook.
+  if lFormHook.fChildHooksByControl.TryGetValue(Pointer(aGrid), lHook) and (lHook <> nil) and
+    (lHook.fProvider = lFormHook.fProvider.RawElementProvider) then
+  begin
+    lFormHook.fChildHooks.Remove(lHook);
+    lFormHook.fChildHooksByControl.Remove(lHook.fControlKey);
+    if not lHook.Passivate then
+    begin
+      lHook.Free;
+    end;
+  end;
+  lFormHook.fObservedScan.Refresh;
+  lFormHook.ReconcileRuntimeHierarchy(True); //PALOFF WARN44 explicit refresh has no caller result
 end;
 
 class procedure TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid: TWinControl);

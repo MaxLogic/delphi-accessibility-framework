@@ -952,12 +952,19 @@ end;
 function TAccessibilityMsaaProvider.Get_accName(varChild: OleVariant; out pszName: WideString): HResult;
 var
   lItem: TCustomActionControl;
+  lName: string;
+  lOnDemand: IAccessibilityOnDemandName;
 begin
   try
     pszName := '';
     if SelfChild(varChild) then
     begin
-      pszName := ProviderStringProperty(UIA_NamePropertyId);
+      if Supports(fProvider, IAccessibilityOnDemandName, lOnDemand) and lOnDemand.TryGetOnDemandName(lName) then
+      begin
+        pszName := lName;
+      end else begin
+        pszName := ProviderStringProperty(UIA_NamePropertyId);
+      end;
     end else begin
       lItem := ActionBarItem(varChild);
       if lItem = nil then

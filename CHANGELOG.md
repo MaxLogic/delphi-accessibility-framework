@@ -2,6 +2,8 @@
 
 ## 2026-11-29
 ### Changed
+- Reduce work during ordinary TMS grid hit testing and visible-cell pruning in VCL and TMS grids.
+- Add experimental per-grid callbacks for accessible names on realized owner-drawn cells. Name versus Value, caching, and change notifications remain open.
 - Framework MSAA fragments support first, last, next, and previous navigation. Supported windowless controls and framework-owned radio buttons expose actionable keyboard shortcuts and mnemonics to MSAA and UI Automation clients.
 - Framework checklist items report unchecked, checked, and grayed states. A framework Toggle changes the requested item without changing list selection. Space publishes the changed item's UI Automation state while direct HWND navigation stays native.
 - Applications can opt in to UI Automation row and column header associations on individual VCL and TMS string grids. Data cell names stay cell-only.

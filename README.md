@@ -214,9 +214,11 @@ TAccessibilityVclAdapters.SetGridCellDescription(OrdersGrid, DescribeCell);
 TAccessibilityVclAdapters.ClearGridCellDescription(OrdersGrid);
 ```
 
-The framework requests the name of a realized viewport cell on the VCL thread and passes zero-based grid coordinates. An empty result or a callback exception uses the ordinary cell text. Masking follows the grid's existing masked-text rules. Each registration belongs to one grid, can be replaced or cleared at any time, and is released with the grid. Clear the registration before freeing a separate object that supplies the callback.
+The framework requests the name of a realized viewport cell on the VCL thread and passes zero-based grid coordinates. The opt-in TMS adapter passes display coordinates from the same coordinate space used by UI Automation GridItem. A merged cell passes the merge's visible representative. If your data uses real TMS indices, convert the column with `RealColIndex` and the row with `RealRowIndex`.
 
-This prototype exposes descriptions as UI Automation Name and MSAA Name. Open questions are whether the text should also appear as Value, whether any results should be cached, and which change notification an application should use when the description changes.
+An empty result or a callback exception uses the ordinary cell text. In a row-select TDrawGrid, the row Name joins the non-empty descriptions of its visible cells in column order. Masking follows the grid's existing masked-text rules. Each registration belongs to one grid, can be replaced or cleared at any time, and is released with the grid. Clear the registration before freeing a separate object that supplies the callback.
+
+This prototype exposes descriptions as UI Automation Name and MSAA Name. While a callback is registered, the framework leaves descriptions on demand and suppresses ordinary-text Name change events for grid items. Open questions are whether the text should also appear as Value, whether any results should be cached, and which change notification an application should use when the description changes.
 
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 

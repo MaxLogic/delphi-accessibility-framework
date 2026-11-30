@@ -3670,8 +3670,11 @@ begin
     begin
       Exit;
     end;
+    // A registered callback owns Name on demand. Ordinary text changes are not Name events.
     if fRuntimeGridNames.TryGetValue(lIdentity, lOldGridItem) and aPublishChanges and
-      (lOldGridItem.Name <> lNewGridItem.Name) then
+      (lOldGridItem.Name <> lNewGridItem.Name) and
+      (not (TObject(aGridKey) is TDrawGrid) or
+        (TAccessibilityGridDescriptionDeclaration.Find(TObject(aGridKey) as TDrawGrid) = nil)) then
     begin
       lOldName := TAccessibilityEditProtection.ProtectText(nil, lOldGridItem.Name,
         lNewGridItem.ProtectedEdit and not lOldGridItem.ProtectedEdit);
@@ -4185,6 +4188,7 @@ constructor TAccessibilityControlWindowHook.Create(aControl: TWinControl;
   const aRootProvider: IRawElementProviderSimple;
   aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook);
 var
+  lHwnd: HWND;
   lProviderNode: IAccessibilityProviderNodeInternal;
 begin
   inherited Create(nil);
@@ -4201,8 +4205,13 @@ begin
   fProviderIsGrid := ProviderIsGrid(fProvider);
   fProviderIsHostedGrid := fProviderIsGrid and Supports(fProvider, IAccessibilityProviderNodeInternal, lProviderNode) and
     (lProviderNode.ProviderObject is TAccessibilityHostedFragmentRoot);
-  fProviderTracksControlWindow := aControl.HandleAllocated and
-    (ProviderNativeWindowHandle(aProvider) = aControl.Handle);
+  lHwnd := 0;
+  if aControl.HandleAllocated then
+  begin
+    lHwnd := aControl.Handle;
+  end;
+  fProviderTracksControlWindow := ((lHwnd <> 0) and (ProviderNativeWindowHandle(aProvider) = lHwnd)) or
+    ((lHwnd = 0) and fProviderIsHostedGrid and (lProviderNode.ProviderObject is TAccessibilityGridTableProvider));
   fRootProvider := aRootProvider;
   fPreserveNativeWindowAccessibility := aPreserveNativeWindowAccessibility;
   fOriginalWindowProc := aControl.WindowProc;
@@ -4221,7 +4230,7 @@ begin
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed child hook control=%s hwnd=%d',
-      [ControlDescription(aControl), aControl.Handle]));
+      [ControlDescription(aControl), lHwnd]));
   end;
 end;
 

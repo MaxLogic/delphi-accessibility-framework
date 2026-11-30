@@ -12,6 +12,7 @@
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.
 - Hosted VCL and TMS string grids publish one UI Automation focus event when the mouse wheel moves the current row. Scrolling the viewport alone does not announce a focus change.
 - Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
 - TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.

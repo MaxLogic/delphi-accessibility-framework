@@ -3,9 +3,19 @@ unit MaxLogic.Accessibility.Scanner;
 interface
 
 uses
-  System.Generics.Collections, Vcl.Controls, Vcl.Forms;
+  System.Classes, System.Generics.Collections,
+  Vcl.Controls, Vcl.Forms, Vcl.Grids;
 
 type
+  TAccessibilityGridCellDescription = function(aGrid: TDrawGrid; aCol, aRow: Integer): string of object;
+
+  TAccessibilityGridDescriptionDeclaration = class(TComponent)
+  public
+    Callback: TAccessibilityGridCellDescription;
+    class function Find(aGrid: TDrawGrid): TAccessibilityGridDescriptionDeclaration; static;
+    class function IsForDrawGrid(aControl: TControl): Boolean; static;
+  end;
+
   TAccessibilityTextInfo = record
     Name: string;
     HelpText: string;
@@ -108,11 +118,11 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
+  System.Actions, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
   Winapi.Messages, Winapi.Windows,
-  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, Vcl.ToolWin,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclAdapters;
+  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
 type
   TSortedChildEntry = record
@@ -833,6 +843,30 @@ end;
 function TAccessibilityTextInfo.IsEmpty: Boolean;
 begin
   Result := (Name = '') and (HelpText = '');
+end;
+
+class function TAccessibilityGridDescriptionDeclaration.Find(aGrid: TDrawGrid): TAccessibilityGridDescriptionDeclaration;
+var
+  i: Integer;
+  lComponent: TComponent;
+begin
+  Result := nil;
+  if aGrid <> nil then
+  begin
+    for i := Pred(aGrid.ComponentCount) downto 0 do
+    begin
+      lComponent := aGrid.Components[i];
+      if lComponent is TAccessibilityGridDescriptionDeclaration then
+      begin
+        Exit(lComponent as TAccessibilityGridDescriptionDeclaration);
+      end;
+    end;
+  end;
+end;
+
+class function TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl: TControl): Boolean;
+begin
+  Result := (aControl is TDrawGrid) and not (aControl is TStringGrid) and (Find(aControl as TDrawGrid) <> nil);
 end;
 
 class function TAccessibilityControlInfo.Include(aControl: TControl; const aName: string; const aHelpText: string):
@@ -2166,7 +2200,7 @@ begin
     Exit;
   end;
 
-  if TAccessibilityVclAdapters.HasDrawGridCellDescription(aControl) then
+  if TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl) then
   begin
     Exit(TAccessibilityControlInfo.Include(aControl, lText.Name, lText.HelpText));
   end;

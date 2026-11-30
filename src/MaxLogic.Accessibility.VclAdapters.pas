@@ -46,7 +46,7 @@ type
     procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
   end;
 
-  TAccessibilityGridCellDescription = function(aGrid: TDrawGrid; aCol, aRow: Integer): string of object;
+  TAccessibilityGridCellDescription = MaxLogic.Accessibility.Scanner.TAccessibilityGridCellDescription;
 
   TAccessibilityVclAdapters = record
   public
@@ -148,11 +148,6 @@ uses
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
 type
-  TGridCellDescriptionDeclaration = class(TComponent)
-  public
-    Callback: TAccessibilityGridCellDescription;
-  end;
-
   TGridHeaderDeclaration = class(TComponent)
   public
     HeaderRows: TArray<Integer>;
@@ -549,11 +544,13 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityStringGridRowProvider = class(TAccessibilityProviderNode, IGridItemProvider, ISelectionItemProvider)
+  TAccessibilityStringGridRowProvider = class(TAccessibilityProviderNode, IGridItemProvider, ISelectionItemProvider,
+    IAccessibilityOnDemandName)
   private
     fGrid: TDrawGrid;
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
+    function CanReadRowDescription: Boolean;
     function IsVisibleRow: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function SelectCore: HResult;
@@ -565,6 +562,7 @@ type
   public
     constructor Create(aGridProvider: TAccessibilityStringGridProvider; aGrid: TDrawGrid; aRow: Integer;
       const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+    function TryGetOnDemandName(out aName: string): Boolean;
     function AddToSelection: HResult; stdcall;
     function Get_Column(out aRetVal: Integer): HResult; stdcall;
     function Get_ColumnSpan(out aRetVal: Integer): HResult; stdcall;
@@ -676,22 +674,25 @@ function ControlIsInActiveVisibleTree(aControl: TControl): Boolean; forward;
 threadvar
   gReadingGridCellDescription: Boolean;
 
-function FindGridCellDescription(aGrid: TDrawGrid): TGridCellDescriptionDeclaration;
-var
-  i: Integer;
-  lComponent: TComponent;
+function GridDescriptionReadAllowed: Boolean;
 begin
-  Result := nil;
-  if aGrid <> nil then
-  begin
-    for i := Pred(aGrid.ComponentCount) downto 0 do
-    begin
-      lComponent := aGrid.Components[i];
-      if lComponent is TGridCellDescriptionDeclaration then
-      begin
-        Exit(TGridCellDescriptionDeclaration(lComponent));
-      end;
+  Result := (GetCurrentThreadId = MainThreadID) and not gReadingGridCellDescription and
+    not TAccessibilityManagerInternals.GridDescriptionReadsSuppressed;
+end;
+
+function ReadGridCellDescription(aGrid: TDrawGrid; aCol, aRow: Integer;
+  aCallback: TAccessibilityGridCellDescription): string;
+begin
+  gReadingGridCellDescription := True;
+  try
+    try
+      Result := aCallback(aGrid, aCol, aRow);
+    except
+      TAccessibilityDiagnostics.LogBoundaryException('Grid cell description callback', ExceptObject);
+      Result := '';
     end;
+  finally
+    gReadingGridCellDescription := False;
   end;
 end;
 
@@ -799,8 +800,15 @@ end;
 
 constructor TAccessibilityGridTableProvider.CreateDrawGridRoot(aGrid: TDrawGrid; aRuntimeId: Integer;
   const aApi: IAccessibilityUiaApi);
+var
+  lHwnd: HWND;
 begin
-  inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  lHwnd := 0;
+  if aGrid.HandleAllocated then
+  begin
+    lHwnd := aGrid.Handle;
+  end;
+  inherited CreateNode([aRuntimeId], lHwnd, aApi, aGrid);
   SetMsaaChildrenAreVirtual;
   if aGrid is TStringGrid then
   begin
@@ -1115,35 +1123,22 @@ end;
 
 function TAccessibilityGridTableItemProvider.TryGetOnDemandName(out aName: string): Boolean;
 var
-  lCallback: TAccessibilityGridCellDescription;
-  lDeclaration: TGridCellDescriptionDeclaration;
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
   lName: string;
 begin
   aName := '';
   Result := False;
-  if (GetCurrentThreadId <> MainThreadID) or IsDisconnected or gReadingGridCellDescription then
+  if IsDisconnected or not GridDescriptionReadAllowed then
   begin
     Exit;
   end;
-  lDeclaration := FindGridCellDescription(fDescriptionGrid);
-  if (lDeclaration = nil) or TAccessibilityManagerInternals.GridDescriptionReadsSuppressed or
-    not CanReadCellDescription then
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fDescriptionGrid);
+  if (lDeclaration = nil) or not CanReadCellDescription then
   begin
     Exit;
   end;
 
-  lCallback := lDeclaration.Callback;
-  gReadingGridCellDescription := True;
-  try
-    try
-      lName := lCallback(fDescriptionGrid, fCol, fRow);
-    except
-      TAccessibilityDiagnostics.LogBoundaryException('Grid cell description callback', ExceptObject);
-      Exit;
-    end;
-  finally
-    gReadingGridCellDescription := False;
-  end;
+  lName := ReadGridCellDescription(fDescriptionGrid, fCol, fRow, lDeclaration.Callback);
 
   // Application code can destroy the grid, scroll the viewport or activate a masked editor.
   if (lName <> '') and not IsDisconnected and CanReadCellDescription then
@@ -6998,6 +6993,76 @@ begin
   Result := GridRowIsVisible(fGrid, fRow);
 end;
 
+function TAccessibilityStringGridRowProvider.CanReadRowDescription: Boolean;
+begin
+  Result := not IsDisconnected and IsVisibleRow and
+    (TAccessibilityEditProtection.ProcessAllowsReadback or not GridEditorIsMasked(fGrid, fRow));
+end;
+
+function TAccessibilityStringGridRowProvider.TryGetOnDemandName(out aName: string): Boolean;
+var
+  lCol: Integer;
+  lFixedColCount: Integer;
+  lFirstScrollableCol: Integer;
+  lLastScrollableCol: Integer;
+  lName: string;
+
+  function AppendColumn(aCol: Integer): Boolean;
+  var
+    lDeclaration: TAccessibilityGridDescriptionDeclaration;
+    lCellName: string;
+  begin
+    if not GridCellIsVisible(fGrid, aCol, fRow) then
+    begin
+      Exit(True);
+    end;
+    lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
+    if lDeclaration = nil then
+    begin
+      Exit(False);
+    end;
+    lCellName := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow, lDeclaration.Callback));
+    Result := CanReadRowDescription and GridCellIsVisible(fGrid, aCol, fRow);
+    if Result and (lCellName <> '') then
+    begin
+      if lName <> '' then
+      begin
+        lName := lName + ', ';
+      end;
+      lName := lName + lCellName;
+    end;
+  end;
+
+begin
+  aName := '';
+  Result := False;
+  if IsDisconnected or (fGrid is TStringGrid) or not GridDescriptionReadAllowed or
+    not CanReadRowDescription then
+  begin
+    Exit;
+  end;
+
+  lFixedColCount := Min(fGrid.FixedCols, fGrid.ColCount); //PALOFF WARN52 same-width bounded count
+  lFirstScrollableCol := Max(lFixedColCount, fGrid.LeftCol);
+  lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
+  for lCol := 0 to Pred(lFixedColCount) do
+  begin
+    if not AppendColumn(lCol) then
+    begin
+      Exit;
+    end;
+  end;
+  for lCol := lFirstScrollableCol to lLastScrollableCol do
+  begin
+    if not AppendColumn(lCol) then
+    begin
+      Exit;
+    end;
+  end;
+  aName := lName;
+  Result := aName <> '';
+end;
+
 function TAccessibilityStringGridRowProvider.RemoveFromSelection: HResult;
 begin
   TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
@@ -7926,19 +7991,18 @@ end;
 
 class function TAccessibilityVclAdapters.HasDrawGridCellDescription(aControl: TControl): Boolean;
 begin
-  Result := (aControl is TDrawGrid) and not (aControl is TStringGrid) and
-    (FindGridCellDescription(aControl as TDrawGrid) <> nil);
+  Result := TAccessibilityGridDescriptionDeclaration.IsForDrawGrid(aControl);
 end;
 
 class procedure TAccessibilityVclAdapters.ClearGridCellDescription(aGrid: TDrawGrid);
 var
-  lDeclaration: TGridCellDescriptionDeclaration;
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
 begin
   if GetCurrentThreadId <> MainThreadID then
   begin
     raise EInvalidOperation.Create('Grid cell descriptions must be configured on the VCL thread.');
   end;
-  lDeclaration := FindGridCellDescription(aGrid);
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(aGrid);
   if lDeclaration <> nil then
   begin
     lDeclaration.Free;
@@ -7952,7 +8016,7 @@ end;
 class procedure TAccessibilityVclAdapters.SetGridCellDescription(aGrid: TDrawGrid;
   aDescription: TAccessibilityGridCellDescription);
 var
-  lDeclaration: TGridCellDescriptionDeclaration;
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
 begin
   if GetCurrentThreadId <> MainThreadID then
   begin
@@ -7967,14 +8031,14 @@ begin
     ClearGridCellDescription(aGrid);
     Exit;
   end;
-  lDeclaration := FindGridCellDescription(aGrid);
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(aGrid);
   if lDeclaration <> nil then
   begin
     lDeclaration.Callback := aDescription;
     Exit;
   end;
 
-  lDeclaration := TGridCellDescriptionDeclaration.Create(aGrid);
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Create(aGrid);
   lDeclaration.Callback := aDescription;
   if not (aGrid is TStringGrid) then
   begin

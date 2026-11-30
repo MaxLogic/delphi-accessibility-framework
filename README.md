@@ -197,7 +197,7 @@ The adapters realize items as clients inspect the visible viewport and disconnec
 
 When keyboard focus is on a hosted grid's HWND or one of its child HWNDs, the grid's UIA provider reports focus on the current available cell or row. If that item is unavailable, the grid root reports keyboard focus. Moving focus outside the grid clears its focus state. Keyboard entry, activation, and mouse entry publish one UIA focus event for the final item when available. Mouse entry waits for the click to finish so the event describes the new item. Hosted grids use focus and selection events for speech without a supplemental text notification.
 
-In a focused hosted string grid, the mouse wheel follows the native VCL or TMS action. A wheel dispatch that changes the current row publishes one UIA focus event for the final focus target. Scrolling the viewport alone sends no focus event.
+In a focused hosted grid, including a TDrawGrid with a registered description callback, the mouse wheel follows the native VCL or TMS action. A wheel dispatch that changes the current row publishes one UIA focus event for the final focus target. Scrolling the viewport alone sends no focus event.
 
 The TMS adapter strips HTML from cell names and can read wide cell text. It maps around hidden rows and columns, counts visible coordinates in merged spans, and omits fully hidden merges. `TAccessibilityAdapterRegistry.Compose` calls only the listed registrars. Include `TAccessibilityVclAdapters.RegisterDefaultAdapters` when the explicit registry also needs the defaults.
 
@@ -207,7 +207,7 @@ When `TAdvStringGrid` synchronizes row or column selection through `SyncGrid`, o
 
 ### Declared grid headers
 
-Declare headers on each grid that uses fixed cells as headings. Call the API on the VCL thread after setting `FixedRows` and `FixedCols`. Pass zero-based fixed row indices for column headers and zero-based fixed column indices for row headers.
+Declare headers on each grid that uses fixed cells as headings. Call the API on the VCL thread after setting `FixedRows` and `FixedCols`. `SetGridHeaders` and `ClearGridHeaders` raise `EInvalidOperation` when called from another thread. Pass zero-based fixed row indices for column headers and zero-based fixed column indices for row headers.
 
 ```pascal
 uses
@@ -244,9 +244,9 @@ TAccessibilityVclAdapters.ClearGridCellDescription(OrdersGrid);
 
 The framework requests the name of a realized viewport cell on the VCL thread and passes zero-based grid coordinates. The opt-in TMS adapter passes display coordinates from the same coordinate space used by UI Automation GridItem. A merged cell passes the merge's visible representative. If your data uses real TMS indices, convert the column with `RealColIndex` and the row with `RealRowIndex`.
 
-An empty result or a callback exception uses the ordinary cell text. In a row-select TDrawGrid, the row Name joins the non-empty descriptions of its visible cells in column order. Each registration belongs to one grid, can be replaced or cleared on the VCL thread, and is released with the grid. Clear the registration before freeing a separate object that supplies the callback.
+An empty result or a callback exception uses the ordinary cell text. In a row-select VCL TDrawGrid or TStringGrid, the row Name joins the non-empty descriptions of its visible, readable cells in column order. Each registration belongs to one grid, can be replaced or cleared on the VCL thread, and is released with the grid. Clear the registration before freeing a separate object that supplies the callback.
 
-This prototype exposes descriptions as UI Automation Name and MSAA Name. While a callback is registered, the framework leaves descriptions on demand and suppresses ordinary-text Name change events for grid items. Open questions are whether the text should also appear as Value, whether any results should be cached, and which change notification an application should use when the description changes.
+UI Automation, MSAA and full agent bridge provider maps read the same accessible Name. Protected cell descriptions require process-wide readback. The bridge's per-request opt-in applies to Value. While a callback is registered, the framework leaves descriptions on demand and suppresses ordinary-text Name change events for grid items. Open questions are whether the text should also appear as Value, whether any results should be cached, and which change notification an application should use when the description changes.
 
 MaxLogicFoundation is independent. The framework can be used without MaxLogicFoundation, and MaxLogicFoundation does not depend on this framework.
 

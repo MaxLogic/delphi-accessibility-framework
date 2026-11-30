@@ -595,6 +595,8 @@ type
     fGrid: TDrawGrid;
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
+    function AppendColumnDescription(aCol: Integer; var aName: string): Boolean;
+    function CanReadColumnDescription(aCol: Integer): Boolean;
     function CanReadRowDescription: Boolean;
     function IsVisibleRow: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
@@ -1822,6 +1824,13 @@ begin
   // The optional TMS unit supplies the vendor policy. Suppress newly declared headings when it is unavailable.
   Result := GridHeaderNeedsTmsMaskPolicy(aGrid, aStoredCol, aRow) or
     ((aStoredCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow));
+end;
+
+function StringGridCellDescriptionIsMasked(aGrid: TStringGrid; aCol, aRow: Integer): Boolean;
+begin
+  // Without the TMS policy a callback's arbitrary cell description cannot be classified.
+  Result := (TAccessibilityGridText.IsTmsGrid(aGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(aGrid)) or
+    TAccessibilityGridText.CellIsMasked(aGrid, aCol, aRow);
 end;
 
 class function TAccessibilityGridText.ReadCellText(aGrid: TStringGrid; aStoredCol, aRow: Integer;
@@ -6787,7 +6796,6 @@ end;
 function TAccessibilityStringGridCellProvider.CanReadCellDescription: Boolean;
 var
   lCellRect: TRect;
-  lStringGrid: TStringGrid;
 begin
   Result := ControlIsInActiveVisibleTree(fGrid) and TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
   if not Result or TAccessibilityEditProtection.ProcessAllowsReadback then
@@ -6796,12 +6804,7 @@ begin
   end;
   if fGrid is TStringGrid then
   begin
-    lStringGrid := fGrid as TStringGrid;
-    // An unregistered TMS policy cannot classify a callback's arbitrary cell description.
-    if TAccessibilityGridText.IsTmsGrid(lStringGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lStringGrid) then
-    begin
-      Exit(False);
-    end;
+    Exit(not StringGridCellDescriptionIsMasked(fGrid as TStringGrid, fCol, fRow));
   end;
   Result := not CellIsMasked;
 end;
@@ -7363,6 +7366,47 @@ begin
     (TAccessibilityEditProtection.ProcessAllowsReadback or not GridEditorIsMasked(fGrid, fRow));
 end;
 
+function TAccessibilityStringGridRowProvider.CanReadColumnDescription(aCol: Integer): Boolean;
+begin
+  Result := TAccessibilityEditProtection.ProcessAllowsReadback or not (fGrid is TStringGrid) or
+    not StringGridCellDescriptionIsMasked(fGrid as TStringGrid, aCol, fRow);
+end;
+
+function TAccessibilityStringGridRowProvider.AppendColumnDescription(aCol: Integer; var aName: string): Boolean;
+var
+  lCellName: string;
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
+begin
+  if not GridCellIsVisible(fGrid, aCol, fRow) then
+  begin
+    Exit(True);
+  end;
+  if not CanReadColumnDescription(aCol) then
+  begin
+    Exit(CanReadRowDescription);
+  end;
+  if not CanReadRowDescription or not GridCellIsVisible(fGrid, aCol, fRow) then
+  begin
+    Exit(False);
+  end;
+  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
+  if lDeclaration = nil then
+  begin
+    Exit(False);
+  end;
+  lCellName := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow, lDeclaration.Callback));
+  Result := not IsDisconnected and CanReadColumnDescription(aCol) and CanReadRowDescription and
+    GridCellIsVisible(fGrid, aCol, fRow);
+  if Result and (lCellName <> '') then
+  begin
+    if aName <> '' then
+    begin
+      aName := aName + ', ';
+    end;
+    aName := aName + lCellName;
+  end;
+end;
+
 function TAccessibilityStringGridRowProvider.TryGetOnDemandName(out aName: string): Boolean;
 var
   lCol: Integer;
@@ -7370,38 +7414,11 @@ var
   lFirstScrollableCol: Integer;
   lLastScrollableCol: Integer;
   lName: string;
-
-  function AppendColumn(aCol: Integer): Boolean;
-  var
-    lDeclaration: TAccessibilityGridDescriptionDeclaration;
-    lCellName: string;
-  begin
-    if not GridCellIsVisible(fGrid, aCol, fRow) then
-    begin
-      Exit(True);
-    end;
-    lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
-    if lDeclaration = nil then
-    begin
-      Exit(False);
-    end;
-    lCellName := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow, lDeclaration.Callback));
-    Result := CanReadRowDescription and GridCellIsVisible(fGrid, aCol, fRow);
-    if Result and (lCellName <> '') then
-    begin
-      if lName <> '' then
-      begin
-        lName := lName + ', ';
-      end;
-      lName := lName + lCellName;
-    end;
-  end;
-
 begin
   aName := '';
   Result := False;
-  if IsDisconnected or (fGrid is TStringGrid) or not GridDescriptionReadAllowed or
-    not CanReadRowDescription then
+  if IsDisconnected or not GridDescriptionReadAllowed or
+    (TAccessibilityGridDescriptionDeclaration.Find(fGrid) = nil) or not CanReadRowDescription then
   begin
     Exit;
   end;
@@ -7411,14 +7428,14 @@ begin
   lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
   for lCol := 0 to Pred(lFixedColCount) do
   begin
-    if not AppendColumn(lCol) then
+    if not AppendColumnDescription(lCol, lName) then
     begin
       Exit;
     end;
   end;
   for lCol := lFirstScrollableCol to lLastScrollableCol do
   begin
-    if not AppendColumn(lCol) then
+    if not AppendColumnDescription(lCol, lName) then
     begin
       Exit;
     end;
@@ -8420,6 +8437,10 @@ class procedure TAccessibilityVclAdapters.ClearGridHeaders(aGrid: TStringGrid);
 var
   lDeclaration: TGridHeaderDeclaration;
 begin
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    raise EInvalidOperation.Create('Grid headers must be configured on the VCL thread.');
+  end;
   lDeclaration := FindGridHeaderDeclaration(aGrid);
   if lDeclaration <> nil then
   begin
@@ -8435,6 +8456,10 @@ var
   lDeclaration: TGridHeaderDeclaration;
   lRows: TArray<Integer>;
 begin
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    raise EInvalidOperation.Create('Grid headers must be configured on the VCL thread.');
+  end;
   if aGrid = nil then
   begin
     raise EArgumentNilException.Create('Grid must not be nil.');

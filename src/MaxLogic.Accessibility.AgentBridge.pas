@@ -905,7 +905,9 @@ begin
     Exit(False);
   end;
 
-  if aDirectAccess <> nil then
+  // Use the accessibility Name read for providers with descriptions. The direct path leaves callbacks on demand.
+  if (aDirectAccess <> nil) and
+    ((aPropertyId <> UIA_NamePropertyId) or not Supports(aProvider, IAccessibilityOnDemandName)) then
   begin
     Exit(aDirectAccess.TryGetStringProperty(aPropertyId, aValue));
   end;

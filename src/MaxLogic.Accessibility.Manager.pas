@@ -5160,13 +5160,13 @@ var
   lCompleted: Boolean;
   lPreviousRow: Integer;
 begin
-  if not (fControl is TStringGrid) then
+  if not (fControl is TDrawGrid) then
   begin
     HandleActiveWindowMessage(aMessage);
     Exit;
   end;
 
-  lPreviousRow := TStringGrid(fControl).Row;
+  lPreviousRow := TDrawGrid(fControl).Row;
   InitializeGridCellTracking;
   lCompleted := False;
   // A Win32 wheel message can forward to CM_MOUSEWHEEL and send nested selection notifications.
@@ -5177,8 +5177,8 @@ begin
   finally
     fHostedGridWheelInProgress := False;
     try
-      if not fPassive and (fControl is TStringGrid) and OwnsFocusWindow(GetFocus) and
-        (TStringGrid(fControl).Row <> lPreviousRow) then
+      if not fPassive and (fControl is TDrawGrid) and OwnsFocusWindow(GetFocus) and
+        (TDrawGrid(fControl).Row <> lPreviousRow) then
       begin
         TAccessibilityProviderEvents.BeginEventBatch;
         try

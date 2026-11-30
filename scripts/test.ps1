@@ -24,7 +24,26 @@ if (-not (Test-Path -LiteralPath $lTestExe -PathType Leaf)) {
 }
 
 $lArguments = @()
-if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+if ([string]::IsNullOrWhiteSpace($Filter)) {
+    $lCompatibilityExe = Join-Path $lRepoRoot "bin\$Platform\$Config\MaxLogicAccessibilityFramework.NoTmsAdapter.Tests.exe"
+    if (-not (Test-Path -LiteralPath $lCompatibilityExe -PathType Leaf)) {
+        throw "Test executable not found: $lCompatibilityExe"
+    }
+
+    Write-Output "Running $lCompatibilityExe"
+    $lCompatibilityOutput = @()
+    & $lCompatibilityExe 2>&1 | Tee-Object -Variable lCompatibilityOutput
+    $lCompatibilityExit = $LASTEXITCODE
+    if ($lCompatibilityExit -ne 0) {
+        throw "NoTmsAdapter tests failed with exit code $lCompatibilityExit"
+    }
+
+    $lCompatibilitySummary = $lCompatibilityOutput | Select-String -Pattern '^NO_TMS_ADAPTER_RESULT tests=(\d+) passed=(\d+)$'
+    if (-not $lCompatibilitySummary -or [int] $lCompatibilitySummary.Matches[0].Groups[1].Value -le 0 -or
+        $lCompatibilitySummary.Matches[0].Groups[1].Value -ne $lCompatibilitySummary.Matches[0].Groups[2].Value) {
+        throw 'NoTmsAdapter tests did not report a passing, nonempty test run.'
+    }
+} else {
     $lArguments += "--include:$Filter"
 }
 

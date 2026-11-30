@@ -40,14 +40,33 @@ type
     [Test]
     procedure StopBeforeSubmittingRead;
     [Test]
+    [Category('AgentBridge,AgentBridgePipeBounds')]
+    procedure StopWhileReadIsPending;
+    [Test]
     procedure StopBeforeSubmittingWrite;
     [Test]
     procedure StopWithPendingCapture;
     [Test]
     procedure StopWithRunningCapture;
+    [Test]
+    [Category('AgentBridgePipeBounds')]
+    procedure ReadRequestAcceptsDataAt4500Milliseconds;
+    [Test]
+    [Category('AgentBridgePipeBounds')]
+    procedure PendingResponseWriteTimesOutAndReleasesInstance;
 {$ENDIF}
     [Test]
     procedure LargeRequestReadDoesNotResizeBufferPerByte;
+    [Test]
+    [Category('AgentBridgePipeBounds')]
+    procedure MaximumSizeRequestIsAccepted;
+    [TestCase('Size limit', '0')]
+    [TestCase('Idle connection', '1')]
+    [TestCase('Incomplete line', '2')]
+    [TestCase('Carriage returns count toward limit', '3')]
+    [TestCase('UTF-8 character straddles byte limit', '4')]
+    [Category('AgentBridgePipeBounds')]
+    procedure InvalidConnectionYieldsToNextClient(aKind: Integer);
     [Test]
     procedure PipeConnectionAcceptsSequentialRequests;
     [Test]
@@ -78,6 +97,12 @@ uses
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.PipeServer,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
+
+const
+{$IFDEF DEBUG}
+  cPipeBufferSize = 65536;
+{$ENDIF}
+  cRequestLimitBytes = 1048576;
 
 type
   TAgentBridgeModalController = class
@@ -130,7 +155,7 @@ begin
   lValue := TJSONObject.ParseJSONValue(aText, True, True);
   Assert.IsNotNull(lValue, 'JSON response was empty.');
   Assert.IsTrue(lValue is TJSONObject, 'JSON response is not an object: ' + aText);
-  Result := TJSONObject(lValue); //PALOFF STWA6 guarded by JSON type assertion
+  Result := lValue as TJSONObject;
 end;
 
 function JsonText(aObject: TJSONObject; const aName: string): string;
@@ -558,6 +583,7 @@ procedure CheckStopAtPipePoint(aPoint: TAgentBridgePipeTestPoint);
 var
   lPipe: THandle;
   lPipeName: string;
+  lRequest: string;
   lReleasePoint: TEvent;
   lStepReached: TEvent;
   lStopRequested: TEvent;
@@ -594,8 +620,13 @@ begin
           lPipe := INVALID_HANDLE_VALUE;
         end;
       ptBeforeWrite:
-        // The client leaves the response (including the unknown command text) unread.
-        WritePipeLine(lPipe, '{"cmd":"' + StringOfChar('x', 262144) + '"}');
+        begin
+          // Use a legal request whose error response cannot fit in the outbound pipe buffer.
+          lRequest := '{"cmd":"' + StringOfChar('x', cPipeBufferSize - Length('{"cmd":""}')) + '"}';
+          Assert.IsTrue(TEncoding.UTF8.GetByteCount(TAccessibilityAgentBridge.Execute(lRequest)) + 1 >
+            cPipeBufferSize, 'The unread response must exceed the outgoing pipe buffer.');
+          WritePipeLine(lPipe, lRequest);
+        end;
     end;
     if aPoint = ptBeforeWrite then
     begin
@@ -784,6 +815,150 @@ begin
   CheckStopAtPipePoint(ptBeforeRead);
 end;
 
+procedure TAccessibilityAgentBridgePipeServerTests.ReadRequestAcceptsDataAt4500Milliseconds;
+var
+  lPendingRead: TEvent;
+  lPipe: THandle;
+  lPipeName: string;
+  lReadTimeout: Cardinal;
+begin
+  lPipe := INVALID_HANDLE_VALUE;
+  lReadTimeout := INFINITE;
+  lPipeName := Format('MaxLogicA11yBridgeReadLowerBound.%d', [GetCurrentProcessId]);
+  lPendingRead := TEvent.Create(nil, True, False, '');
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestDeadlines(
+      function: Int64
+      begin
+        Result := 4500;
+      end,
+      function(aIoEvent: NativeUInt; aTimeoutMs: Cardinal; out aWaitResult: Cardinal): Boolean
+      begin
+        lReadTimeout := aTimeoutMs;
+        lPendingRead.SetEvent;
+        // Preserve the actual I/O completion. Use an independent test guard for OS thread scheduling.
+        if WaitForSingleObject(aIoEvent, cStopTestSetupMs) = WAIT_OBJECT_0 then
+        begin
+          aWaitResult := WAIT_OBJECT_0 + 1;
+        end else begin
+          aWaitResult := WAIT_TIMEOUT;
+        end;
+        Result := True;
+      end);
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lPipe := OpenPipe(lPipeName);
+    Assert.AreEqual(TWaitResult.wrSignaled, lPendingRead.WaitFor(cStopTestSetupMs),
+      'A read must still be pending at 4500 ms.');
+    Assert.AreEqual<Cardinal>(500, lReadTimeout, 'The pending read must get the remaining line deadline.');
+    // A non-object takes the transport's direct parse path, without a VCL capture.
+    WritePipeLine(lPipe, '[]');
+    Assert.AreEqual('invalid_request', ResponseText(ReadPipeLine(lPipe), 'errorCode'));
+  finally
+    if lPipe <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lPipe);
+    end;
+    TAccessibilityAgentBridgePipeServer.Stop;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestDeadlines(nil, nil);
+    lPendingRead.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.PendingResponseWriteTimesOutAndReleasesInstance;
+var
+  lDisconnected: TEvent;
+  lPipe: THandle;
+  lPipeName: string;
+  lRequest: string;
+  lWriteReady: Boolean;
+  lWriteTimeout: Cardinal;
+begin
+  lPipe := INVALID_HANDLE_VALUE;
+  lWriteReady := False;
+  lWriteTimeout := INFINITE;
+  lPipeName := Format('MaxLogicA11yBridgeWriteDeadline.%d', [GetCurrentProcessId]);
+  lDisconnected := TEvent.Create(nil, True, False, '');
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(
+      procedure(aPoint: TAgentBridgePipeTestPoint)
+      begin
+        if aPoint = ptBeforeWrite then
+        begin
+          lWriteReady := True;
+        end else if aPoint = ptAfterDisconnect then
+        begin
+          lDisconnected.SetEvent;
+        end;
+      end);
+    TAccessibilityAgentBridgePipeServerInternals.SetTestDeadlines(nil,
+      function(aIoEvent: NativeUInt; aTimeoutMs: Cardinal; out aWaitResult: Cardinal): Boolean
+      begin
+        Result := lWriteReady and (lWriteTimeout = INFINITE);
+        if Result then
+        begin
+          lWriteTimeout := aTimeoutMs;
+          aWaitResult := WAIT_TIMEOUT;
+        end;
+      end);
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lPipe := OpenPipe(lPipeName);
+
+    lRequest := '{"cmd":"' + StringOfChar('x', cPipeBufferSize - Length('{"cmd":""}')) + '"}';
+    Assert.IsTrue(TEncoding.UTF8.GetByteCount(TAccessibilityAgentBridge.Execute(lRequest)) + 1 >
+      cPipeBufferSize, 'The response must force an overlapped write while the client reads nothing.');
+    WritePipeLine(lPipe, lRequest);
+    PumpUntilSignaled(lDisconnected, cStopTestSetupMs, 'A timed-out write did not release the pipe.');
+    Assert.AreEqual<Cardinal>(5000, lWriteTimeout, 'The pending response write must have a five-second deadline.');
+    Assert.IsFalse(PeekNamedPipe(lPipe, nil, 0, nil, nil, nil), 'The timed-out client must be disconnected.');
+    Assert.AreEqual('hello', ResponseText(RequestPipeLineFromWorker(lPipeName, '{"cmd":"hello"}'), 'cmd'));
+  finally
+    if lPipe <> INVALID_HANDLE_VALUE then
+    begin
+      CloseHandle(lPipe);
+    end;
+    TAccessibilityAgentBridgePipeServer.Stop;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestDeadlines(nil, nil);
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+    lDisconnected.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.StopWhileReadIsPending;
+var
+  lPending: TEvent;
+  lPipe: THandle;
+  lPipeName: string;
+  lStopwatch: TStopwatch;
+begin
+  lPipeName := Format('MaxLogicA11yBridgeStopPendingRead.%d.%d', [GetCurrentProcessId, GetTickCount]);
+  lPending := TEvent.Create(nil, True, False, '');
+  try
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(
+      procedure(aPoint: TAgentBridgePipeTestPoint)
+      begin
+        if aPoint = ptReadPending then
+        begin
+          lPending.SetEvent;
+        end;
+      end);
+    TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+    lPipe := OpenPipe(lPipeName);
+    try
+      Assert.AreEqual(wrSignaled, lPending.WaitFor(cStopTestSetupMs), 'Server read must be pending.');
+      lStopwatch := TStopwatch.StartNew;
+      TAccessibilityAgentBridgePipeServer.Stop;
+      Assert.IsTrue(lStopwatch.ElapsedMilliseconds < 2000, 'Stop must cancel the pending read.');
+      Assert.IsFalse(PeekNamedPipe(lPipe, nil, 0, nil, nil, nil));
+    finally
+      CloseHandle(lPipe);
+    end;
+  finally
+    TAccessibilityAgentBridgePipeServer.Stop;
+    TAccessibilityAgentBridgePipeServerInternals.SetTestHook(nil);
+    lPending.Free;
+  end;
+end;
+
 procedure TAccessibilityAgentBridgePipeServerTests.StopBeforeSubmittingWrite;
 begin
   CheckStopAtPipePoint(ptBeforeWrite);
@@ -921,6 +1096,96 @@ begin
     end;
   finally
     TAccessibilityDiagnostics.DisableAgentBridgePipeMetrics;
+  end;
+end;
+
+const
+  cExpectedReadDeadlineMs = 5000;
+  cDisconnectTestMarginMs = 1500;
+  cHelloStart = '{"cmd":"hello","padding":"';
+
+function PaddedHello(aSize: Integer): string;
+begin
+  Result := cHelloStart + StringOfChar('x', aSize - Length(cHelloStart) - 2) + '"}';
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.MaximumSizeRequestIsAccepted;
+var
+  lPipeName: string;
+  lResponse: string;
+begin
+  lPipeName := Format('MaxLogicA11yBridgeRequestLimit.%d.%d', [GetCurrentProcessId, GetTickCount]);
+  TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+  try
+    lResponse := RequestPipeLineFromWorker(lPipeName, PaddedHello(cRequestLimitBytes));
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'));
+    Assert.AreEqual('hello', ResponseText(lResponse, 'cmd'));
+    lResponse := RequestPipeLineFromWorker(lPipeName, PaddedHello(Pred(cRequestLimitBytes)) + #13);
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'));
+    lResponse := RequestPipeLineFromWorker(lPipeName, cHelloStart + #$20AC +
+      Copy(PaddedHello(cRequestLimitBytes), Length(cHelloStart) + 4, MaxInt));
+    Assert.AreEqual('true', ResponseText(lResponse, 'ok'), 'A multibyte character counts as UTF-8 bytes.');
+  finally
+    TAccessibilityAgentBridgePipeServer.Stop;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.InvalidConnectionYieldsToNextClient(aKind: Integer);
+var
+  lBytes: TBytes;
+  lError: DWORD;
+  lPipe: THandle;
+  lPipeName: string;
+  lRequest: string;
+  lResponse: string;
+  lStopwatch: TStopwatch;
+  lWritten: DWORD;
+begin
+  lPipeName := Format('MaxLogicA11yBridgeRejectRequest.%d.%d', [GetCurrentProcessId, GetTickCount]);
+  TAccessibilityAgentBridgePipeServer.Start(lPipeName);
+  try
+    lPipe := OpenPipe(lPipeName);
+    try
+      case aKind of
+        0: lRequest := PaddedHello(Succ(cRequestLimitBytes)) + #10;
+        1: lRequest := '';
+        2: lRequest := cHelloStart;
+        3: lRequest := PaddedHello(cRequestLimitBytes) + #13#10;
+      else
+        // The first two bytes of the Euro sign fit. Its third byte exceeds the cap.
+        lRequest := Copy(PaddedHello(cRequestLimitBytes), 1, cRequestLimitBytes - 2) + #$20AC + '"}' + #10;
+      end;
+      lBytes := TEncoding.UTF8.GetBytes(lRequest);
+      lStopwatch := TStopwatch.StartNew;
+      if (Length(lBytes) > 0) and not WriteFile(lPipe, lBytes[0], DWORD(Length(lBytes)), lWritten, nil) then
+      begin
+        lError := GetLastError;
+        Assert.IsTrue((lError = ERROR_BROKEN_PIPE) or (lError = ERROR_NO_DATA) or
+          (lError = ERROR_PIPE_NOT_CONNECTED), SysErrorMessage(lError));
+      end;
+      if aKind in [0, 3, 4] then
+      begin
+        lResponse := ReadPipeLine(lPipe);
+        Assert.AreEqual('false', ResponseText(lResponse, 'ok'));
+        Assert.AreEqual(ResponseText(TAccessibilityAgentBridge.Execute('{"cmd":"hello"}'), 'protocolVersion'),
+          ResponseText(lResponse, 'protocolVersion'));
+        Assert.AreEqual('request_too_large', ResponseText(lResponse, 'errorCode'));
+        Assert.Contains(ResponseText(lResponse, 'message'), '1048576');
+        lStopwatch := TStopwatch.StartNew;
+      end;
+      while PeekNamedPipe(lPipe, nil, 0, nil, nil, nil) and
+        (lStopwatch.ElapsedMilliseconds < cExpectedReadDeadlineMs + cDisconnectTestMarginMs) do
+      begin
+        CheckSynchronize(10);
+        Sleep(10);
+      end;
+      Assert.IsFalse(PeekNamedPipe(lPipe, nil, 0, nil, nil, nil), 'Invalid connection did not disconnect.');
+      Assert.AreEqual('hello', ResponseText(RequestPipeLineFromWorker(lPipeName, '{"cmd":"hello"}'), 'cmd'));
+    finally
+      CloseHandle(lPipe);
+    end;
+  finally
+    TAccessibilityAgentBridgePipeServer.Stop;
   end;
 end;
 

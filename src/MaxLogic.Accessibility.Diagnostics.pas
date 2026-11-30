@@ -187,7 +187,8 @@ type
     class function ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics; static;
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
-    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); overload; static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject; aMasked: Boolean); overload; static;
     class procedure RecordAgentBridgePipeRequestRead(aByteCount: Integer; aResizeCount: Integer;
       aElapsedTicks: Int64); static;
     class procedure RecordAgentBridgeChildClientOriginProbe; static;
@@ -1353,6 +1354,12 @@ begin
 end;
 
 class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
+begin
+  LogBoundaryException(aBoundary, aError, False);
+end;
+
+class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject;
+  aMasked: Boolean);
 var
   lMessage: string;
 begin
@@ -1361,7 +1368,15 @@ begin
     if aError <> nil then
     begin
       lMessage := lMessage + ': ' + aError.ClassName;
-      // Application exception messages can contain protected control text.
+      if aError is Exception then
+      begin
+        if aMasked then
+        begin
+          lMessage := lMessage + ': [masked]';
+        end else begin
+          lMessage := lMessage + ': ' + (aError as Exception).Message;
+        end;
+      end;
     end;
     OutputDebugString(PChar(lMessage));
     Log(lMessage);

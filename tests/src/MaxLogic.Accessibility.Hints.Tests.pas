@@ -25,6 +25,12 @@ type
     [Test]
     [Category('HintNotificationDelivery,ProviderThreading')]
     procedure ManagerVisibleHintUsesWindowBackedSender;
+    [TestCase('Manager, all cells', 'True,False')]
+    [TestCase('Manager, clipped cells', 'True,True')]
+    [TestCase('Standalone, all cells', 'False,False')]
+    [TestCase('Standalone, clipped cells', 'False,True')]
+    [Category('A11y219Hints')]
+    procedure AdvGridPasswordCellHintFollowsProcessDisclosure(aManager, aLargeText: Boolean);
     [Test]
     [Category('HintNotificationDelivery')]
     procedure ManagerDeduplicatesActiveHintUntilTextChangesOrItIsCancelled;
@@ -87,10 +93,10 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SysUtils,
   System.Types, System.Variants, Winapi.Messages, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
-  DUnitX.Assert,
+  AdvGrid, AdvObj, DUnitX.Assert,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
   MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
@@ -772,6 +778,81 @@ begin
     Application.Hint := lOriginalHintText;
     Application.OnHint := lOriginalHint;
     Application.OnShowHint := lOriginalShowHint;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.AdvGridPasswordCellHintFollowsProcessDisclosure(aManager, aLargeText: Boolean);
+const
+  cCellText = 'Synthetic password cell text longer than the column';
+var
+  lApi: IHintTestUiaApi;
+  lController: TAccessibilityHintController;
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lProvider: IAccessibilityProviderNode;
+
+  procedure ShowCellHint(aCol: Integer);
+  var
+    lCanShow: Boolean;
+    lHintInfo: Vcl.Controls.THintInfo;
+    lHintText: string;
+    lRect: TRect;
+  begin
+    lRect := lGrid.CellRect(aCol, 1);
+    lHintInfo := Default(Vcl.Controls.THintInfo);
+    lHintInfo.HintControl := lGrid;
+    lHintInfo.CursorPos := lRect.CenterPoint;
+    lCanShow := lGrid.Perform(CM_HINTSHOW, 0, LPARAM(@lHintInfo)) = 0;
+    Assert.IsTrue(lCanShow);
+    Assert.AreEqual(cCellText, lHintInfo.HintStr, 'TMS must supply the actual cell hint.');
+    lHintText := lHintInfo.HintStr;
+    Application.OnShowHint(lHintText, lCanShow, lHintInfo);
+  end;
+
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  lController := nil;
+  lForm := TForm.Create(nil);
+  try
+    lGrid := TAdvStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+    lGrid.ShowHint := True;
+    lGrid.HintShowCells := not aLargeText;
+    lGrid.HintShowLargeText := aLargeText;
+    lGrid.ColCount := 3;
+    lGrid.ColWidths[1] := 24;
+    lGrid.Cells[1, 1] := cCellText;
+    lGrid.HandleNeeded;
+    if aManager then
+    begin
+      TAccessibilityManagerInternals.SetUiaApi(lApi);
+      TAccessibilityManager.Install(Application);
+    end else begin
+      lProvider := TAccessibilityProviderFactory.CreateRoot([219], 0, lApi);
+      lController := TAccessibilityHintController.Create(Application, lProvider, lApi);
+    end;
+
+    lGrid.DefaultEditor := edPassword;
+    ShowCellHint(1);
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual(1, lApi.NotificationCalls);
+      Assert.AreEqual(cCellText, lApi.LastDisplayString);
+    end else begin
+      Assert.AreEqual(0, lApi.NotificationCalls, 'A password cell must not supply an announcement.');
+      lGrid.DefaultEditor := edNormal;
+      ShowCellHint(1);
+      Assert.AreEqual(1, lApi.NotificationCalls, 'An ordinary cell must still announce.');
+      Assert.AreEqual(cCellText, lApi.LastDisplayString);
+    end;
+  finally
+    lController.Free;
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
   end;
 end;

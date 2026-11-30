@@ -173,6 +173,7 @@ type
     constructor CreateNode(const aRuntimeId: array of Integer; aHwnd: HWND; const aApi: IAccessibilityUiaApi; //PALOFF WARN43 protected construction enforces provider factories
       aOwner: TComponent); virtual;
     procedure AssignApiRecursive(const aApi: IAccessibilityUiaApi);
+    function BoundaryMessageIsProtected: Boolean; virtual;
     function CanUsePreparedSiblingNavigation(aChild: TAccessibilityProviderNode): Boolean; virtual;
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; virtual;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; virtual;
@@ -215,6 +216,7 @@ type
     function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
     function GetRuntimeId(out aRetVal: PSafeArray): HResult; stdcall;
     function IsDisconnected: Boolean;
+    procedure ReportBoundaryException(const aBoundary: string; aError: TObject);
     procedure InsertChildAt(aIndex: Integer; const aChild: IAccessibilityProviderNode);
     function Navigate(aDirection: NavigateDirection; out aRetVal: IRawElementProviderFragment): HResult; stdcall;
     function NativeWindowHandle: HWND;
@@ -291,11 +293,15 @@ type
       out aResult: LRESULT): Boolean; static;
   end;
 
+procedure LogProviderBoundaryException(const aProvider: IRawElementProviderSimple;
+  const aBoundary: string; aError: TObject);
+
 implementation
 
 uses
   System.Diagnostics, System.SysUtils, System.Win.ComObj,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.WindowMessages;
+  Vcl.Controls,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.WindowMessages;
 
 type
   TAccessibilityUiaApi = class(TInterfacedObject, IAccessibilityUiaApi)
@@ -562,6 +568,55 @@ begin
       end;
     end;
   end;
+end;
+
+procedure LogProviderBoundaryException(const aProvider: IRawElementProviderSimple;
+  const aBoundary: string; aError: TObject);
+var
+  lInternal: IAccessibilityProviderNodeInternal;
+  lProvider: TObject;
+begin
+  try
+    if Supports(aProvider, IAccessibilityProviderNodeInternal, lInternal) then
+    begin
+      lProvider := lInternal.ProviderObject;
+      if lProvider is TAccessibilityProviderNode then
+      begin
+        (lProvider as TAccessibilityProviderNode).ReportBoundaryException(aBoundary, aError);
+        Exit;
+      end;
+    end;
+  except
+    // A failing provider may also fail while resolving its owner.
+    TAccessibilityDiagnostics.LogBoundaryException(aBoundary, aError, True);
+    Exit;
+  end;
+  TAccessibilityDiagnostics.LogBoundaryException(aBoundary, aError);
+end;
+
+function TAccessibilityProviderNode.BoundaryMessageIsProtected: Boolean;
+var
+  lOwner: TComponent;
+begin
+  if fOwnerLink = nil then
+  begin
+    Exit((fParent <> nil) and fParent.BoundaryMessageIsProtected);
+  end;
+  lOwner := (fOwnerLink as TAccessibilityProviderOwnerLink).fOwnerComponent;
+  Result := (lOwner is TControl) and TAccessibilityEditProtection.BoundaryMessageIsProtected(lOwner as TControl);
+end;
+
+procedure TAccessibilityProviderNode.ReportBoundaryException(const aBoundary: string; aError: TObject);
+var
+  lMasked: Boolean;
+begin
+  try
+    lMasked := BoundaryMessageIsProtected;
+  except
+    // A failed protection lookup must also stay inside the boundary.
+    lMasked := True;
+  end;
+  TAccessibilityDiagnostics.LogBoundaryException(aBoundary, aError, lMasked);
 end;
 
 constructor TAccessibilityProviderNode.CreateNode(const aRuntimeId: array of Integer; aHwnd: HWND;
@@ -1100,7 +1155,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_BoundingRectangle', ExceptObject);
+    ReportBoundaryException('UIA Get_BoundingRectangle', ExceptObject);
     aRetVal := Default(UiaRect);
     Result := E_UNEXPECTED;
   end;
@@ -1133,7 +1188,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_FragmentRoot', ExceptObject);
+    ReportBoundaryException('UIA Get_FragmentRoot', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1181,7 +1236,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_HostRawElementProvider', ExceptObject);
+    ReportBoundaryException('UIA Get_HostRawElementProvider', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1212,7 +1267,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_ProviderOptions', ExceptObject);
+    ReportBoundaryException('UIA Get_ProviderOptions', ExceptObject);
     aRetVal := 0;
     Result := E_UNEXPECTED;
   end;
@@ -1251,7 +1306,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPatternProvider', ExceptObject);
+    ReportBoundaryException('UIA GetPatternProvider', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1283,7 +1338,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetPropertyValue', ExceptObject);
+    ReportBoundaryException('UIA GetPropertyValue', ExceptObject);
     aRetVal := Unassigned;
     Result := E_UNEXPECTED;
   end;
@@ -1321,7 +1376,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetRuntimeId', ExceptObject);
+    ReportBoundaryException('UIA GetRuntimeId', ExceptObject);
     if aRetVal <> nil then
     begin
       SafeArrayDestroy(aRetVal); //PALOFF WARN44 release the unreturned array
@@ -1438,7 +1493,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Navigate', ExceptObject);
+    ReportBoundaryException('UIA Navigate', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1778,7 +1833,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA SetFocus', ExceptObject);
+    ReportBoundaryException('UIA SetFocus', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -2293,7 +2348,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA ElementProviderFromPoint', ExceptObject);
+    ReportBoundaryException('UIA ElementProviderFromPoint', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -2319,7 +2374,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetFocus', ExceptObject);
+    ReportBoundaryException('UIA GetFocus', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -2527,7 +2582,7 @@ begin
     aResult := lApi.ReturnRawElementProvider(aHwnd, aWParam, aLParam, aProvider);
   except
     // Continue to the previous WindowProc when the UIA handout fails.
-    TAccessibilityDiagnostics.LogBoundaryException('UIA WM_GETOBJECT', ExceptObject);
+    LogProviderBoundaryException(aProvider, 'UIA WM_GETOBJECT', ExceptObject);
     Exit;
   end;
   if TAccessibilityDiagnostics.Enabled then

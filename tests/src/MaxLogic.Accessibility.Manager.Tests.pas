@@ -429,6 +429,9 @@ type
     [Category('AccessibilityManager,RuntimeGridMutation')]
     procedure RuntimeAdvStringGridCellMutationPublishesNameOnce;
     [Test]
+    [Category('A11y190Grid,A11y190Matrix,RuntimePropertySynchronization')]
+    procedure RuntimeAdvStringGridMasksCachedNameInEvents;
+    [Test]
     [Category('AccessibilityManager,RuntimeGridMutation,RuntimeStringGridShapeMutationReconcilesOnce')]
     procedure RuntimeStringGridShapeMutationReconcilesOnce;
     [Test]
@@ -849,7 +852,7 @@ uses
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
-  AdvGrid, AdvOfficePager,
+  AdvGrid, AdvObj, AdvOfficePager,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
@@ -10552,8 +10555,7 @@ begin
       TAccessibilityDiagnostics.Disable;
       lLogText := TFile.ReadAllText(lLogFile);
       Assert.Contains(lLogText, 'Action menu WinEvent callback failed: EInvalidOperation');
-      Assert.IsFalse(lLogText.Contains('Synthetic WinEvent notification failure.'),
-        'A boundary diagnostic disclosed the application exception message.');
+      Assert.Contains(lLogText, 'Synthetic WinEvent notification failure.');
     finally
       TAccessibilityDiagnostics.Disable;
       if TFile.Exists(lLogFile) then
@@ -11554,6 +11556,55 @@ begin
       lCellProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
     Assert.AreEqual(1, lApi.PropertyChangedCalls);
     Assert.AreEqual(1, lWinEvents.Calls);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeAdvStringGridMasksCachedNameInEvents;
+const
+  cOld = 'synthetic-grid-old-secret';
+  cNew = 'synthetic-grid-new-secret';
+var
+  lApi: IManagerTestUiaApi;
+  lDone: Boolean; //PALOFF WARN5 var argument exercises the installed idle handler
+  lForm: TForm;
+  lGrid: TAdvStringGrid;
+  lOptIn: Boolean;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  lApi.SetClientsAreListening(True);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  CreateManagerTmsGridFixture(lForm, lGrid);
+  try
+    lGrid.Cells[1, 1] := cOld;
+    lGrid.GotoCell(1, 1);
+    lForm.ActiveControl := lGrid;
+    TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+
+    lGrid.DefaultEditor := edPassword;
+    lGrid.Cells[1, 1] := cNew;
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+
+    lOptIn := TAccessibilityEditProtection.ProcessAllowsReadback;
+    Assert.AreEqual(1, lApi.PropertyChangedCalls);
+    Assert.AreEqual(UIA_NamePropertyId, lApi.LastPropertyChangedPropertyId);
+    Assert.AreEqual(lOptIn, string(lApi.LastPropertyChangedOldValue).Contains(cOld));
+    Assert.AreEqual(lOptIn, string(lApi.LastPropertyChangedNewValue).Contains(cNew));
+
+    lGrid.Cells[1, 1] := cNew + ' updated';
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    if lOptIn then
+    begin
+      Assert.AreEqual(2, lApi.PropertyChangedCalls);
+      Assert.AreEqual(cNew + ' updated', string(lApi.LastPropertyChangedNewValue));
+    end else begin
+      Assert.AreEqual(1, lApi.PropertyChangedCalls);
+    end;
   finally
     lForm.Free;
     ResetManager;
@@ -13638,8 +13689,7 @@ begin
       TAccessibilityDiagnostics.Disable;
       lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
       Assert.Contains(lLogText, 'Hosted grid SetFocus failed: EInvalidOperation');
-      Assert.IsFalse(lLogText.Contains('Hosted grid test focus failure'),
-        'A boundary diagnostic disclosed the application exception message.');
+      Assert.Contains(lLogText, 'Hosted grid test focus failure');
     end else begin
       if lProbe <> nil then
       begin

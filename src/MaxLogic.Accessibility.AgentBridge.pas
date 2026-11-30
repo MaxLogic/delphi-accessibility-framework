@@ -23,6 +23,7 @@ type
   TAccessibilityAgentBridgeInternals = record
   public
     class function ExecuteTransportRequest(const aRequestJson: string): string; overload; static;
+    class function TransportErrorResponse(const aErrorCode, aMessage: string): string; static;
     class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle: THandle): string; overload; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
@@ -980,7 +981,7 @@ procedure AddBridgeControlText(aJson: TJSONObject; const aField, aText: string; 
   aMasked: Boolean; aAllowSafeText: Boolean = False; aRequestAllowsValue: Boolean = False);
 begin
   aJson.AddPair(aField, TAccessibilityEditProtection.ProtectText(aControl, aText, aMasked and
-    not (TAccessibilityEditProtection.ProcessAllowsReadback or aRequestAllowsValue), aAllowSafeText));
+    not TAccessibilityEditProtection.CanReadMaskedText(aRequestAllowsValue), aAllowSafeText));
 end;
 
 function ProviderNodeJson(const aProvider: IRawElementProviderSimple; aDepth: Integer; aMaxDepth: Integer;
@@ -996,6 +997,7 @@ var
   lControlTypeId: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
+  lGridCell: IAccessibilityGridCellText;
   lHwnd: HWND;
   lIsPassword: Boolean;
   lRect: UiaRect;
@@ -1043,10 +1045,20 @@ begin
     begin
       lControl := lVclInfo.Control;
     end;
-    lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
+    lIsPassword := Supports(aProvider, IAccessibilityGridCellText, lGridCell) and lGridCell.HasMaskedCellValue;
+    if not lIsPassword then
+    begin
+      lGridCell := nil;
+      lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
+    end;
     if TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lText) then
     begin
-      AddBridgeControlText(Result, 'name', lText, lControl, lIsPassword, True);
+      if lGridCell <> nil then
+      begin
+        AddBridgeControlText(Result, 'name', lText, nil, lIsPassword);
+      end else begin
+        AddBridgeControlText(Result, 'name', lText, lControl, lIsPassword, True);
+      end;
     end else begin
       Result.AddPair('name', '');
     end;
@@ -1088,7 +1100,12 @@ begin
       lText := '';
       if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
       begin
-        lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
+        if lGridCell <> nil then
+        begin
+          lText := lGridCell.ReadCellText(aIncludeMaskedText);
+        end else begin
+          lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
+        end;
       end;
     end else if not TryProviderValueText(lDirectAccess, lText) then
     begin
@@ -1478,6 +1495,11 @@ begin
     lChildRect := ControlScreenRectFromParentOrigin(lChild, aParentClientOrigin);
     aContext.Controls.AddElement(ControlJson(lChild, aParentRef, aDepth, lChildRect, aContext.Tree, aContext.Detail,
       aContext.FocusedHandle, aContext.RttiCache, lChildRef, aContext.IncludeMaskedText));
+    if not fControlsByRef.ContainsKey(lChildRef) then
+    begin
+      aContext.ChildrenTruncated := True;
+      Exit;
+    end;
     if (lChild is TWinControl) and (TWinControl(lChild).ControlCount > 0) then
     begin
       if aDepth >= aContext.MaxDepth then
@@ -1500,8 +1522,11 @@ procedure TAccessibilityAgentBridgeState.AddControlState(aJson: TJSONObject; aCo
 var
   lAccessibleName: string;
   lCaption: string;
+  lCellIsPassword: Boolean;
+  lGrid: TStringGrid;
   lIsPassword: Boolean;
   lNode: IAccessibilityScanNode;
+  lStoredCol: Integer;
   lValue: string;
 begin
   lNode := nil;
@@ -1510,23 +1535,48 @@ begin
     lNode := aTree.FindNode(aControl);
   end;
   lIsPassword := TAccessibilityEditProtection.ReadMaskAndName(aControl, lNode, lAccessibleName);
-  if lIsPassword or (aControl is TCustomEdit) then
+  lCellIsPassword := False;
+  lStoredCol := 0;
+  if aControl is TStringGrid then
   begin
-    AddBool(aJson, 'isPassword', lIsPassword);
+    lGrid := aControl as TStringGrid;
+    if TAccessibilityGridText.UsesTmsMaskPolicy(lGrid) then
+    begin
+      lStoredCol := TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col);
+      lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGrid.Row);
+      if not fRefsByControl.ContainsKey(aControl) then
+      begin
+        Exit;
+      end;
+    end else begin
+      lGrid := nil;
+    end;
+  end else begin
+    lGrid := nil;
+  end;
+  if lIsPassword or lCellIsPassword or (aControl is TCustomEdit) then
+  begin
+    AddBool(aJson, 'isPassword', lIsPassword or lCellIsPassword);
   end;
   if not lIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
   begin
     lCaption := ReadStringProperty(aControl, 'Caption', aRttiCache);
   end;
   AddBridgeControlText(aJson, 'caption', lCaption, aControl, lIsPassword);
-  if not lIsPassword then
+  if lCellIsPassword then
+  begin
+    if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
+    begin
+      lValue := TAccessibilityGridText.ReadCellText(lGrid, lStoredCol, lGrid.Row, aIncludeMaskedText);
+    end;
+  end else if not lIsPassword then
   begin
     lValue := ReadStringProperty(aControl, 'Text', aRttiCache);
-  end else if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+  end else if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
   begin
     lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
   end;
-  AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword, False, aIncludeMaskedText);
+  AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword or lCellIsPassword, False, aIncludeMaskedText);
   AddBridgeControlText(aJson, 'hint', TAccessibilityText.Clean(aControl.Hint), aControl, lIsPassword, True);
 
   AddBridgeControlText(aJson, 'accessibleName', lAccessibleName, aControl, lIsPassword, True);
@@ -4020,6 +4070,11 @@ begin
   end;
 
   Result := ExecuteBridgeRequest(aRequestJson, False, 0);
+end;
+
+class function TAccessibilityAgentBridgeInternals.TransportErrorResponse(const aErrorCode, aMessage: string): string;
+begin
+  Result := FailureResponse(aErrorCode, aMessage);
 end;
 
 class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string): string;

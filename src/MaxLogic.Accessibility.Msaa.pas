@@ -87,6 +87,7 @@ type
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
     function ResolveActionBar(out aWindow: HWND): TCustomActionBar;
     function RootAccess: IAccessibilityProviderRootAccess;
+    procedure ReportBoundaryException(const aBoundary: string; aError: TObject);
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
@@ -143,6 +144,11 @@ begin
   Result := aStatus = S_OK;
 end;
 
+procedure TAccessibilityMsaaProvider.ReportBoundaryException(const aBoundary: string; aError: TObject);
+begin
+  LogProviderBoundaryException(fProvider, aBoundary, aError);
+end;
+
 function TAccessibilityHostedMsaaProvider.GetWindow(out aWindow: HWND): HResult;
 var
   lAccess: IAccessibilityProviderDirectAccess;
@@ -157,7 +163,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA GetWindow', ExceptObject);
+    ReportBoundaryException('MSAA GetWindow', ExceptObject);
     aWindow := 0;
     Result := E_UNEXPECTED;
   end;
@@ -656,7 +662,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accParent', ExceptObject);
+    ReportBoundaryException('MSAA Get_accParent', ExceptObject);
     ppdispParent := nil;
     Result := E_UNEXPECTED;
   end;
@@ -715,7 +721,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accChildCount', ExceptObject);
+    ReportBoundaryException('MSAA Get_accChildCount', ExceptObject);
     pcountChildren := 0;
     Result := E_UNEXPECTED;
   end;
@@ -797,7 +803,7 @@ begin
     Result := S_OK;
   except
     // A failed child query must return an HRESULT and no dispatch pointer to MSAA.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accChild', ExceptObject);
+    ReportBoundaryException('MSAA Get_accChild', ExceptObject);
     ppdispChild := nil;
     Result := E_UNEXPECTED;
   end;
@@ -828,7 +834,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accName', ExceptObject);
+    ReportBoundaryException('MSAA Get_accName', ExceptObject);
     pszName := '';
     Result := E_UNEXPECTED;
   end;
@@ -876,7 +882,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accValue', ExceptObject);
+    ReportBoundaryException('MSAA Get_accValue', ExceptObject);
     pszValue := '';
     Result := E_UNEXPECTED;
   end;
@@ -912,7 +918,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accRole', ExceptObject);
+    ReportBoundaryException('MSAA Get_accRole', ExceptObject);
     pvarRole := Unassigned;
     Result := E_UNEXPECTED;
   end;
@@ -1122,7 +1128,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accState', ExceptObject);
+    ReportBoundaryException('MSAA Get_accState', ExceptObject);
     pvarState := Unassigned;
     Result := E_UNEXPECTED;
   end;
@@ -1150,7 +1156,7 @@ begin
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accHelp', ExceptObject);
+    ReportBoundaryException('MSAA Get_accHelp', ExceptObject);
     pszHelp := '';
     Result := E_UNEXPECTED;
   end;
@@ -1236,7 +1242,7 @@ begin
     Result := S_FALSE;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accFocus', ExceptObject);
+    ReportBoundaryException('MSAA Get_accFocus', ExceptObject);
     pvarChild := Unassigned;
     Result := E_UNEXPECTED;
   end;
@@ -1307,7 +1313,7 @@ begin
     Result := DISP_E_MEMBERNOTFOUND;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA Get_accDefaultAction', ExceptObject);
+    ReportBoundaryException('MSAA Get_accDefaultAction', ExceptObject);
     pszDefaultAction := '';
     Result := E_UNEXPECTED;
   end;
@@ -1345,7 +1351,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA accSelect', ExceptObject);
+    ReportBoundaryException('MSAA accSelect', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -1406,7 +1412,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA accLocation', ExceptObject);
+    ReportBoundaryException('MSAA accLocation', ExceptObject);
     pxLeft := 0;
     pyTop := 0;
     pcxWidth := 0;
@@ -1461,7 +1467,7 @@ begin
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA accHitTest', ExceptObject);
+    ReportBoundaryException('MSAA accHitTest', ExceptObject);
     pvarChild := Unassigned;
     Result := E_UNEXPECTED;
   end;
@@ -1511,7 +1517,7 @@ begin
     Result := DISP_E_MEMBERNOTFOUND;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA accDoDefaultAction', ExceptObject);
+    ReportBoundaryException('MSAA accDoDefaultAction', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -1587,7 +1593,7 @@ begin
     Result := aResult <> 0;
   except
     // Let the previous WindowProc answer if the framework cannot marshal its MSAA provider.
-    TAccessibilityDiagnostics.LogBoundaryException('MSAA WM_GETOBJECT', ExceptObject);
+    LogProviderBoundaryException(aProvider, 'MSAA WM_GETOBJECT', ExceptObject);
     aResult := 0;
   end;
 end;

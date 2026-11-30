@@ -30,7 +30,7 @@ type
     procedure LogFileIsBoundedAndReportsDroppedRecords;
     [Test]
     [Category('A11y190BoundaryLogging')]
-    procedure BoundaryDiagnosticOmitsApplicationExceptionMessage;
+    procedure BoundaryDiagnosticLogsApplicationExceptionMessage;
     [Test]
     procedure LogFileWritesRunOnBackgroundThread;
     [Test]
@@ -1450,9 +1450,9 @@ begin
     'Disabled diagnostics must not create a polling background thread.');
 end;
 
-procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticOmitsApplicationExceptionMessage;
+procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticLogsApplicationExceptionMessage;
 const
-  cProtectedText = 'masked-edit-value-in-application-error';
+  cExceptionText = 'ordinary-application-error-message';
 var
   lLogFile: string;
   lLogText: string;
@@ -1461,7 +1461,7 @@ begin
   try
     TAccessibilityDiagnostics.Configure(lLogFile);
     try
-      raise EInvalidOperation.Create(cProtectedText);
+      raise EInvalidOperation.Create(cExceptionText);
     except
       TAccessibilityDiagnostics.LogBoundaryException('UIA SetValue', ExceptObject);
     end;
@@ -1469,7 +1469,7 @@ begin
     lLogText := ReadSharedLogText(lLogFile);
     Assert.Contains(lLogText, 'UIA SetValue');
     Assert.Contains(lLogText, 'EInvalidOperation');
-    Assert.IsFalse(lLogText.Contains(cProtectedText), 'A boundary diagnostic disclosed the application error text.');
+    Assert.Contains(lLogText, cExceptionText);
   finally
     TAccessibilityDiagnostics.Disable;
     TFile.Delete(lLogFile);

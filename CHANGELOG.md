@@ -19,6 +19,7 @@
 
 ### Fixed
 - Apply password properties only to single text-entry controls. Grid cell text follows its own policy, and the accessible-name audit skips internal grid editors.
+- Grid names apply cell protection after description callbacks finish, including when a later column changes an earlier cell.
 - Described draw grids publish focus when the wheel moves the current row. Full agent bridge provider maps use the same cell Name as UI Automation and MSAA, and row-select VCL string grids join visible cell descriptions in column order. Grid header declarations reject calls from outside the VCL thread.
 - Diagnostics flush completes when the last logging call leaves the writer idle.
 - Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.

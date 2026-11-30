@@ -73,6 +73,17 @@ type
     [Test]
     [Category('DrawGridDescription,GridFollowups')]
     procedure StringGridDescriptionNamesTheFocusedRow;
+
+    [Category('GridDescriptionCommit,DrawGridDescription')]
+    [TestCase('Row callback applies protection', 'True,True')]
+    [TestCase('Row callback removes protection', 'True,False')]
+    [TestCase('Cell callback applies protection', 'False,True')]
+    [TestCase('Cell callback removes protection', 'False,False')]
+    procedure GridDescriptionUsesProtectionAfterCallbacks(aRowName, aProtect: Boolean);
+    [Category('GridDescriptionCommit,DrawGridDescription')]
+    [TestCase('Column count changes', 'False')]
+    [TestCase('Grid is freed', 'True')]
+    procedure GridDescriptionDropsAnInvalidatedRow(aFreeGrid: Boolean);
     [TestCase('Set headers', 'False')]
     [TestCase('Clear headers', 'True')]
     [Category('Grid,GridFollowups')]
@@ -1676,6 +1687,247 @@ begin
   end;
 end;
 
+procedure ProcessGridScrollMessages; forward;
+
+const
+  cEarlierDescription = 'Earlier cell description marker';
+  cLaterDescription = 'Later cell description marker';
+
+type
+  TGridDescriptionMutationProbe = class
+  public
+    ChangeColumn: Integer;
+    InitiallyProtected: Boolean;
+    ProtectAfterCallback: Boolean;
+    ResizeGrid: Boolean;
+    FreeGrid: Boolean;
+    procedure GetEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
+    function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+  end;
+
+procedure TGridDescriptionMutationProbe.GetEditorType(aSender: TObject; aCol, aRow: Integer;
+  var aEditor: TEditorType);
+begin
+  if (aCol = 1) and (aRow = 1) and InitiallyProtected then
+  begin
+    aEditor := edPassword;
+  end;
+end;
+
+function TGridDescriptionMutationProbe.Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Result := '';
+  if aRow <> 1 then
+  begin
+    Exit;
+  end;
+  if aCol = ChangeColumn then
+  begin
+    InitiallyProtected := ProtectAfterCallback;
+    if FreeGrid then
+    begin
+      aGrid.Free;
+    end else if ResizeGrid then
+    begin
+      aGrid.ColCount := 2;
+    end;
+  end;
+  case aCol of
+    1: Result := cEarlierDescription;
+    2: Result := cLaterDescription;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridDescriptionUsesProtectionAfterCallbacks(aRowName, aProtect: Boolean);
+var
+  lAccessible: IAccessible;
+  lCell, lGridRoot, lRoot: IRawElementProviderSimple;
+  lExpected, lMap, lOptInMap, lRequest: string;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFragmentRoot: IRawElementProviderFragmentRoot;
+  lGrid: TStringGrid;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMsaaName: WideString;
+  lPattern: IGridProvider;
+  lPoint: TPoint;
+  lProbe: TGridDescriptionMutationProbe;
+  lRecorder: TGridScrollUiaRecorder;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lTms: TAdvStringGrid;
+  lValue: OleVariant;
+  lCanRead: Boolean;
+
+  function DescribedRowName(const aMap: string): string;
+  var
+    lDocument: TJSONValue;
+    lGridChildren: TJSONArray;
+    lName: string;
+    lNode: TJSONValue;
+  begin
+    Result := '';
+    lDocument := TJSONObject.ParseJSONValue(aMap);
+    try
+      lGridChildren := lDocument.GetValue<TJSONArray>('root.children[0].children');
+      for lNode in lGridChildren do
+      begin
+        if lNode.GetValue<string>('className') <> 'TStringGridRow' then
+        begin
+          Continue;
+        end;
+        lName := lNode.GetValue<string>('name');
+        if lName.Contains(cLaterDescription) then
+        begin
+          Exit(lName);
+        end;
+      end;
+    finally
+      lDocument.Free;
+    end;
+  end;
+
+begin
+  CreateGridFixture(lForm, lGrid, True);
+  lProbe := TGridDescriptionMutationProbe.Create;
+  try
+    lTms := lGrid as TAdvStringGrid;
+    lTms.PasswordChar := '*';
+    lTms.OnGetEditorType := lProbe.GetEditorType;
+    lProbe.ChangeColumn := 1;
+    lProbe.ProtectAfterCallback := aProtect;
+    lProbe.InitiallyProtected := not aProtect;
+    lRegistry := TAccessibilityAdapterRegistry.Create;
+    TAccessibilityVclAdapters.RegisterDefaultAdapters(lRegistry);
+    if aRowName then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      lProbe.ChangeColumn := 2;
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(TAccessibilityAdapterRegistry.Create);
+    end else begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lForm.Show;
+    lGrid.SetFocus;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lRecorder := TGridScrollUiaRecorder.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lRecorder);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    if aRowName then
+    begin
+      Assert.IsTrue(Supports(lRoot, IRawElementProviderFragmentRoot, lFragmentRoot));
+      Assert.AreEqual<HRESULT>(S_OK, lFragmentRoot.GetFocus(lFocus));
+      lCell := SimpleProvider(lFocus);
+    end else begin
+      Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+      Assert.IsTrue(Supports(lGridRoot, IGridProvider, lPattern));
+      Assert.AreEqual<HRESULT>(S_OK, lPattern.GetItem(1, 1, lCell));
+    end;
+    Assert.IsNotNull(lCell);
+    lCanRead := not aProtect or TAccessibilityEditProtection.ProcessAllowsReadback;
+    lExpected := '';
+    if lCanRead then
+    begin
+      lExpected := cEarlierDescription;
+      if aRowName then
+      begin
+        lExpected := lExpected + ', ';
+      end;
+    end;
+    if aRowName then
+    begin
+      lExpected := lExpected + cLaterDescription;
+    end;
+    lProbe.InitiallyProtected := not aProtect;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    lProbe.InitiallyProtected := not aProtect;
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    lAccessible.Get_accName(CHILDID_SELF, lMsaaName);
+    lRequest := '{"cmd":"provider.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lProbe.InitiallyProtected := not aProtect;
+    lMap := TAccessibilityAgentBridge.Execute(lRequest + '}');
+    lProbe.InitiallyProtected := not aProtect;
+    lOptInMap := TAccessibilityAgentBridge.Execute(lRequest + ',"includeMaskedText":true}');
+    Assert.Contains(lMap, '"ok":true');
+    Assert.Contains(lOptInMap, '"ok":true');
+    Assert.AreEqual(lExpected, VarToStr(lValue), 'UI Automation Name');
+    Assert.AreEqual(lExpected, string(lMsaaName), 'MSAA Name');
+    if aRowName then
+    begin
+      Assert.AreEqual(lExpected, DescribedRowName(lMap), 'Default bridge row Name');
+      Assert.AreEqual(lExpected, DescribedRowName(lOptInMap), 'Request opt-in bridge row Name');
+      if not lCanRead then
+      begin
+        Assert.IsFalse(TAccessibilityAgentBridge.Execute(lRequest + '}').Contains(cEarlierDescription),
+          'The next read must also suppress the individual cell now that it is protected.');
+      end;
+
+      lTms.MouseActions.WheelAction := waMoveSelection;
+      lTms.MouseActions.WheelIncrement := 1;
+      lGrid.Row := 2;
+      lRecorder.fFocusTarget := nil;
+      lProbe.InitiallyProtected := not aProtect;
+      lPoint := lGrid.ClientToScreen(Point(8, 8));
+      SendMessage(lGrid.Handle, WM_MOUSEWHEEL, MakeWParam(0, WHEEL_DELTA), MakeLParam(lPoint.X, lPoint.Y));
+      ProcessGridScrollMessages;
+      Assert.AreEqual(1, lGrid.Row);
+      Assert.IsNotNull(lRecorder.fFocusTarget, 'The wheel must publish the new row focus.');
+      Assert.AreEqual<HRESULT>(S_OK, lRecorder.fFocusTarget.GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(lExpected, VarToStr(lValue), 'Name read from the new focus event target');
+    end else begin
+      Assert.AreEqual(lCanRead, lMap.Contains(cEarlierDescription), 'Default bridge cell Name');
+      Assert.AreEqual(lCanRead, lOptInMap.Contains(cEarlierDescription), 'Request opt-in bridge cell Name');
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridDescriptionDropsAnInvalidatedRow(aFreeGrid: Boolean);
+var
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProbe: TGridDescriptionMutationProbe;
+  lProvider: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridDescriptionMutationProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProbe.ChangeColumn := 1;
+    lProbe.ResizeGrid := not aFreeGrid;
+    lProbe.FreeGrid := aFreeGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    if aFreeGrid then
+    begin
+      Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+        SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.IsTrue(VarIsEmpty(lValue));
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(2, lGrid.ColCount);
+      Assert.AreEqual('', VarToStr(lValue), 'The interrupted read must return no row Name');
+      lProbe.ResizeGrid := False;
+      Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(cEarlierDescription, VarToStr(lValue), 'The next read uses the new row shape.');
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.GridHeadersRejectWorkerThread(aClear: Boolean);
 var
   lComponents: Integer;
@@ -2012,11 +2264,11 @@ begin
     if TAccessibilityEditProtection.ProcessAllowsReadback then
     begin
       Assert.AreEqual(Format('%s [%d,%d]', [lGrid.Name, lGrid.Col, lGrid.Row]), string(lValue));
-      Inc(lCalls);
     end else begin
       Assert.AreEqual('', string(lValue));
     end;
-    Assert.AreEqual(lCalls, lProbe.Calls);
+    Inc(lCalls);
+    Assert.AreEqual(lCalls, lProbe.Calls, 'Protection is decided after the callback.');
     SendMessage(lEditor, EM_SETPASSWORDCHAR, 0, 0);
 
     lGrid.RowCount := 100;

@@ -3751,7 +3751,7 @@ begin
         (TAccessibilityGridDescriptionDeclaration.Find(TObject(aGridKey) as TDrawGrid) = nil)) then
     begin
       lOldName := TAccessibilityEditProtection.ProtectText(nil, lOldGridItem.Name,
-        lNewGridItem.ProtectedEdit and not lOldGridItem.ProtectedEdit);
+        lNewGridItem.ProtectedEdit);
       if not PublishProperty(UIA_NamePropertyId, lOldName, lNewGridItem.Name, EVENT_OBJECT_NAMECHANGE) then
       begin
         Exit;

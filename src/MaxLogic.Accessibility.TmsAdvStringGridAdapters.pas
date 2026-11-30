@@ -82,6 +82,7 @@ type
     function SelectWithRollback(aUseCoordinateSetters: Boolean): HResult;
   protected
     function CanReadCellDescription: Boolean; override;
+    function CellDescriptionIsVisible: Boolean; override;
     function CellIsMasked: Boolean; override;
     function ReadCellText(aAllowMasked: Boolean): string; override;
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
@@ -506,10 +507,14 @@ begin
   SetProperty(UIA_HelpTextPropertyId, '');
 end;
 
+function TAccessibilityAdvStringGridCellProvider.CellDescriptionIsVisible: Boolean;
+begin
+  Result := IsVisibleCell;
+end;
+
 function TAccessibilityAdvStringGridCellProvider.CanReadCellDescription: Boolean;
 begin
-  Result := IsVisibleCell and (TAccessibilityEditProtection.ProcessAllowsReadback or
-    not CellIsMasked);
+  Result := TAccessibilityEditProtection.ProcessAllowsReadback or not CellIsMasked;
 end;
 
 function TAccessibilityAdvStringGridCellProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
@@ -1261,38 +1266,49 @@ function TAccessibilityAdvStringGridProvider.CellText(aCol: Integer; aRow: Integ
 var
   lBaseCell: TPoint;
   lDisplayRow: Integer;
-  lPasswordControlValue: string;
+  lSize: TSize;
+
+  function CellSourceCurrent: Boolean;
+  begin
+    Result := not IsDisconnected and (fGrid.ColCount = lSize.cx) and (fGrid.RowCount = lSize.cy);
+  end;
+
 begin
   Result := '';
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if IsDisconnected or (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or
+    (aRow < 0) or (aRow >= fGrid.RowCount) then
   begin
     Exit;
   end;
 
+  lSize := TSize.Create(fGrid.ColCount, fGrid.RowCount);
   lBaseCell := MergeBaseCell(aCol, aRow);
-  if not TAccessibilityEditProtection.CanReadMaskedText(aAllowMasked) and CellIsMasked(aCol, aRow) then
+  if not TryReadAdvGridPasswordControl(fGrid.AllGridCells[lBaseCell.X, lBaseCell.Y], Result) then
   begin
-    Exit;
-  end;
-  if IsDisconnected then
-  begin
-    Exit;
-  end;
-  if TryReadAdvGridPasswordControl(fGrid.AllGridCells[lBaseCell.X, lBaseCell.Y], lPasswordControlValue) then
-  begin
-    Exit(lPasswordControlValue);
-  end;
-  lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
-  if fGrid.IsHiddenColumn(lBaseCell.X) or fGrid.IsHiddenRow(lBaseCell.Y) then
-  begin
-    Result := Trim(AdvHTML.HTMLStrip(string(fGrid.AllCells[lBaseCell.X, lBaseCell.Y])));
-  end else begin
-    Result := Trim(string(fGrid.StrippedCells[lBaseCell.X, lDisplayRow]));
+    lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
+    if fGrid.IsHiddenColumn(lBaseCell.X) or fGrid.IsHiddenRow(lBaseCell.Y) then
+    begin
+      Result := Trim(AdvHTML.HTMLStrip(string(fGrid.AllCells[lBaseCell.X, lBaseCell.Y])));
+    end else begin
+      Result := Trim(string(fGrid.StrippedCells[lBaseCell.X, lDisplayRow]));
+    end;
+
+    if not CellSourceCurrent then
+    begin
+      Exit('');
+    end;
+    if Result = '' then
+    begin
+      Result := Trim(string(fGrid.AllWideCells[lBaseCell.X, lBaseCell.Y]));
+    end;
   end;
 
-  if Result = '' then
+  // TMS can call the application while producing display text. Classify it afterward.
+  if not CellSourceCurrent or
+    (not TAccessibilityEditProtection.CanReadMaskedText(aAllowMasked) and CellIsMasked(aCol, aRow)) or
+    not CellSourceCurrent then
   begin
-    Result := Trim(string(fGrid.AllWideCells[lBaseCell.X, lBaseCell.Y]));
+    Result := '';
   end;
 end;
 

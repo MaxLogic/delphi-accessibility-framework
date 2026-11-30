@@ -151,6 +151,7 @@ type
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function CanReadCellDescription: Boolean; virtual;
+    function CellDescriptionIsVisible: Boolean; virtual;
   public
     function TryGetOnDemandName(out aName: string): Boolean;
     function GetRowHeaderItems(out aRetVal: PSafeArray): HResult; stdcall;
@@ -567,6 +568,7 @@ type
     function SelectCore: HResult;
   protected
     function CanReadCellDescription: Boolean; override;
+    function CellDescriptionIsVisible: Boolean; override;
     function CellIsMasked: Boolean; override;
     function HasMaskedCellValue: Boolean; override;
     function ReadCellText(aAllowMasked: Boolean): string; override;
@@ -595,9 +597,7 @@ type
     fGrid: TDrawGrid;
     fGridProvider: TAccessibilityStringGridProvider;
     fRow: Integer;
-    function AppendColumnDescription(aCol: Integer; var aName: string): Boolean;
     function CanReadColumnDescription(aCol: Integer): Boolean;
-    function CanReadRowDescription: Boolean;
     function IsVisibleRow: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function SelectCore: HResult;
@@ -733,6 +733,13 @@ begin
   finally
     gReadingGridCellDescription := False;
   end;
+end;
+
+function GridNameSourceCurrent(aGrid: TDrawGrid; aProvider: TAccessibilityProviderNode;
+  const aSize: TSize): Boolean;
+begin
+  Result := not aProvider.IsDisconnected and aGrid.HandleAllocated and
+    (aGrid.ColCount = aSize.cx) and (aGrid.RowCount = aSize.cy);
 end;
 
 function FindGridHeaderDeclaration(aGrid: TStringGrid): TGridHeaderDeclaration;
@@ -1165,10 +1172,17 @@ begin
   Result := False;
 end;
 
+function TAccessibilityGridTableItemProvider.CellDescriptionIsVisible: Boolean;
+begin
+  Result := CanReadCellDescription;
+end;
+
 function TAccessibilityGridTableItemProvider.TryGetOnDemandName(out aName: string): Boolean;
 var
   lDeclaration: TAccessibilityGridDescriptionDeclaration;
   lName: string;
+  lReadable: Boolean;
+  lSize: TSize;
 begin
   aName := '';
   Result := False;
@@ -1177,21 +1191,26 @@ begin
     Exit;
   end;
   lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fDescriptionGrid);
-  if (lDeclaration = nil) or not CanReadCellDescription or IsDisconnected then
+  if (lDeclaration = nil) or not CellDescriptionIsVisible then
   begin
     Exit;
   end;
-
-  // The TMS mask policy itself can call application code that changes the registration.
-  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fDescriptionGrid);
-  if lDeclaration = nil then
-  begin
-    Exit;
-  end;
+  lSize := TSize.Create(fDescriptionGrid.ColCount, fDescriptionGrid.RowCount);
   lName := ReadGridCellDescription(fDescriptionGrid, fCol, fRow, lDeclaration.Callback);
-
-  // Application code can destroy the grid, scroll the viewport or activate a masked editor.
-  if (lName <> '') and not IsDisconnected and CanReadCellDescription and not IsDisconnected then
+  if not GridNameSourceCurrent(fDescriptionGrid, Self, lSize) then
+  begin
+    Exit(not IsDisconnected);
+  end;
+  if lName = '' then
+  begin
+    Exit;
+  end;
+  lReadable := CanReadCellDescription;
+  if not GridNameSourceCurrent(fDescriptionGrid, Self, lSize) then
+  begin
+    Exit(not IsDisconnected);
+  end;
+  if lReadable and CellDescriptionIsVisible then
   begin
     aName := lName;
     Result := True;
@@ -1992,70 +2011,51 @@ begin
   Result := False;
 end;
 
-procedure AppendGridRowAccessibleCell(aGrid: TStringGrid; aRow: Integer; aCol: Integer; aHeaderRow: Integer;
-  aUseHeaderFormat: Boolean; var aText: string; aMetricsEnabled: Boolean; var aHeaderProbeCount: Integer;
-  aProvider: TAccessibilityProviderNode);
-var
-  lCellText: string;
-  lHeaderText: string;
-begin
-  if not GridCellIsVisible(aGrid, aCol, aRow) then
-  begin
-    Exit;
-  end;
-
-  lCellText := TAccessibilityText.Clean(TAccessibilityGridText.ReadCellText(aGrid, aCol, aRow, False));
-  if (lCellText = '') or aProvider.IsDisconnected then
-  begin
-    Exit;
-  end;
-
-  if aText <> '' then
-  begin
-    if aUseHeaderFormat then
-    begin
-      aText := aText + sLineBreak + sLineBreak;
-    end else begin
-      aText := aText + ', ';
-    end;
-  end;
-
-  if aUseHeaderFormat then
-  begin
-    if aMetricsEnabled then
-    begin
-      Inc(aHeaderProbeCount);
-    end;
-    lHeaderText := TAccessibilityText.Clean(TAccessibilityGridText.ReadCellText(aGrid, aCol, aHeaderRow, False));
-    if aProvider.IsDisconnected then
-    begin
-      Exit;
-    end;
-    if lHeaderText <> '' then
-    begin
-      lCellText := lHeaderText + ': ' + lCellText;
-    end;
-  end;
-
-  aText := aText + lCellText;
-end;
-
 function GridRowAccessibleText(aGrid: TDrawGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): string;
+type
+  TCellText = record
+    Col: Integer;
+    Text: string;
+    Heading: string;
+  end;
 var
   lCellProbeCount: Integer;
+  lCells: TArray<TCellText>;
   lCol: Integer;
-  lFirstScrollableCol: Integer;
+  lCount: Integer;
   lFixedColCount: Integer;
+  lFirstScrollableCol: Integer;
   lHeaderProbeCount: Integer;
   lHeaderRow: Integer;
+  lIndex: Integer;
   lLastScrollableCol: Integer;
   lMetricsEnabled: Boolean;
+  lSize: TSize;
   lStopwatch: TStopwatch;
   lStringGrid: TStringGrid;
   lUseHeaderFormat: Boolean;
+
+  procedure CollectCell(aCol: Integer);
+  begin
+    Inc(lCellProbeCount);
+    if not GridCellIsVisible(lStringGrid, aCol, aRow) then
+    begin
+      Exit;
+    end;
+    lCells[lCount].Col := aCol;
+    lCells[lCount].Text := TAccessibilityText.Clean(lStringGrid.Cells[aCol, aRow]);
+    if (lHeaderRow >= 0) and (aRow > lHeaderRow) then
+    begin
+      lCells[lCount].Heading := TAccessibilityText.Clean(lStringGrid.Cells[aCol, lHeaderRow]);
+      lUseHeaderFormat := lUseHeaderFormat or (lCells[lCount].Heading <> '');
+    end;
+    Inc(lCount);
+  end;
+
 begin
   Result := '';
-  if not (aGrid is TStringGrid) or not aGrid.HandleAllocated or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if aProvider.IsDisconnected or not (aGrid is TStringGrid) or not aGrid.HandleAllocated or
+    (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -2069,45 +2069,75 @@ begin
   end;
 
   lStringGrid := aGrid as TStringGrid;
-  lUseHeaderFormat := GridRowHasVisibleHeader(lStringGrid, aRow);
   lHeaderRow := Pred(aGrid.FixedRows);
+  lSize := TSize.Create(aGrid.ColCount, aGrid.RowCount);
+  lFixedColCount := Min(aGrid.FixedCols, aGrid.ColCount); //PALOFF WARN52 same-width bounded count
+  lFirstScrollableCol := Max(lFixedColCount, aGrid.LeftCol);
+  lLastScrollableCol := Min(Pred(aGrid.ColCount), lFirstScrollableCol + Max(0, aGrid.VisibleColCount) + 1);
+  lCount := 0;
+  lUseHeaderFormat := False;
+  SetLength(lCells, lFixedColCount + Max(0, lLastScrollableCol - lFirstScrollableCol + 1));
   try
-    lFixedColCount := Min(aGrid.FixedCols, aGrid.ColCount); //PALOFF WARN52 same-width bounded count
     for lCol := 0 to Pred(lFixedColCount) do
     begin
-      if lMetricsEnabled then
-      begin
-        Inc(lCellProbeCount);
-      end;
+      CollectCell(lCol);
+    end;
+    for lCol := lFirstScrollableCol to lLastScrollableCol do
+    begin
+      CollectCell(lCol);
+    end;
 
-      AppendGridRowAccessibleCell(lStringGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
-        lHeaderProbeCount, aProvider);
-      if aProvider.IsDisconnected then
+    for lIndex := 0 to Pred(lCount) do
+    begin
+      if lCells[lIndex].Text = '' then
       begin
-        Exit('');
+        Continue;
+      end;
+      lCol := lCells[lIndex].Col;
+      if not TAccessibilityEditProtection.ProcessAllowsReadback and
+        TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, aRow) then
+      begin
+        lCells[lIndex].Text := '';
+      end;
+      if not GridNameSourceCurrent(aGrid, aProvider, lSize) then
+      begin
+        Exit;
+      end;
+      if lUseHeaderFormat and (lCells[lIndex].Text <> '') then
+      begin
+        Inc(lHeaderProbeCount);
+        if not TAccessibilityEditProtection.ProcessAllowsReadback and
+          TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, lHeaderRow) then
+        begin
+          lCells[lIndex].Heading := '';
+        end;
+        if not GridNameSourceCurrent(aGrid, aProvider, lSize) then
+        begin
+          Exit;
+        end;
       end;
     end;
 
-    if aGrid.ColCount > 0 then
+    for lIndex := 0 to Pred(lCount) do
     begin
-      lFirstScrollableCol := EnsureRange(aGrid.LeftCol, 0, Pred(aGrid.ColCount));
-      lLastScrollableCol := Min(Pred(aGrid.ColCount), lFirstScrollableCol + Max(0, aGrid.VisibleColCount) + 1);
-      for lCol := lFirstScrollableCol to lLastScrollableCol do
+      if (lCells[lIndex].Text = '') or not GridCellIsVisible(aGrid, lCells[lIndex].Col, aRow) then
       begin
-        if lCol >= lFixedColCount then
+        Continue;
+      end;
+      if Result <> '' then
+      begin
+        if lUseHeaderFormat then
         begin
-          if lMetricsEnabled then
-          begin
-            Inc(lCellProbeCount);
-          end;
-          AppendGridRowAccessibleCell(lStringGrid, aRow, lCol, lHeaderRow, lUseHeaderFormat, Result, lMetricsEnabled,
-            lHeaderProbeCount, aProvider);
-          if aProvider.IsDisconnected then
-          begin
-            Exit('');
-          end;
+          Result := Result + sLineBreak + sLineBreak;
+        end else begin
+          Result := Result + ', ';
         end;
       end;
+      if lCells[lIndex].Heading <> '' then
+      begin
+        Result := Result + lCells[lIndex].Heading + ': ';
+      end;
+      Result := Result + lCells[lIndex].Text;
     end;
   finally
     if lMetricsEnabled then
@@ -6793,14 +6823,18 @@ begin
   SetProperty(UIA_HelpTextPropertyId, '');
 end;
 
-function TAccessibilityStringGridCellProvider.CanReadCellDescription: Boolean;
+function TAccessibilityStringGridCellProvider.CellDescriptionIsVisible: Boolean;
 var
   lCellRect: TRect;
 begin
   Result := ControlIsInActiveVisibleTree(fGrid) and TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
-  if not Result or TAccessibilityEditProtection.ProcessAllowsReadback then
+end;
+
+function TAccessibilityStringGridCellProvider.CanReadCellDescription: Boolean;
+begin
+  if TAccessibilityEditProtection.ProcessAllowsReadback then
   begin
-    Exit;
+    Exit(True);
   end;
   if fGrid is TStringGrid then
   begin
@@ -7360,85 +7394,109 @@ begin
   Result := GridRowIsVisible(fGrid, fRow);
 end;
 
-function TAccessibilityStringGridRowProvider.CanReadRowDescription: Boolean;
-begin
-  Result := not IsDisconnected and IsVisibleRow and
-    (TAccessibilityEditProtection.ProcessAllowsReadback or not GridEditorIsMasked(fGrid, fRow));
-end;
-
 function TAccessibilityStringGridRowProvider.CanReadColumnDescription(aCol: Integer): Boolean;
 begin
-  Result := TAccessibilityEditProtection.ProcessAllowsReadback or not (fGrid is TStringGrid) or
-    not StringGridCellDescriptionIsMasked(fGrid as TStringGrid, aCol, fRow);
-end;
-
-function TAccessibilityStringGridRowProvider.AppendColumnDescription(aCol: Integer; var aName: string): Boolean;
-var
-  lCellName: string;
-  lDeclaration: TAccessibilityGridDescriptionDeclaration;
-begin
-  if not GridCellIsVisible(fGrid, aCol, fRow) then
+  if TAccessibilityEditProtection.ProcessAllowsReadback then
   begin
     Exit(True);
   end;
-  if not CanReadColumnDescription(aCol) then
+  if fGrid is TStringGrid then
   begin
-    Exit(CanReadRowDescription);
+    Exit(not StringGridCellDescriptionIsMasked(fGrid as TStringGrid, aCol, fRow));
   end;
-  if not CanReadRowDescription or not GridCellIsVisible(fGrid, aCol, fRow) then
-  begin
-    Exit(False);
-  end;
-  lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
-  if lDeclaration = nil then
-  begin
-    Exit(False);
-  end;
-  lCellName := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow, lDeclaration.Callback));
-  Result := not IsDisconnected and CanReadColumnDescription(aCol) and CanReadRowDescription and
-    GridCellIsVisible(fGrid, aCol, fRow);
-  if Result and (lCellName <> '') then
-  begin
-    if aName <> '' then
-    begin
-      aName := aName + ', ';
-    end;
-    aName := aName + lCellName;
-  end;
+  Result := (aCol <> fGrid.Col) or not GridEditorIsMasked(fGrid, fRow);
 end;
 
 function TAccessibilityStringGridRowProvider.TryGetOnDemandName(out aName: string): Boolean;
 var
   lCol: Integer;
-  lFixedColCount: Integer;
+  lDeclaration: TAccessibilityGridDescriptionDeclaration;
+  lDescriptions: TArray<string>;
   lFirstScrollableCol: Integer;
+  lGridCol: Integer;
+  lFixedColCount: Integer;
   lLastScrollableCol: Integer;
   lName: string;
+  lReadable: Boolean;
+  lSize: TSize;
+
+  function CollectDescription(aCol, aIndex: Integer): Boolean;
+  begin
+    if GridCellIsVisible(fGrid, aCol, fRow) then
+    begin
+      lDeclaration := TAccessibilityGridDescriptionDeclaration.Find(fGrid);
+      if lDeclaration = nil then
+      begin
+        Exit(False);
+      end;
+      lDescriptions[aIndex] := TAccessibilityText.Clean(ReadGridCellDescription(fGrid, aCol, fRow,
+        lDeclaration.Callback));
+    end;
+    Result := GridNameSourceCurrent(fGrid, Self, lSize) and IsVisibleRow;
+  end;
+
 begin
   aName := '';
   Result := False;
-  if IsDisconnected or not GridDescriptionReadAllowed or
-    (TAccessibilityGridDescriptionDeclaration.Find(fGrid) = nil) or not CanReadRowDescription then
+  if IsDisconnected or not GridDescriptionReadAllowed or not IsVisibleRow or
+    (TAccessibilityGridDescriptionDeclaration.Find(fGrid) = nil) then
   begin
     Exit;
   end;
 
+  lSize := TSize.Create(fGrid.ColCount, fGrid.RowCount);
   lFixedColCount := Min(fGrid.FixedCols, fGrid.ColCount); //PALOFF WARN52 same-width bounded count
   lFirstScrollableCol := Max(lFixedColCount, fGrid.LeftCol);
   lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
+  SetLength(lDescriptions, lFixedColCount + Max(0, lLastScrollableCol - lFirstScrollableCol + 1));
+  // Collect results before checking privacy. A later callback can change an earlier cell's policy.
   for lCol := 0 to Pred(lFixedColCount) do
   begin
-    if not AppendColumnDescription(lCol, lName) then
+    if not CollectDescription(lCol, lCol) then
     begin
-      Exit;
+      Exit(not IsDisconnected);
     end;
   end;
   for lCol := lFirstScrollableCol to lLastScrollableCol do
   begin
-    if not AppendColumnDescription(lCol, lName) then
+    if not CollectDescription(lCol, lFixedColCount + lCol - lFirstScrollableCol) then
     begin
-      Exit;
+      Exit(not IsDisconnected);
     end;
+  end;
+
+  for lCol := 0 to High(lDescriptions) do
+  begin
+    if lDescriptions[lCol] = '' then
+    begin
+      Continue;
+    end;
+    lGridCol := lCol;
+    if lCol >= lFixedColCount then
+    begin
+      lGridCol := lFirstScrollableCol + lCol - lFixedColCount;
+    end;
+    lReadable := CanReadColumnDescription(lGridCol);
+    if not GridNameSourceCurrent(fGrid, Self, lSize) or not IsVisibleRow then
+    begin
+      Exit(not IsDisconnected);
+    end;
+    if not lReadable or not GridCellIsVisible(fGrid, lGridCol, fRow) then
+    begin
+      lDescriptions[lCol] := '';
+    end;
+  end;
+  for var lDescription in lDescriptions do
+  begin
+    if lDescription = '' then
+    begin
+      Continue;
+    end;
+    if lName <> '' then
+    begin
+      lName := lName + ', ';
+    end;
+    lName := lName + lDescription;
   end;
   aName := lName;
   Result := aName <> '';

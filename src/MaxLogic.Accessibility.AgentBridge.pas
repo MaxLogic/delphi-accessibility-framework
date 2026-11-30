@@ -1030,6 +1030,7 @@ var
   lHwnd: HWND;
   lIsPassword: Boolean;
   lRect: UiaRect;
+  lName: string;
   lText: string;
   lVclInfo: IAccessibilityVclControlProviderInfo;
 begin
@@ -1069,6 +1070,8 @@ begin
 
   if aDetail = abmdFull then
   begin
+    // A grid description can change the cell policy. Read the Name before sampling that policy.
+    TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lName);
     lControl := nil;
     if lVclInfo <> nil then
     begin
@@ -1080,16 +1083,11 @@ begin
       lGridCell := nil;
       lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
     end;
-    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lText) then
+    if lGridCell <> nil then
     begin
-      if lGridCell <> nil then
-      begin
-        AddBridgeControlText(Result, 'name', lText, nil, lIsPassword);
-      end else begin
-        AddBridgeControlText(Result, 'name', lText, lControl, lIsPassword, True);
-      end;
+      AddBridgeControlText(Result, 'name', lName, nil, lIsPassword);
     end else begin
-      Result.AddPair('name', '');
+      AddBridgeControlText(Result, 'name', lName, lControl, lIsPassword, True);
     end;
 
     if TryProviderStringProperty(aProvider, lDirectAccess, UIA_AutomationIdPropertyId, lText) then

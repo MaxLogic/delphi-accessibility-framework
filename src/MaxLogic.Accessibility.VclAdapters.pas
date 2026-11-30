@@ -131,7 +131,7 @@ uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
   System.TypInfo, System.Variants,
   Winapi.CommCtrl, Winapi.Messages, Winapi.Windows,
-  Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
+  Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
 type
@@ -144,6 +144,8 @@ type
   TAccessibilityVclCheckBoxAccess = class(TCustomCheckBox);
   TAccessibilityVclCheckListAccess = class(TCustomCheckListBox);
   TAccessibilityVclControlAccess = class(TControl);
+  TAccessibilityVclLabelAccess = class(TCustomLabel);
+  TAccessibilityVclStaticTextAccess = class(TCustomStaticText);
   TAccessibilityListBoxAccess = class(TCustomListBox);
   TAccessibilityStringGridAccess = class(TStringGrid);
 
@@ -758,6 +760,7 @@ constructor TAccessibilityGridTableProvider.CreateTableRoot(aGrid: TStringGrid; 
   const aApi: IAccessibilityUiaApi);
 begin
   inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  SetMsaaChildrenAreVirtual;
   fHeaderGrid := aGrid;
 end;
 
@@ -3709,6 +3712,94 @@ begin
   end;
 end;
 
+function LabelMnemonicCaption(aLabel: TControl; aTarget: TWinControl): string;
+begin
+  Result := '';
+  if (aTarget = nil) or not TAccessibilityVclAdapters.ControlActionIsReachable(aTarget) or not aTarget.CanFocus or
+    not TAccessibilityVclAdapters.ControlActionIsReachable(aLabel) then
+  begin
+    Exit;
+  end;
+  if (aLabel is TCustomLabel) and TAccessibilityVclLabelAccess(aLabel).ShowAccelChar and
+    (TAccessibilityVclLabelAccess(aLabel).FocusControl = aTarget) then
+  begin
+    Result := TAccessibilityVclLabelAccess(aLabel).Caption;
+  end else if (aLabel is TCustomStaticText) and TAccessibilityVclStaticTextAccess(aLabel).ShowAccelChar and
+    (TAccessibilityVclStaticTextAccess(aLabel).FocusControl = aTarget) then
+  begin
+    Result := TAccessibilityVclStaticTextAccess(aLabel).Caption;
+  end;
+end;
+
+function LocalizedMnemonic(const aCaption: string): string;
+var
+  lAlt: string;
+  lKey: string;
+begin
+  Result := '';
+  lKey := GetHotkey(aCaption);
+  if (Length(lKey) <> 1) or (lKey[1] <= ' ') or
+    (VkKeyScanExW(lKey[1], GetKeyboardLayout(0)) = -1) then
+  begin
+    Exit;
+  end;
+  lAlt := ShortCutToText(ShortCut(Ord('A'), [ssAlt]));
+  Result := Copy(lAlt, 1, Pred(Length(lAlt))) + AnsiUpperCase(lKey);
+end;
+
+function FrameworkKeyboardKey(aControl: TControl; aPropertyId: PROPERTYID): string;
+var
+  i: Integer;
+  lAction: TCustomAction;
+  lCaption: string;
+  lParent: TWinControl;
+  lRadioGroupButton: Boolean;
+begin
+  Result := '';
+  if (aControl = nil) or not TAccessibilityVclAdapters.ControlActionIsReachable(aControl) then
+  begin
+    Exit;
+  end;
+
+  lRadioGroupButton := (aControl is TRadioButton) and ShouldPublishNativeWindowHandle(aControl);
+  if (aControl is TSpeedButton) or lRadioGroupButton or (aControl is TToolButton) then
+  begin
+    if aPropertyId = UIA_AcceleratorKeyPropertyId then
+    begin
+      if aControl.Action is TCustomAction then
+      begin
+        lAction := aControl.Action as TCustomAction;
+        if lAction.Enabled and (lAction.ActionList <> nil) and (lAction.ActionList.State = asNormal) then
+        begin
+          Result := ShortCutToText(lAction.ShortCut);
+        end;
+      end;
+      Exit;
+    end;
+
+    if (aControl is TSpeedButton) or ((aControl is TWinControl) and TWinControl(aControl).CanFocus) then
+    begin
+      Result := LocalizedMnemonic(TAccessibilityVclControlAccess(aControl).Caption);
+    end;
+    if (Result = '') and (aControl is TWinControl) and (aControl.Parent <> nil) then
+    begin
+      lParent := aControl.Parent;
+      for i := 0 to Pred(lParent.ControlCount) do
+      begin
+        lCaption := LabelMnemonicCaption(lParent.Controls[i], TWinControl(aControl));
+        Result := LocalizedMnemonic(lCaption);
+        if Result <> '' then
+        begin
+          Exit;
+        end;
+      end;
+    end;
+  end else if (aPropertyId = UIA_AccessKeyPropertyId) and (aControl is TCustomLabel) then
+  begin
+    Result := LocalizedMnemonic(LabelMnemonicCaption(aControl, TAccessibilityVclLabelAccess(aControl).FocusControl));
+  end;
+end;
+
 function EditIsEffectivelyEnabled(aControl: TControl): Boolean; forward;
 
 function TAccessibilityVclControlProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
@@ -3719,6 +3810,16 @@ var
 begin
   Result := True;
   case aPropertyId of
+    UIA_AcceleratorKeyPropertyId, UIA_AccessKeyPropertyId:
+      begin
+        lValue := FrameworkKeyboardKey(fControl, aPropertyId);
+        if lValue <> '' then
+        begin
+          aValue := lValue;
+        end else begin
+          Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+        end;
+      end;
     UIA_HasKeyboardFocusPropertyId:
       aValue := (fControl is TWinControl) and TWinControl(fControl).Focused;
     UIA_IsEnabledPropertyId:
@@ -4514,6 +4615,7 @@ constructor TAccessibilityMemoProvider.Create(aMemo: TCustomMemo; aRuntimeId: In
   const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
   inherited Create(aMemo, [aRuntimeId], UIA_EditControlTypeId, aName, aHelpText, aApi);
+  SetMsaaChildrenAreVirtual;
   SetPublishNativeWindowHandle(True);
   fMemo := aMemo;
   fProviderRuntimeId := aRuntimeId;
@@ -5255,6 +5357,7 @@ constructor TAccessibilityListBoxProvider.Create(aListBox: TCustomListBox; aRunt
   const aName: string; const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
   inherited Create(aListBox, [aRuntimeId], UIA_ListControlTypeId, aName, aHelpText, aApi);
+  SetMsaaChildrenAreVirtual;
   SetUseHostRawElementProvider(False);
   fItemIndexes := TList<Integer>.Create;
   fItems := TDictionary<Integer, IAccessibilityProviderNode>.Create;

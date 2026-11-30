@@ -126,6 +126,7 @@ type
     fHwnd: HWND;
     fItemStatusProperty: string;
     fItemTypeProperty: string;
+    fMsaaChildrenAreVirtual: Boolean;
     fNameProperty: string;
     fOwnerLink: TComponent;
     fOverrideNativeProvider: Boolean;
@@ -194,6 +195,7 @@ type
     procedure RemoveChildNodes(const aChildren: TArray<IAccessibilityProviderNode>; aDisconnect: Boolean);
     function RemoveChildNodesByIndexFlags(const aRemovalFlags: TArray<Boolean>;
       aRemovedCount: Integer; aDisconnect: Boolean): Boolean;
+    procedure SetMsaaChildrenAreVirtual;
     procedure SetOverrideNativeProvider(aValue: Boolean);
     procedure SetPublishNativeWindowHandle(aValue: Boolean);
     procedure SetUseHostRawElementProvider(aValue: Boolean);
@@ -220,6 +222,9 @@ type
     function NativeWindowHandle: HWND;
     function ProviderObject: TObject;
     function RawElementProvider: IRawElementProviderSimple;
+    function SemanticChildIndex(const aChild: IRawElementProviderSimple): Integer;
+    function SemanticParentProvider: IRawElementProviderSimple;
+    property MsaaChildrenAreVirtual: Boolean read fMsaaChildrenAreVirtual;
     function SetFocus: HResult; stdcall;
     function SupportsPatternDirect(aPatternId: PATTERNID): Boolean;
     procedure SetProperty(aPropertyId: PROPERTYID; const aValue: OleVariant);
@@ -848,6 +853,28 @@ function TAccessibilityProviderNode.HasCurrentChildIndex(aChild: TAccessibilityP
 begin
   Result := (fChildren <> nil) and (aChild <> nil) and (aChild.fParent = Self) and (aChild.fParentIndex >= 0) and
     (aChild.fParentIndex < fChildren.Count) and (FromNode(fChildren[aChild.fParentIndex]) = aChild);
+end;
+
+function TAccessibilityProviderNode.SemanticChildIndex(const aChild: IRawElementProviderSimple): Integer;
+var
+  lInternal: IAccessibilityProviderNodeInternal;
+  lNode: TAccessibilityProviderNode;
+begin
+  Result := -1;
+  if Supports(aChild, IAccessibilityProviderNodeInternal, lInternal) and
+    (lInternal.ProviderObject is TAccessibilityProviderNode) then
+  begin
+    lNode := lInternal.ProviderObject as TAccessibilityProviderNode;
+    if HasCurrentChildIndex(lNode) then
+    begin
+      Result := lNode.fParentIndex;
+    end;
+  end;
+end;
+
+function TAccessibilityProviderNode.SemanticParentProvider: IRawElementProviderSimple;
+begin
+  Result := ParentRawElementProvider;
 end;
 
 function TAccessibilityProviderNode.ParentRawElementProvider: IRawElementProviderSimple;
@@ -1867,6 +1894,11 @@ function TAccessibilityProviderNode.TryGetFallbackProperty(aPropertyId: PROPERTY
   Boolean;
 begin
   Result := (fProperties <> nil) and fProperties.TryGetValue(aPropertyId, aValue);
+end;
+
+procedure TAccessibilityProviderNode.SetMsaaChildrenAreVirtual;
+begin
+  fMsaaChildrenAreVirtual := True;
 end;
 
 procedure TAccessibilityProviderNode.SetOverrideNativeProvider(aValue: Boolean);

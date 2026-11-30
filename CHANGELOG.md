@@ -2,6 +2,7 @@
 
 ## 2026-11-29
 ### Changed
+- Framework MSAA fragments support first, last, next, and previous navigation. Supported windowless controls and framework-owned radio buttons expose actionable keyboard shortcuts and mnemonics to MSAA and UI Automation clients.
 - Framework checklist items report unchecked, checked, and grayed states. A framework Toggle changes the requested item without changing list selection. Space publishes the changed item's UI Automation state while direct HWND navigation stays native.
 - Applications can opt in to UI Automation row and column header associations on individual VCL and TMS string grids. Data cell names stay cell-only.
 - Masked text is hidden by default in framework UI Automation, MSAA, change events, tooltips announced by the framework, and the agent bridge. This includes composite controls that forward the text of a masked child edit and the bridge’s selected text for a masked combo box. `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT=1` or `true` enables process-wide readback when the framework loads. A full bridge request with `"includeMaskedText":true` exposes the value in that response. Either option can disclose passwords to clients or output logs.

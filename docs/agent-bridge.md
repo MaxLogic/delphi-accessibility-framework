@@ -39,7 +39,7 @@ begin
 end;
 ```
 
-`Start` and `Stop` are idempotent when repeated for the same pipe name. `Stop` returns without waiting for a client or for the VCL thread: a command still queued for the VCL thread is cancelled and does not run, and a command that has already started there finishes on its own after `Stop` has returned. In both cases the client sees a closed pipe instead of a response. The default pipe name is process-specific and available through `TAccessibilityAgentBridgePipeServer.DefaultPipeName`; the active pipe path is `\\.\pipe\` plus `TAccessibilityAgentBridgePipeServer.PipeName`.
+`Start` and `Stop` are idempotent when repeated for the same pipe name. `Stop` signals and joins the pipe worker. See [Threading](#threading) for how that affects pending captures, running captures, and accepted invoke operations. The default pipe name is process-specific and available through `TAccessibilityAgentBridgePipeServer.DefaultPipeName`; the active pipe path is `\\.\pipe\` plus `TAccessibilityAgentBridgePipeServer.PipeName`.
 
 The local pipe keeps one server instance open from startup to shutdown, including between clients. Only one client is served at a time. If `CreateFile` returns `ERROR_PIPE_BUSY`, use `WaitNamedPipe` with a bounded timeout and retry the open within that deadline. Availability can change between the wait and the open. The server rejects remote clients. If another server holds the name, `Start` raises `Could not start agent bridge pipe server: Pipe name already in use: "<name>".`
 
@@ -227,9 +227,17 @@ Never call synchronous `control.click` for a modal opener when the same sequenti
 
 ## Threading
 
-`TAccessibilityAgentBridge.Execute` remains a main-thread-only API and rejects calls from other threads. Custom transports must marshal the call or reproduce the built-in transport split without allowing VCL controls, provider interfaces, or scanner objects to escape the main thread.
+`TAccessibilityAgentBridge.Execute` must be called on the VCL main thread. It returns `wrong_thread` for a worker-thread call. Custom transports must marshal the call to the VCL thread and keep VCL controls, provider interfaces, and scanner objects on that thread.
 
-The built-in pipe transport performs request parsing and response serialization on its worker. Its synchronized callback captures VCL/provider state and builds an owned JSON value tree containing only detached values. After the callback returns, the worker serializes that tree without dereferencing VCL or provider objects.
+The built-in pipe server's `HandleClient` calls `ExecuteTransportRequest`, which sends the worker request through `ExecuteBridgeRequest`. The worker parses the JSON. For a valid request, `SynchronizeBridgeCapture` calls `TThread.ForceQueue` and posts a `WM_NULL` wake message to the main thread. `TAgentBridgeCapture.Run` captures VCL and provider state there and builds a detached JSON response tree. `ExecuteBridgeRequest` serializes that tree on the worker.
+
+The host must keep the VCL main thread servicing Delphi's `CheckSynchronize`. The normal VCL application loop and `TCustomForm.ShowModal` call `TApplication.HandleMessage`, which reaches `CheckSynchronize` through `TApplication.Idle` when the message queue is empty. VCL's `TApplication.WakeMainThread` also posts a `WM_NULL` to the application window, where `TApplication.WndProc` handles it. The bridge's additional thread wake helps the loop reach idle even if there is no application window. A custom loop must arrange equivalent processing. A host that does not service the synchronization queue can leave a request waiting indefinitely.
+
+`ExecuteInvoke` and `ExecuteActionInvoke` each use `TThread.ForceQueue` to schedule a separate `RunQueuedOperation` callback. An accepted operation is reported as queued. On Windows, a main-thread `TThread.WaitFor` calls `CheckSynchronize` when the RTL synchronization event is signaled. A pending capture or invoke can therefore run before that join returns. Avoid holding application state across a join if a queued callback could observe it before it is ready. The VCL modal loop can service bridge requests while an invoke is running. Use queued invocation for a modal opener so the same sequential pipe can receive a later dismiss request.
+
+Pipe `Stop` calls `StopAndWait`, which signals the stop event and joins the worker with `WaitForSingleObject`. This join does not dispatch Delphi callbacks. `TAgentBridgeCapture.WaitForCompletion` cancels a pending capture when the stop event wins the wait. The queued `Run` then skips its VCL work. A running capture keeps its inputs and can complete after `Stop` returns. `HandleClient` exits without writing a response if it observes shutdown, and the worker's `Execute` disconnects and closes the pipe. The read and write deadlines enforced by `ReadRequest` and `WriteResponse` cover pipe I/O. `TAgentBridgeCapture.CaptureCompleted` waits without a capture deadline. Its wait includes capture completion and, for the built-in server, the stop event.
+
+Accepted invoke operations have their own lifetime. `SetMutationEnabled(False)` and `TAccessibilityAgentBridgeState.Destroy` call `CancelPendingOperations`, which removes queued invoke callbacks and marks queued operations as failed. A running invoke can finish on its own. Stopping the pipe leaves previously accepted invokes in the bridge's operation registry. Any replacement for this dispatch mechanism requires separate design approval and must preserve the modal and shutdown behavior.
 
 Every built-in transport response includes high-resolution phase telemetry:
 

@@ -643,6 +643,25 @@ begin
   end;
 end;
 
+function PropertyHasKind(aPropInfo: PPropInfo; const aKinds: TTypeKinds): Boolean;
+var
+  lTypeInfo: PTypeInfo;
+  lTypeLink: PPTypeInfo;
+begin
+  if aPropInfo = nil then
+  begin
+    Exit(False);
+  end;
+  lTypeLink := aPropInfo.PropType;
+  if lTypeLink = nil then
+  begin
+    Exit(False);
+  end;
+
+  lTypeInfo := lTypeLink^;
+  Result := (lTypeInfo <> nil) and (lTypeInfo.Kind in aKinds);
+end;
+
 function TryReadBooleanProperty(aObject: TObject; const aPropertyName: string; out aValue: Boolean;
   aRttiCache: TAgentBridgeRttiPropertyCache): Boolean;
 var
@@ -671,7 +690,7 @@ begin
     TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
     lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
   end;
-  Result := (lPropInfo <> nil) and (lPropInfo.PropType^.Kind = tkEnumeration); //PALOFF STWA5 nil guard precedes dereference
+  Result := PropertyHasKind(lPropInfo, [tkEnumeration]);
   if Result then
   begin
     aValue := GetOrdProp(aObject, lPropInfo) <> 0;
@@ -697,7 +716,7 @@ begin
     TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
     lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
   end;
-  Result := (lPropInfo <> nil) and (lPropInfo.PropType^.Kind in [tkInteger, tkEnumeration]); //PALOFF STWA5 nil guard precedes dereference
+  Result := PropertyHasKind(lPropInfo, [tkInteger, tkEnumeration]);
   if Result then
   begin
     aValue := GetOrdProp(aObject, lPropInfo);
@@ -2953,7 +2972,7 @@ end;
 function TAccessibilityAgentBridgeState.ExecuteSetChecked(aRequest: TJSONObject): TJSONObject;
 var
   lChanged: Boolean;
-  lCheckBox: TAgentBridgeCheckBoxAccess;
+  lCheckBox: TCustomCheckBox;
   lChecked: Boolean;
   lCheckedValue: TJSONValue;
   lControl: TControl;
@@ -2979,9 +2998,9 @@ begin
 
   if lControl is TCustomCheckBox then
   begin
-    lCheckBox := TAgentBridgeCheckBoxAccess(lControl); //PALOFF STWA6 guarded by is TCustomCheckBox
+    lCheckBox := lControl as TCustomCheckBox;
     InvalidateSnapshot;
-    lCheckBox.Checked := lChecked;
+    TAgentBridgeCheckBoxAccess(lCheckBox).Checked := lChecked;
   end else if lControl is TRadioButton then
   begin
     lRadioButton := TRadioButton(lControl);
@@ -3276,7 +3295,7 @@ begin
     Exit;
   end;
 
-  lControl := TControl(aComponent); //PALOFF STWA6 guarded by is TControl
+  lControl := aComponent as TControl;
   if fRefsByControl.TryGetValue(lControl, lRef) then
   begin
     fRefsByControl.Remove(lControl);
@@ -3620,6 +3639,7 @@ var
   i: Integer;
   lHandle: UInt64;
   lTarget: string;
+  lWindow: HWND;
   lWinControl: TWinControl;
 begin
   Result := nil;
@@ -3631,7 +3651,9 @@ begin
     begin
       Exit(nil);
     end;
-    lWinControl := FindControl(HWND(NativeUInt(lHandle))); //PALOFF explicit reviewed handle conversion
+    // Preserve the native-width handle conversion on both platforms.
+    lWindow := lHandle and High(NativeUInt);
+    lWinControl := FindControl(lWindow);
     if lWinControl <> nil then
     begin
       Result := GetParentForm(lWinControl, False);

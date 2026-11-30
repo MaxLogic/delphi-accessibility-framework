@@ -374,15 +374,28 @@ This project is available under the [MIT License](LICENSE).
 
 ### Masked text protection and its two opt-ins
 
-added when merged
+The framework recognizes a native password edit style or character, a nonzero `PasswordChar`, or a true Boolean `Password`, `IsPassword`, or `PasswordMode` property exposed through RTTI. It hides masked values and names that echo the protected text by default. The same policy applies to framework UIA and MSAA reads, change-event text, framework hints, and agent bridge output. Safe labels and instructions can still identify a password field. Framework shortcuts and mnemonics for masked sources or their linked targets, and framework item names for masked checklists, are suppressed. Native HWND providers have their own behavior.
+
+A composite can inherit masking from an inner edit if it has a readable RTTI `Text`, `EditText`, `EditValue`, or `Value` property, already hosts a child HWND, and does not set `csAcceptsControls`. The framework checks up to two levels and 16 child controls or HWNDs in total on the owning thread. A composite that accepts child controls or falls outside those limits must expose its own supported mask property if it forwards password text. Ordinary containers keep their own captions when they contain a masked edit.
+
+- For process-wide readback, set `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT` to `1` or `true` before the framework initializes. This allows masked readback through framework accessibility and bridge channels.
+- For one bridge response, send the JSON Boolean `"includeMaskedText":true` with a full `form.map`, `provider.map`, `control.info`, or `controls.info` request. It allows readback in that response's `value` fields. Other fields such as `state.selectedText` and framework UIA and MSAA reads still follow the process policy. Geometry responses omit masked text and its metadata.
+
+Either opt-in can expose clear text to recipients that record their output. Use synthetic data for readback tests.
 
 ### TMS password cells
 
-added when merged
+Add `MaxLogic.Accessibility.TmsAdvStringGridAdapters` to your application's uses list to register the TMS password-cell policy. Linking the unit enables the policy with either the default VCL grid provider or the opt-in TMS provider. It checks password display rules, the default and column editor settings, `OnGetEditorType`, embedded password controls, and the active cell editor where TMS exposes it.
+
+Framework names, values, property-change text, and hint announcements follow the masked-text rules. An application cell-description callback cannot provide a masked cell's accessible name unless process-wide readback is enabled. The request opt-in can return the masked cell's value through the bridge. It does not enable the description callback.
+
+Set `OnIsPasswordCell` when a password editor is chosen only by a `GetCellEditor` override or an `edCustom` editor using an `EditLink`. The framework cannot infer that policy before editing. Detection during editing depends on which control TMS exposes through `CellEditor`. Live detection for a custom `EditLink` has not been verified. Without the adapter unit the framework cannot apply the vendor password rules. It still detects an active native password editor and, under the default policy, suppresses declared TMS heading text and TMS cell descriptions supplied by an application callback.
 
 ### Agent pipe limits
 
-added when merged
+Each JSON request may use up to 1 MiB (1,048,576 UTF-8 bytes) before its LF delimiter. A CR in a CRLF delimiter counts toward the limit. An oversized line receives `ok: false` and `errorCode: "request_too_large"` with a message giving the byte limit. Close the connection after reading the error. The server discards further input while waiting up to five seconds for that client to close.
+
+The server allows five seconds for a complete request line, including the first line and subsequent lines on the same connection. Partial writes by the client do not renew the deadline. A pending response write also has a five-second deadline. Either timeout disconnects the stalled client so the server can accept the next connection. These deadlines apply to pipe I/O. [Agent bridge protocol](docs/agent-bridge.md)
 
 ### Label naming for native edits, memos, lists and trees
 
@@ -398,8 +411,19 @@ added when merged
 
 ### Programmatic announcements
 
-added when merged
+Add `MaxLogic.Accessibility.Manager` to your uses list. From a form method on the VCL thread, call `TryAnnounce` with application-supplied status text after installing the form and after VCL has created its HWND.
+
+```pascal
+TAccessibilityManager.TryAnnounce(Self, 'Report saved.');
+TAccessibilityManager.TryAnnounce(Self, 'Connection lost.', apUrgent, 'connection');
+```
+
+The simple overload uses `apNormal` and the activity ID `vcl-announcement`. A stable activity ID groups updates for the same activity. Normal priority requests most-recent processing. Urgent priority requests important most-recent processing. If the UIA notification API is unavailable, the framework uses a polite or assertive live-region event backed by the existing HWND. The event adds no persistent child to the UIA or MSAA tree.
+
+The call returns `True` when UI Automation accepts the event. It returns `False` for an uninstalled or unavailable form, a form without an HWND, a call from another thread, no listening client, or publication failure. Empty strings, strings containing only whitespace and NULs, and strings longer than 4,096 UTF-16 code units are rejected. Accepted text is passed unchanged, and the call never creates an HWND. The in-process UIA tests verify event delivery. Speech, timing, and interruption depend on the screen reader and require manual verification.
 
 ### Name audit
 
-added when merged
+Call `TAccessibilityScanner.AuditFormNames(MyForm)` on the VCL thread using `MaxLogic.Accessibility.Scanner`. This explicit call reviews text inputs, tab stops, and speed buttons. It visits hidden controls and inactive pages within the same budget. The default is 512 child controls. Pass a limit from 1 to 512 as the second argument. Read `ControlsExamined` and `Truncated` to see how much the audit covered, and allow for missing label candidates if the audit was truncated.
+
+Each entry in `Issues` contains `ControlName`, `ControlClass`, and a `Kind` of `nakMissingName`, `nakFallbackName`, `nakAmbiguousLabel`, or `nakProtected`. The audit checks declared naming sources and, for text inputs, looks for an unambiguous linked or adjacent label under the same parent. It records protected controls even when process-wide masked readback is enabled. The report contains identifiers and reason codes only. The audit creates no HWNDs and reads no editable value as a name. It cannot verify what a native UIA or MSAA client reads.

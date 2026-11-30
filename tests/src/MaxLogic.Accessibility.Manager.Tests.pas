@@ -2109,33 +2109,6 @@ begin
   AddExitProc(MarkShutdownProbePending);
 end;
 
-function RunManagerEventShutdownChild(const aSwitch: string): DWORD;
-var
-  lCommandLine: string;
-  lExe: string;
-  lProcess: TProcessInformation;
-  lStartup: TStartupInfo;
-begin
-  lExe := ParamStr(0);
-  lCommandLine := '"' + lExe + '" ' + aSwitch;
-  lStartup := Default(TStartupInfo);
-  lStartup.cb := SizeOf(lStartup);
-  Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-    nil, nil, lStartup, lProcess), 'Could not start the VCL shutdown probe.');
-  try
-    if WaitForSingleObject(lProcess.hProcess, 30000) <> WAIT_OBJECT_0 then
-    begin
-      TerminateProcess(lProcess.hProcess, 1);
-      WaitForSingleObject(lProcess.hProcess, 5000);
-      Assert.Fail('The VCL shutdown probe did not exit in 30 seconds.');
-    end;
-    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, Result), 'Could not read the probe exit code.');
-  finally
-    CloseHandle(lProcess.hThread);
-    CloseHandle(lProcess.hProcess);
-  end;
-end;
-
 procedure TShutdownChainReceiver.ActiveFormChanged(aSender: TObject);
 begin
   Inc(fScreenCalls);
@@ -5380,15 +5353,16 @@ var
 begin
   if (ParamStr(1) = cChainedShutdownChild) or (ParamStr(1) = cBareShutdownChild) then
   begin
+    SignalUiaChildProbeReady;
     // Application owns the probe and invokes it during Vcl.Forms finalization.
     lProbe := TManagerEventShutdownProbe.Create(Application);
     lProbe.Install(ParamStr(1) = cChainedShutdownChild);
     Exit;
   end;
 
-  lExitCode := RunManagerEventShutdownChild(cBareShutdownChild);
+  lExitCode := RunUiaChildProbe(cBareShutdownChild, 'VCL shutdown probe');
   Assert.AreEqual<DWORD>(0, lExitCode, 'Finalization must restore both original top-level VCL handlers.');
-  lExitCode := RunManagerEventShutdownChild(cChainedShutdownChild);
+  lExitCode := RunUiaChildProbe(cChainedShutdownChild, 'VCL shutdown probe');
   Assert.IsFalse(lExitCode = cShutdownProbeReleasedBase + cShutdownProbeReleasedScreen + cShutdownProbeReleasedIdle,
     'Both application handlers would forward to a manager released by unit finalization.');
   Assert.IsFalse(lExitCode = cShutdownProbeReleasedBase + cShutdownProbeReleasedScreen,
@@ -5405,17 +5379,15 @@ var
 begin
   if ParamStr(1) = cPreFrameworkShutdownChild then
   begin
+    SignalUiaChildProbeReady;
     // Application owns the probe and invokes it during Vcl.Forms finalization.
     lProbe := TPreFrameworkShutdownProbe.Create(Application);
     lProbe.Install(True);
     Exit;
   end;
 
-  lExitCode := RunManagerEventShutdownChild(cPreFrameworkShutdownChild);
-  if lExitCode <> 0 then
-  begin
-    Assert.Fail(DescribePreFrameworkShutdownResult(lExitCode));
-  end;
+  lExitCode := RunUiaChildProbe(cPreFrameworkShutdownChild, 'VCL shutdown probe');
+  Assert.AreEqual<DWORD>(0, lExitCode, DescribePreFrameworkShutdownResult(lExitCode));
 end;
 
 procedure TAccessibilityManagerTests.NonForwardingActiveFormHandlerSurvivesFinalization;
@@ -5425,16 +5397,14 @@ var
 begin
   if ParamStr(1) = cActiveFormDiscoveryShutdownChild then
   begin
+    SignalUiaChildProbeReady;
     lProbe := TPreFrameworkShutdownProbe.Create(Application);
     lProbe.Install(False);
     Exit;
   end;
 
-  lExitCode := RunManagerEventShutdownChild(cActiveFormDiscoveryShutdownChild);
-  if lExitCode <> 0 then
-  begin
-    Assert.Fail(DescribePreFrameworkShutdownResult(lExitCode));
-  end;
+  lExitCode := RunUiaChildProbe(cActiveFormDiscoveryShutdownChild, 'VCL shutdown probe');
+  Assert.AreEqual<DWORD>(0, lExitCode, DescribePreFrameworkShutdownResult(lExitCode));
 end;
 
 procedure TAccessibilityManagerTests.PassiveScannerHookSurvivesNestedDispatch;
@@ -7147,6 +7117,7 @@ var
 begin
   if ParamStr(1) = cHaltDuringInstallChild then
   begin
+    SignalUiaChildProbeReady;
     // Halt runs unit finalization while Install(Application) is on the stack and never returns into it. Application
     // owns the form, so Vcl.Forms finalization destroys it and its marker after the Manager unit has finalized.
     lForm := TForm.Create(Application);
@@ -7164,7 +7135,7 @@ begin
     Exit;
   end;
 
-  lExitCode := RunManagerEventShutdownChild(cHaltDuringInstallChild);
+  lExitCode := RunUiaChildProbe(cHaltDuringInstallChild, 'VCL shutdown probe');
   Assert.AreEqual<DWORD>(cHaltDuringInstallExitCode, lExitCode,
     'Halt from an install callout must exit with its own code, without a runtime error during finalization.');
 end;
@@ -9691,7 +9662,10 @@ begin
       CheckMatrixChannel(aProblems, 'echo hint change-event payload', lPayloads.Text, cMarker, False);
     end;
 
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Expected flushed diagnostic output');
+    if not TAccessibilityDiagnosticsInternals.FlushLog(5000) then
+    begin
+      Assert.Fail('Expected flushed diagnostic output. ' + TAccessibilityDiagnosticsInternals.DescribeLogWriterState);
+    end;
     TAccessibilityDiagnostics.Disable;
     lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
     Assert.Contains(lLogText, 'Installed form hook', 'Expected application lifecycle diagnostics');

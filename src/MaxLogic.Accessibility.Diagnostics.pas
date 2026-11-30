@@ -273,6 +273,7 @@ type
 
   TAccessibilityDiagnosticsInternals = record
   public
+    class function DescribeLogWriterState: string; static;
     class function DroppedLogRecordCount: Int64; static;
     class function FlushLog(aTimeoutMs: Cardinal): Boolean; static;
     class function FlushLogWithWait(aTimeoutMs: Cardinal; const aWait: TFunc<THandle, Cardinal, Boolean>):
@@ -2500,6 +2501,34 @@ begin
     gScannerMetrics.Enabled := lEnabled;
   finally
     TMonitor.Exit(gDiagnosticsLock);
+  end;
+end;
+
+class function TAccessibilityDiagnosticsInternals.DescribeLogWriterState: string;
+var
+  lBusy: Boolean;
+  lPaused: Boolean;
+  lPending: Integer;
+  lProducers: Integer;
+begin
+  gDiagnosticsWriterLock.BeginRead;
+  try
+    lPending := 0;
+    lProducers := 0;
+    lBusy := False;
+    lPaused := False;
+    if gDiagnosticsWriter <> nil then
+    begin
+      lPending := gDiagnosticsWriter.CurrentPendingCount;
+      lProducers := gDiagnosticsWriter.CurrentProducerCount;
+      lBusy := TInterlocked.CompareExchange(gDiagnosticsWriter.fWriterBusy, 0, 0) <> 0;
+      lPaused := WaitForSingleObject(gDiagnosticsWriter.fPauseEvent.Handle, 0) = WAIT_TIMEOUT;
+    end;
+    Result := Format('Writer state: pending=%d, producers=%d, busy=%s, idle=%s, paused=%s.',
+      [lPending, lProducers, BoolToStr(lBusy, True),
+       BoolToStr((lPending = 0) and (lProducers = 0) and not lBusy, True), BoolToStr(lPaused, True)]);
+  finally
+    gDiagnosticsWriterLock.EndRead;
   end;
 end;
 

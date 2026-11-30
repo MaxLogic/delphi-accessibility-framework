@@ -185,6 +185,7 @@ uses
   MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness,
   MaxLogic.Accessibility.VclAdapters;
 
 type
@@ -1487,14 +1488,11 @@ procedure TAccessibilityDiagnosticsStartupTests.DisabledDiagnosticsDoesNotStartW
 const
   cStartupChild = '--include:DiagnosticsStartupChild';
 var
-  lCommandLine: string;
   lExitCode: DWORD;
-  lExe: string;
-  lProcess: TProcessInformation;
-  lStartup: TStartupInfo;
 begin
   if ParamStr(1) = cStartupChild then
   begin
+    SignalUiaChildProbeReady;
     Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted, 'The child must start with no diagnostics writer.');
     TAccessibilityDiagnostics.Disable;
     Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted,
@@ -1503,25 +1501,8 @@ begin
   end;
 
   // Disable drains and closes the log, while the process retains its idle writer for reuse.
-  lExe := ParamStr(0);
-  lCommandLine := '"' + lExe + '" ' + cStartupChild;
-  lStartup := Default(TStartupInfo);
-  lStartup.cb := SizeOf(lStartup);
-  Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-    nil, nil, lStartup, lProcess), 'Could not start the diagnostics startup probe.');
-  try
-    if WaitForSingleObject(lProcess.hProcess, 30000) <> WAIT_OBJECT_0 then
-    begin
-      TerminateProcess(lProcess.hProcess, 1);
-      WaitForSingleObject(lProcess.hProcess, 5000);
-      Assert.Fail('The diagnostics startup probe did not exit in 30 seconds.');
-    end;
-    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode), 'Could not read the diagnostics probe exit code.');
-    Assert.AreEqual<DWORD>(0, lExitCode, 'The diagnostics startup assertion failed in a fresh process.');
-  finally
-    CloseHandle(lProcess.hThread);
-    CloseHandle(lProcess.hProcess);
-  end;
+  lExitCode := RunUiaChildProbe(cStartupChild, 'diagnostics startup probe');
+  Assert.AreEqual<DWORD>(0, lExitCode, 'The diagnostics startup assertion failed in a fresh process.');
 end;
 
 procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticLogsApplicationExceptionMessage;

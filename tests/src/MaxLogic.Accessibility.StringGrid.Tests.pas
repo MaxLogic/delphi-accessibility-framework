@@ -820,14 +820,50 @@ end;
 
 procedure TStringGridAccessibilityTests.DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);
 var
+  lAvailable: DWORD;
+  lError: DWORD;
   lId: TGUID;
+  lPipeRead: THandle;
+  lPipeWrite: THandle;
   lProcess: THandle;
   lReady: THandle;
   lSignal: string;
 begin
   if aCanOpenReadyEvent then
   begin
-    ExerciseGridFocusClient(0, nil);
+    if not CreatePipe(lPipeRead, lPipeWrite, nil, 0) then
+    begin
+      RaiseLastOSError;
+    end;
+    try
+      if not SetHandleInformation(lPipeWrite, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) then
+      begin
+        RaiseLastOSError;
+      end;
+      ExerciseGridFocusClient(0,
+        procedure
+        begin
+          // The child is waiting for the start signal. EOF requires every write handle to be closed.
+          if not CloseHandle(lPipeWrite) then
+          begin
+            RaiseLastOSError;
+          end;
+          lPipeWrite := 0;
+          if PeekNamedPipe(lPipeRead, nil, 0, nil, @lAvailable, nil) then
+          begin
+            Assert.Fail('The detached client inherited an unrelated pipe writer.');
+          end else begin
+            lError := GetLastError;
+            Assert.AreEqual<DWORD>(ERROR_BROKEN_PIPE, lError, 'The unrelated pipe must reach EOF.');
+          end;
+        end);
+    finally
+      if lPipeWrite <> 0 then
+      begin
+        CloseHandle(lPipeWrite);
+      end;
+      CloseHandle(lPipeRead);
+    end;
     Exit;
   end;
 

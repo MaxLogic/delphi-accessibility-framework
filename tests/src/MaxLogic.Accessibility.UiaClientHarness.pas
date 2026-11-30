@@ -17,6 +17,8 @@ function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
 procedure JoinUiaClient(aThread: TThread);
 function StartUiaClient(const aAction: TUiaClientAction; const aOnFailure: TUiaClientFailure = nil): TThread;
 function StartUiaChild(const aArguments, aDescription: string): THandle;
+function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
+procedure SignalUiaChildProbeReady;
 procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
 procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
 procedure StopUiaChild(aProcess: THandle; const aDescription: string);
@@ -40,7 +42,8 @@ implementation
 
 uses
   System.Win.ComObj,
-  Winapi.Messages;
+  Winapi.Messages,
+  DUnitX.CommandLine.Options;
 
 const
   cUiAutomation8: TGUID = '{E22AD333-B25F-460C-83D0-0581107395C9}';
@@ -49,8 +52,15 @@ const
   cTreeScopeSubtree = 7;
   cJoinTimeoutMs = 15000;
   cMwmoInputAvailable = $0004;
+  // Windows SDK processthreadsapi.h. The Delphi 12 RTL exposes the attribute functions only.
+  cProcThreadAttributeHandleList = $00020002;
 
 type
+  TChildStartupInfoEx = record
+    StartupInfo: TStartupInfo;
+    AttributeList: PProcThreadAttributeList;
+  end;
+
   // Windows SDK 10.0.26100.0 UIAutomationClient.h. Reserved slots are never called.
   PAutomationClient = ^PAutomation5Vtable;
   PAutomation5Vtable = ^TAutomation5Vtable;
@@ -97,6 +107,9 @@ type
     BeforeGetCurrentRowCount: array[0..3] of Pointer;
     GetCurrentRowCount: function(aSelf: Pointer; out aCount: Integer): HRESULT; stdcall;
   end;
+
+var
+  gChildProbeReadyEvent: string;
 
 function InvokeDispatchWindow: HWND;
 begin
@@ -186,11 +199,12 @@ end;
 
 function StartUiaChild(const aArguments, aDescription: string): THandle;
 var
+  lAttributeBytes: NativeUInt;
   lCommandLine: string;
   lExe: string;
   lNull: THandle;
   lProcess: TProcessInformation;
-  lStartup: TStartupInfo;
+  lStartup: TChildStartupInfoEx;
 begin
   lExe := ParamStr(0);
   lCommandLine := '"' + lExe + '" ' + aArguments;
@@ -209,16 +223,40 @@ begin
       raise EOSError.CreateFmt('Could not make standard handles inheritable for the %s (Win32 error %d).',
         [aDescription, GetLastError]);
     end;
-    lStartup := Default(TStartupInfo);
-    lStartup.cb := SizeOf(lStartup);
-    lStartup.dwFlags := STARTF_USESTDHANDLES;
-    lStartup.hStdInput := lNull;
-    lStartup.hStdOutput := lNull;
-    lStartup.hStdError := lNull;
-    if not CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, True, DETACHED_PROCESS,
-      nil, nil, lStartup, lProcess) then
+    lStartup := Default(TChildStartupInfoEx);
+    lAttributeBytes := 0;
+    InitializeProcThreadAttributeList(PProcThreadAttributeList(nil), 1, 0, lAttributeBytes);
+    if lAttributeBytes = 0 then
     begin
-      raise EOSError.CreateFmt('Could not start the %s (Win32 error %d).', [aDescription, GetLastError]);
+      RaiseLastOSError;
+    end;
+    GetMem(lStartup.AttributeList, lAttributeBytes);
+    try
+      if not InitializeProcThreadAttributeList(lStartup.AttributeList, 1, 0, lAttributeBytes) then
+      begin
+        RaiseLastOSError;
+      end;
+      try
+        if not UpdateProcThreadAttribute(lStartup.AttributeList, 0, cProcThreadAttributeHandleList,
+          @lNull, SizeOf(lNull), nil, PNativeUInt(nil)^) then
+        begin
+          RaiseLastOSError;
+        end;
+        lStartup.StartupInfo.cb := SizeOf(lStartup);
+        lStartup.StartupInfo.dwFlags := STARTF_USESTDHANDLES;
+        lStartup.StartupInfo.hStdInput := lNull;
+        lStartup.StartupInfo.hStdOutput := lNull;
+        lStartup.StartupInfo.hStdError := lNull;
+        if not CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, True,
+          DETACHED_PROCESS or EXTENDED_STARTUPINFO_PRESENT, nil, nil, lStartup.StartupInfo, lProcess) then
+        begin
+          raise EOSError.CreateFmt('Could not start the %s (Win32 error %d).', [aDescription, GetLastError]);
+        end;
+      finally
+        DeleteProcThreadAttributeList(lStartup.AttributeList);
+      end;
+    finally
+      FreeMem(lStartup.AttributeList);
     end;
   finally
     CloseHandle(lNull);
@@ -248,15 +286,20 @@ begin
   end;
 end;
 
-procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
-var
-  lExitCode: DWORD;
+function WaitForUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string): DWORD;
 begin
   if WaitForUiaHandles(aProcess, 0, aDeadline) <> WAIT_OBJECT_0 then
   begin
     raise EInvalidOperation.CreateFmt('%s timed out.', [aStep]);
   end;
-  lExitCode := UiaChildExitCode(aProcess);
+  Result := UiaChildExitCode(aProcess);
+end;
+
+procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
+var
+  lExitCode: DWORD;
+begin
+  lExitCode := WaitForUiaChildExit(aProcess, aDeadline, aStep);
   if lExitCode <> 0 then
   begin
     raise EInvalidOperation.CreateFmt('%s failed (exit code 0x%.8x).', [aStep, lExitCode]);
@@ -278,6 +321,66 @@ begin
   finally
     CloseHandle(aProcess);
   end;
+end;
+
+function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
+var
+  lId: TGUID;
+  lName: string;
+  lProcess: THandle;
+  lReady: THandle;
+  lStarted: UInt64;
+begin
+  OleCheck(CreateGUID(lId));
+  lName := 'Local\MaxLogic.Accessibility.ChildProbe.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, PChar(lName));
+  if lReady = 0 then
+  begin
+    RaiseLastOSError;
+  end;
+  try
+    lProcess := StartUiaChild(aArguments + ' --probe-ready:' + lName, aDescription);
+    try
+      lStarted := GetTickCount64;
+      RequireUiaChildReady(lProcess, lReady, lStarted + 5000, aDescription);
+      Result := WaitForUiaChildExit(lProcess, lStarted + 30000, 'The ' + aDescription + ' exit wait');
+    finally
+      StopUiaChild(lProcess, aDescription);
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+end;
+
+procedure SignalUiaChildProbeReady;
+var
+  lReady: THandle;
+begin
+  if gChildProbeReadyEvent <> '' then
+  begin
+    lReady := OpenEvent(EVENT_MODIFY_STATE, False, PChar(gChildProbeReadyEvent));
+    if lReady = 0 then
+    begin
+      RaiseLastOSError;
+    end;
+    try
+      if not SetEvent(lReady) then
+      begin
+        RaiseLastOSError;
+      end;
+    finally
+      CloseHandle(lReady);
+    end;
+  end;
+end;
+
+procedure RegisterProbeReadyOption;
+begin
+  TOptionsRegistry.RegisterOption<string>('probe-ready', '',
+    procedure(aName: string)
+    begin
+      gChildProbeReadyEvent := aName;
+    end);
 end;
 
 procedure JoinUiaClient(aThread: TThread);
@@ -476,5 +579,8 @@ begin
   lClient := PAutomationClient(Pointer(aClient));
   Result := lClient^^.RemoveNotificationHandler(lClient, Pointer(aElement), Pointer(aHandler));
 end;
+
+initialization
+  RegisterProbeReadyOption;
 
 end.

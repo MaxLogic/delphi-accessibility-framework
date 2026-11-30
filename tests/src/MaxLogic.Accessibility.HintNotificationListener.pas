@@ -126,6 +126,10 @@ begin
             end else if aError is EOSError then
             begin
               lSubscribe := HResultFromWin32(EOSError(aError).ErrorCode);
+              if lSubscribe = S_OK then
+              begin
+                lSubscribe := E_FAIL;
+              end;
             end else begin
               lSubscribe := E_UNEXPECTED;
             end;

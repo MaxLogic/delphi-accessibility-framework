@@ -214,7 +214,7 @@ type
     function GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult; stdcall;
     function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
     function GetRuntimeId(out aRetVal: PSafeArray): HResult; stdcall;
-    function IsDisconnected: Boolean;
+    function IsDisconnected: Boolean; virtual;
     procedure InsertChildAt(aIndex: Integer; const aChild: IAccessibilityProviderNode);
     function Navigate(aDirection: NavigateDirection; out aRetVal: IRawElementProviderFragment): HResult; stdcall;
     function NativeWindowHandle: HWND;
@@ -1088,7 +1088,7 @@ begin
     StartProviderBoundaryTiming('Get_BoundingRectangle', lStopwatch, lMetricsEnabled);
     try
       aRetVal := Default(UiaRect);
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1116,7 +1116,7 @@ begin
     StartProviderBoundaryTiming('Get_FragmentRoot', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1149,7 +1149,7 @@ begin
     StartProviderBoundaryTiming('Get_HostRawElementProvider', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1196,7 +1196,7 @@ begin
     StartProviderBoundaryTiming('Get_ProviderOptions', lStopwatch, lMetricsEnabled);
     try
       aRetVal := ProviderOptions_ServerSideProvider or ProviderOptions_UseComThreading;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1239,7 +1239,7 @@ begin
     StartProviderBoundaryTiming('GetPatternProvider', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1267,7 +1267,7 @@ begin
     StartProviderBoundaryTiming('GetPropertyValue', lStopwatch, lMetricsEnabled);
     try
       aRetVal := Unassigned;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1298,7 +1298,7 @@ begin
   try
     StartProviderBoundaryTiming('GetRuntimeId', lStopwatch, lMetricsEnabled);
     try
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1354,7 +1354,7 @@ begin
     StartProviderBoundaryTiming('Navigate', lStopwatch, lMetricsEnabled);
     try
       aRetVal := nil;
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1378,7 +1378,7 @@ begin
             if not lParent.CanUsePreparedSiblingNavigation(Self) then
             begin
               lParent.PrepareChildrenForNavigation;
-              if fDisconnected or (fParent <> lParent) then
+              if IsDisconnected or (fParent <> lParent) then
               begin
                 Exit(S_OK);
               end;
@@ -1398,7 +1398,7 @@ begin
             if not lParent.CanUsePreparedSiblingNavigation(Self) then
             begin
               lParent.PrepareChildrenForNavigation;
-              if fDisconnected or (fParent <> lParent) then
+              if IsDisconnected or (fParent <> lParent) then
               begin
                 Exit(S_OK);
               end;
@@ -1767,7 +1767,7 @@ begin
   try
     StartProviderBoundaryTiming('SetFocus', lStopwatch, lMetricsEnabled);
     try
-      if fDisconnected then
+      if IsDisconnected then
       begin
         Exit(UIA_E_ELEMENTNOTAVAILABLE);
       end;
@@ -1790,7 +1790,7 @@ var
   lValue: OleVariant;
 begin
   Result := False;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit;
   end;
@@ -2080,7 +2080,7 @@ var
   lValue: OleVariant;
 begin
   aValue := Unassigned;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(False);
   end;

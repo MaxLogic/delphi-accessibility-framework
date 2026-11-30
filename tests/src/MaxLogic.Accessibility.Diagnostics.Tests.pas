@@ -43,6 +43,11 @@ type
   [TestFixture]
   [Category('ListBoxPerformance')]
   TAccessibilityListBoxPerformanceTests = class
+  private
+    fCheckClickCount: Integer;
+    fClickCount: Integer;
+    procedure RecordCheckClick(aSender: TObject);
+    procedure RecordClick(aSender: TObject);
   public
     [TestCase('List box', 'False')]
     [TestCase('Check list box', 'True')]
@@ -64,6 +69,27 @@ type
     procedure ListBoxMaintenanceIsSafeAfterFormDestruction(aUninstallFirst: Boolean);
     [Test]
     procedure CheckListBoxRapidFocusMovementUsesNativeHwndSpeechPath;
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListBoxFragmentsExposeLiveStateOutsideNativeNavigation;
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListBoxSpacePublishesOnlyTheChangedFragmentState;
+    [Category('ListBoxPerformance,A11Y201')]
+    [TestCase('Single selection', 'False,False')]
+    [TestCase('Multiple selection', 'True,False')]
+    [TestCase('Extended selection', 'True,True')]
+    procedure CheckListTogglePreservesSelection(aMultiSelect, aExtendedSelect: Boolean);
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListItemEnabledAgreesWithToggle;
+    [Category('ListBoxPerformance,A11Y201')]
+    [TestCase('Delete the retained item', 'delete')]
+    [TestCase('Insert an equal caption before the item', 'insert')]
+    [TestCase('Move the item', 'move')]
+    [TestCase('Clear and refill with equal captions', 'clear')]
+    [TestCase('Sort the list', 'sort')]
+    procedure CheckListOldToggleCannotAddressAnotherItem(const aMutation: string);
     [Test]
     procedure ListBoxPreparationScalesWithVisibleRows;
     [Test]
@@ -152,15 +178,20 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SyncObjs,
-  System.SysUtils, Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.CheckLst, Vcl.Controls, Vcl.Forms,
+  System.SysUtils, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
+  Vcl.CheckLst, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms,
   Vcl.Grids,
   Vcl.StdCtrls, AdvGrid,
   MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
+  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
 type
+  TChecklistTestAccess = class(TCheckListBox);
+
   IListBoxPerformanceTestUiaApi = interface(IAccessibilityUiaApi)
     ['{BA3E7D6F-95C8-4C63-B132-46A234EAD7B3}']
     function LastNotificationProcessing: NotificationProcessing;
@@ -171,10 +202,14 @@ type
 
   TListBoxPerformanceTestUiaApi = class(TInterfacedObject, IListBoxPerformanceTestUiaApi)
   private
+    fAutomationEventCalls: Integer;
     fLastNotificationProcessing: NotificationProcessing;
     fLastNotificationText: string;
     fRawElementProviderReturns: Integer;
     fPropertyChangedCalls: TDictionary<PROPERTYID, Integer>;
+    fToggleChangeTarget: Pointer;
+    fToggleNewState: Integer;
+    fToggleOldState: Integer;
   public
     constructor Create;
     destructor Destroy; override;
@@ -1289,6 +1324,7 @@ end;
 function TListBoxPerformanceTestUiaApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
+  Inc(fAutomationEventCalls);
   Result := S_OK;
 end;
 
@@ -1296,6 +1332,12 @@ function TListBoxPerformanceTestUiaApi.RaiseAutomationPropertyChanged(const aPro
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
 begin
   fPropertyChangedCalls.AddOrSetValue(aPropertyId, PropertyChangedCalls(aPropertyId) + 1);
+  if aPropertyId = UIA_ToggleToggleStatePropertyId then
+  begin
+    fToggleChangeTarget := Pointer(aProvider);
+    fToggleOldState := Integer(aOldValue);
+    fToggleNewState := Integer(aNewValue);
+  end;
   Result := S_OK;
 end;
 
@@ -2192,6 +2234,312 @@ begin
       'TMS AdvStringGrid next-sibling navigation should reuse the prepared visible cell snapshot.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListBoxFragmentsExposeLiveStateOutsideNativeNavigation;
+const
+  cStates: array[0..2] of ToggleState = (ToggleState_Off, ToggleState_On, ToggleState_Indeterminate);
+  cMsaaStates: array[0..2] of Integer = (0, STATE_SYSTEM_CHECKED, STATE_SYSTEM_MIXED);
+var
+  i: Integer;
+  lAccessible: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lListProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IAccessibilityProviderNode;
+  lState: ToggleState;
+  lToggle: IToggleProvider;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.AllowGrayed := True;
+    lList.Items.Add('Unchecked');
+    lList.Items.Add('Checked');
+    lList.Items.Add('Grayed');
+    lList.Items.Add('Heading');
+    lList.State[1] := cbChecked;
+    lList.State[2] := cbGrayed;
+    lList.Header[3] := True;
+    lList.ItemIndex := 0;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lListProvider));
+    Assert.IsTrue(Supports(lListProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    for i := Low(cStates) to High(cStates) do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(i, lItem));
+      Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+      Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle), 'Checklist items expose their state as Toggle.');
+      Assert.AreEqual<HRESULT>(S_OK, lToggle.Get_ToggleState(lState));
+      Assert.AreEqual<Integer>(Integer(cStates[i]), Integer(lState));
+      Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_ToggleToggleStatePropertyId, lValue));
+      Assert.AreEqual<Integer>(Integer(cStates[i]), Integer(lValue));
+      lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lValue));
+      Assert.AreEqual<Integer>(cMsaaStates[i], Integer(lValue) and (STATE_SYSTEM_CHECKED or STATE_SYSTEM_MIXED));
+    end;
+
+    lList.ItemEnabled[2] := False;
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTENABLED, lToggle.Toggle);
+    Assert.AreEqual<Integer>(Ord(cbGrayed), Ord(lList.State[2]));
+    lList.ItemEnabled[2] := True;
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    Assert.AreEqual<Integer>(0, lList.ItemIndex, 'Toggling preserves the current selection.');
+    Assert.AreEqual<Integer>(Ord(cbChecked), Ord(lList.State[2]));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(3, lItem));
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+    Assert.IsNull(lPattern, 'Checklist headers are not checkable items.');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListBoxSpacePublishesOnlyTheChangedFragmentState;
+var
+  lApi: IListBoxPerformanceTestUiaApi;
+  lApiObject: TListBoxPerformanceTestUiaApi;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lDone: Boolean;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lListProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IRawElementProviderSimple;
+  lToggle: IToggleProvider;
+begin
+  ResetManager;
+  lApiObject := TListBoxPerformanceTestUiaApi.Create;
+  lApi := lApiObject;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.AllowGrayed := True;
+    lList.Items.Add('First');
+    lList.Items.Add('Second');
+    lList.ItemIndex := 0;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lListProvider));
+    Assert.IsTrue(Supports(lListProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+
+    lList.Perform(WM_CHAR, Ord(' '), 0);
+    Assert.AreEqual<Integer>(Ord(cbGrayed), Ord(lList.State[0]));
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    Assert.IsTrue(lApiObject.fToggleChangeTarget = Pointer(lItem));
+    Assert.AreEqual<Integer>(Integer(ToggleState_Off), lApiObject.fToggleOldState);
+    Assert.AreEqual<Integer>(Integer(ToggleState_Indeterminate), lApiObject.fToggleNewState);
+    lList.ItemEnabled[0] := False;
+    lList.Perform(WM_CHAR, Ord(' '), 0);
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    Assert.AreEqual(1, lList.ItemIndex);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+
+    lList.ItemEnabled[0] := True;
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle));
+    lApiObject.fAutomationEventCalls := 0;
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    Assert.AreEqual(1, lList.ItemIndex);
+    Assert.AreEqual(0, lApiObject.fAutomationEventCalls);
+    Assert.AreEqual(2, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    Assert.IsTrue(lApiObject.fToggleChangeTarget = Pointer(lItem));
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.RecordCheckClick(aSender: TObject);
+begin
+  Inc(fCheckClickCount);
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.RecordClick(aSender: TObject);
+begin
+  Inc(fClickCount);
+end;
+
+function CheckListItemAt(const aRoot: IAccessibilityProviderNode; aList: TCheckListBox;
+  aIndex: Integer; out aItem: IRawElementProviderSimple): IToggleProvider;
+var
+  lAccess: IAccessibilityProviderChildAccess;
+  lList: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+begin
+  Assert.IsTrue(Supports(aRoot, IAccessibilityVclProviderLookup, lLookup));
+  Assert.IsTrue(lLookup.TryFindProviderForControl(aList, lList));
+  Assert.IsTrue(Supports(lList, IAccessibilityProviderChildAccess, lAccess));
+  Assert.AreEqual<HRESULT>(S_OK, lAccess.DirectChildAt(aIndex, aItem));
+  Assert.AreEqual<HRESULT>(S_OK, aItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+  Assert.IsTrue(Supports(lPattern, IToggleProvider, Result));
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListTogglePreservesSelection(aMultiSelect,
+  aExtendedSelect: Boolean);
+var
+  lCheckClicks, lClicks: Integer;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lRoot: IAccessibilityProviderNode;
+  lToggle: IToggleProvider;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.MultiSelect := aMultiSelect;
+    TChecklistTestAccess(lList).ExtendedSelect := aExtendedSelect;
+    lList.AllowGrayed := True;
+    lList.Items.Add('Current selection');
+    lList.Items.Add('Check target');
+    lList.ItemIndex := 0;
+    lList.Selected[0] := True;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 1, lItem);
+    fCheckClickCount := 0;
+    fClickCount := 0;
+    lList.OnClickCheck := RecordCheckClick;
+    lList.OnClick := RecordClick;
+
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    lCheckClicks := fCheckClickCount;
+    lClicks := fClickCount;
+    Assert.AreEqual(1, lCheckClicks);
+    Assert.AreEqual(0, lClicks);
+    Assert.AreEqual(0, lList.ItemIndex);
+    Assert.IsTrue(lList.Selected[0]);
+    Assert.IsFalse(lList.Selected[1]);
+    Assert.AreEqual(Ord(cbUnchecked), Ord(lList.State[0]));
+    Assert.AreEqual(Ord(cbGrayed), Ord(lList.State[1]));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListItemEnabledAgreesWithToggle;
+var
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lPanel: TPanel;
+  lRoot: IAccessibilityProviderNode;
+  lToggle: IToggleProvider;
+
+  procedure AssertDisabled;
+  var
+    lValue: OleVariant;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_IsEnabledPropertyId, lValue));
+    Assert.IsFalse(Boolean(lValue));
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTENABLED, lToggle.Toggle);
+    Assert.AreEqual(Ord(cbUnchecked), Ord(lList.State[0]));
+  end;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Align := alClient;
+    lList := TCheckListBox.Create(lPanel);
+    lList.Parent := lPanel;
+    lList.Align := alClient;
+    lList.Items.Add('Check target');
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 0, lItem);
+
+    lPanel.Enabled := False;
+    AssertDisabled;
+    lPanel.Enabled := True;
+    lList.Enabled := False;
+    AssertDisabled;
+    lList.Enabled := True;
+    lList.ItemEnabled[0] := False;
+    AssertDisabled;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListOldToggleCannotAddressAnotherItem(const aMutation: string);
+var
+  i: Integer;
+  lForm: TForm;
+  lItem, lNewItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lNewToggle, lToggle: IToggleProvider;
+  lRoot: IAccessibilityProviderNode;
+  lState: ToggleState;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.Items.Add('Zulu');
+    lList.Items.Add('Duplicate');
+    lList.Items.Add('Duplicate');
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 1, lItem);
+
+    if aMutation = 'delete' then
+    begin
+      lList.Items.Delete(1);
+    end else if aMutation = 'insert' then
+    begin
+      lList.Items.Insert(1, 'Duplicate');
+    end else if aMutation = 'move' then
+    begin
+      lList.Items.Move(1, 0);
+    end else if aMutation = 'clear' then
+    begin
+      lList.Items.Clear;
+      lList.Items.Add('Zulu');
+      lList.Items.Add('Duplicate');
+      lList.Items.Add('Duplicate');
+    end else begin
+      lList.Sorted := True;
+    end;
+
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Get_ToggleState(lState));
+    lNewToggle := CheckListItemAt(lRoot, lList, 1, lNewItem);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
+    Assert.AreEqual<HRESULT>(S_OK, lNewToggle.Toggle);
+    for i := 0 to Pred(lList.Items.Count) do
+    begin
+      Assert.AreEqual(i = 1, lList.Checked[i]);
+    end;
+  finally
+    lForm.Free;
   end;
 end;
 

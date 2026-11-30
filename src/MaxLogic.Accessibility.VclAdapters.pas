@@ -41,6 +41,11 @@ type
     procedure StartSelectionTracking;
   end;
 
+  IAccessibilityCheckListStatePublisher = interface
+    ['{9BD451E9-9DCD-494D-9484-A355020128CC}']
+    procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
+  end;
+
   TAccessibilityVclAdapters = record
   public
     class function ControlActionIsReachable(aControl: TControl): Boolean; static;
@@ -124,8 +129,9 @@ implementation
 
 uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
-  System.TypInfo, System.Variants, Winapi.Messages, Winapi.Windows, Vcl.Buttons,
-  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
+  System.TypInfo, System.Variants,
+  Winapi.CommCtrl, Winapi.Messages, Winapi.Windows,
+  Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
 type
@@ -136,6 +142,7 @@ type
   end;
 
   TAccessibilityVclCheckBoxAccess = class(TCustomCheckBox);
+  TAccessibilityVclCheckListAccess = class(TCustomCheckListBox);
   TAccessibilityVclControlAccess = class(TControl);
   TAccessibilityListBoxAccess = class(TCustomListBox);
   TAccessibilityStringGridAccess = class(TStringGrid);
@@ -390,13 +397,32 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityListBoxProvider = class(TAccessibilityVclControlProvider, IRawElementProviderFragmentRoot,
-    ISelectionProvider, IAccessibilityListBoxSelectionTracker)
+  TAccessibilityCheckListItemProvider = class(TAccessibilityListBoxItemProvider, IToggleProvider)
   private
+    fRevision: Integer;
+    function CheckList: TCustomCheckListBox;
+    function CanToggle(aList: TCustomCheckListBox): Boolean;
+  protected
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+    function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+  public
+    constructor Create(aOwner: TAccessibilityListBoxProvider; aIndex: Integer; const aRawText, aCleanText: string);
+    function Get_ToggleState(out aRetVal: ToggleState): HResult; stdcall;
+    function IsDisconnected: Boolean; override;
+    function Toggle: HResult; stdcall;
+  end;
+
+  TAccessibilityListBoxProvider = class(TAccessibilityVclControlProvider, IRawElementProviderFragmentRoot,
+    ISelectionProvider, IAccessibilityListBoxSelectionTracker, IAccessibilityCheckListStatePublisher)
+  private
+    fCheckListMutationDepth: Integer;
+    fCheckListRevision: Integer;
+    fCheckListWindow: HWND;
     fItemIndexes: TList<Integer>;
     fItems: TDictionary<Integer, IAccessibilityProviderNode>;
     fItemRawTexts: TDictionary<Integer, string>;
     fListBox: TCustomListBox;
+    fPreparedCheckListRevision: Integer;
     fPreparedClientHeight: Integer;
     fPreparedClientWidth: Integer;
     fPreparedFirstVisibleIndex: Integer;
@@ -421,6 +447,7 @@ type
     function CreateSelectionArrayForSelectedIndexes(const aSelectedIndexes: TArray<Integer>;
       out aProviderCount: Integer): PSafeArray;
     function CreateSingleSelection(out aItemProbeCount: Integer; out aProviderCount: Integer): PSafeArray;
+    function EnsureCheckListWindow: Boolean;
     function EnsureItemProvider(aIndex: Integer): IAccessibilityProviderNode;
     procedure ItemSelectionChanged(aIndex: Integer; aSelected: Boolean);
     function ItemProvider(aIndex: Integer): IAccessibilityProviderNode;
@@ -455,6 +482,7 @@ type
     function GetSelection(out aRetVal: PSafeArray): HResult; stdcall;
     procedure SelectionMayHaveChanged;
     procedure StartSelectionTracking;
+    procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
   end;
 
   TAccessibilityStatusBarProvider = class(TAccessibilityVclOwnedProvider, IAccessibilityVclControlProviderInfo)
@@ -4907,6 +4935,147 @@ begin
   end;
 end;
 
+constructor TAccessibilityCheckListItemProvider.Create(aOwner: TAccessibilityListBoxProvider;
+  aIndex: Integer; const aRawText, aCleanText: string);
+begin
+  fRevision := aOwner.fCheckListRevision;
+  inherited Create(aOwner, aOwner.fListBox, aIndex, [aOwner.fProviderRuntimeId, aIndex, fRevision],
+    aOwner.fUiaApi, aRawText, aCleanText);
+end;
+
+function TAccessibilityCheckListItemProvider.CanToggle(aList: TCustomCheckListBox): Boolean;
+begin
+  Result := aList.ItemEnabled[fIndex] and TAccessibilityVclAdapters.ControlActionIsReachable(aList);
+end;
+
+function TAccessibilityCheckListItemProvider.IsDisconnected: Boolean;
+begin
+  Result := inherited IsDisconnected or (fOwner.fCheckListWindow = 0) or
+    (fOwner.fCheckListMutationDepth <> 0) or (fRevision <> fOwner.fCheckListRevision);
+end;
+
+function TAccessibilityCheckListItemProvider.CheckList: TCustomCheckListBox;
+var
+  lList: TCustomCheckListBox;
+begin
+  Result := nil;
+  if IsDisconnected or not (fListBox is TCustomCheckListBox) or not fListBox.HandleAllocated or
+    not ListBoxItemIndexExists(fListBox, fIndex) then
+  begin
+    Exit;
+  end;
+
+  lList := fListBox as TCustomCheckListBox;
+  if not lList.Header[fIndex] then
+  begin
+    Result := lList;
+  end;
+end;
+
+function TAccessibilityCheckListItemProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if (aPatternId = UIA_TogglePatternId) and (CheckList <> nil) then
+  begin
+    Exit(Self as IToggleProvider);
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityCheckListItemProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
+  out aValue: OleVariant): Boolean;
+var
+  lList: TCustomCheckListBox;
+begin
+  if (aPropertyId = UIA_ToggleToggleStatePropertyId) or (aPropertyId = UIA_IsEnabledPropertyId) then
+  begin
+    lList := CheckList;
+    if lList <> nil then
+    begin
+      if aPropertyId = UIA_ToggleToggleStatePropertyId then
+      begin
+        aValue := Ord(lList.State[fIndex]);
+      end else begin
+        aValue := CanToggle(lList);
+      end;
+      Exit(True);
+    end;
+  end;
+  Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+end;
+
+function TAccessibilityCheckListItemProvider.Get_ToggleState(out aRetVal: ToggleState): HResult;
+var
+  lList: TCustomCheckListBox;
+begin
+  aRetVal := ToggleState_Off;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('CheckList Get_ToggleState');
+    lList := CheckList;
+    if lList = nil then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
+    aRetVal := ToggleState(Ord(lList.State[fIndex]));
+    Result := S_OK;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Get_ToggleState', ExceptObject);
+    aRetVal := ToggleState_Off;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+function TAccessibilityCheckListItemProvider.Toggle: HResult;
+var
+  lBefore, lAfter: TCheckBoxState;
+  lList: TCustomCheckListBox;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('CheckList Toggle');
+    lList := CheckList;
+    if lList = nil then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
+    if not CanToggle(lList) then
+    begin
+      Exit(UIA_E_ELEMENTNOTENABLED);
+    end;
+
+    // VCL's private ToggleClickCheck uses this cycle before calling the virtual ClickCheck.
+    // Its keyboard entry point uses ItemIndex, which would change the selection here.
+    lBefore := lList.State[fIndex];
+    case lBefore of
+      cbChecked: lAfter := cbUnchecked;
+      cbGrayed: lAfter := cbChecked;
+    else
+      if lList.AllowGrayed then
+      begin
+        lAfter := cbGrayed;
+      end else begin
+        lAfter := cbChecked;
+      end;
+    end;
+    lList.State[fIndex] := lAfter;
+    TAccessibilityVclCheckListAccess(lList).ClickCheck;
+
+    // The application callback can mutate the list or undo the change.
+    lList := CheckList;
+    if lList <> nil then
+    begin
+      lAfter := lList.State[fIndex];
+      if lAfter <> lBefore then
+      begin
+        TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(RawElementProvider, //PALOFF WARN44 notification result is non-actionable
+          UIA_ToggleToggleStatePropertyId, Ord(lBefore), Ord(lAfter), fOwner.fUiaApi);
+      end;
+    end;
+    Result := S_OK;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Toggle', ExceptObject);
+    Result := E_UNEXPECTED;
+  end;
+end;
+
 function TAccessibilityListBoxItemProvider.Get_IsSelected(out aRetVal: BOOL): HResult;
 begin
   try
@@ -5024,6 +5193,64 @@ begin
   Result := S_OK;
 end;
 
+function CheckListWindowProc(aWindow: HWND; aMsg: UINT; aWParam: WPARAM; aLParam: LPARAM;
+  aSubclassId: UINT_PTR; aRefData: DWORD_PTR): LRESULT; stdcall;
+var
+  lKeepAlive: IAccessibilityProviderNode;
+  lOwner: TAccessibilityListBoxProvider;
+begin
+  case aMsg of
+    WM_NCDESTROY:
+      begin
+        lOwner := TAccessibilityListBoxProvider(Pointer(aRefData));
+        lOwner.fCheckListWindow := 0;
+        Inc(lOwner.fCheckListRevision);
+        RemoveWindowSubclass(aWindow, CheckListWindowProc, aSubclassId); //PALOFF WARN44 the window is being destroyed
+      end;
+    LB_ADDSTRING, LB_INSERTSTRING, LB_DELETESTRING, LB_RESETCONTENT, LB_SETCOUNT, LB_DIR, LB_ADDFILE:
+      begin
+        lOwner := TAccessibilityListBoxProvider(Pointer(aRefData));
+        lKeepAlive := lOwner as IAccessibilityProviderNode;
+        Inc(lOwner.fCheckListRevision);
+        Inc(lOwner.fCheckListMutationDepth);
+        try
+          Exit(DefSubclassProc(aWindow, aMsg, aWParam, aLParam));
+        finally
+          Dec(lOwner.fCheckListMutationDepth);
+          lKeepAlive := nil;
+        end;
+      end;
+  end;
+  Result := DefSubclassProc(aWindow, aMsg, aWParam, aLParam);
+end;
+
+function TAccessibilityListBoxProvider.EnsureCheckListWindow: Boolean;
+var
+  lCommonControls: TInitCommonControlsEx;
+  lWindow: HWND;
+begin
+  if not fListBox.HandleAllocated or (fCheckListMutationDepth <> 0) then
+  begin
+    Exit(False);
+  end;
+
+  // Install only when a checklist item fragment is requested. The subclass
+  // observes structural messages and forwards native navigation untouched.
+  lWindow := fListBox.Handle;
+  if fCheckListWindow = lWindow then
+  begin
+    Exit(True);
+  end;
+  lCommonControls.dwSize := SizeOf(lCommonControls);
+  lCommonControls.dwICC := ICC_STANDARD_CLASSES;
+  InitCommonControlsEx(lCommonControls); //PALOFF WARN44 initializes the VCL binding for window subclassing
+  Result := SetWindowSubclass(lWindow, CheckListWindowProc, UINT_PTR(Self), DWORD_PTR(Self));
+  if Result then
+  begin
+    fCheckListWindow := lWindow;
+  end;
+end;
+
 constructor TAccessibilityListBoxProvider.Create(aListBox: TCustomListBox; aRuntimeId: Integer;
   const aName: string; const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
@@ -5087,7 +5314,8 @@ end;
 
 function TAccessibilityListBoxProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
-  Result := fPreparedValid and (fListBox <> nil) and (fPreparedHandle = fListBox.Handle) and
+  Result := fPreparedValid and (fPreparedCheckListRevision = fCheckListRevision) and
+    (fListBox <> nil) and (fPreparedHandle = fListBox.Handle) and
     (fPreparedItemCount = fListBox.Items.Count) and (fPreparedTopIndex = fListBox.TopIndex) and
     (fPreparedClientWidth = fListBox.ClientWidth) and (fPreparedClientHeight = fListBox.ClientHeight);
   if Result and not ListBoxUsesUniformItemHeight(fListBox) then
@@ -5250,6 +5478,10 @@ end;
 
 destructor TAccessibilityListBoxProvider.Destroy;
 begin
+  if fCheckListWindow <> 0 then
+  begin
+    RemoveWindowSubclass(fCheckListWindow, CheckListWindowProc, UINT_PTR(Self)); //PALOFF WARN44 the provider is being destroyed
+  end;
   fSelectedIndexes.Free;
   fItemIndexes.Free;
   fItems.Free;
@@ -5324,9 +5556,18 @@ begin
     Exit;
   end;
 
+  if (fListBox is TCustomCheckListBox) and not EnsureCheckListWindow then
+  begin
+    Exit;
+  end;
+  if fItems.TryGetValue(aIndex, Result) and Result.IsDisconnected then
+  begin
+    RemoveItemProvider(aIndex, Result, True);
+    Result := nil;
+  end;
+
   lRawText := ListBoxRawItemText(fListBox, aIndex);
   lCreated := False;
-  Result := ItemProvider(aIndex);
   if Result <> nil then
   begin
     if fItemRawTexts.TryGetValue(aIndex, lCachedRawText) and (lCachedRawText = lRawText) then
@@ -5361,11 +5602,33 @@ begin
   if Result = nil then
   begin
     lCreated := True;
-    Result := TAccessibilityListBoxItemProvider.Create(Self, fListBox, aIndex, [fProviderRuntimeId, aIndex], fUiaApi,
-      lRawText, lCleanText) as IAccessibilityProviderNode;
+    if fListBox is TCustomCheckListBox then
+    begin
+      Result := TAccessibilityCheckListItemProvider.Create(Self, aIndex, lRawText, lCleanText) as
+        IAccessibilityProviderNode;
+    end else begin
+      Result := TAccessibilityListBoxItemProvider.Create(Self, fListBox, aIndex, [fProviderRuntimeId, aIndex],
+        fUiaApi, lRawText, lCleanText) as IAccessibilityProviderNode;
+    end;
     AddItemProvider(aIndex, lRawText, Result);
   end;
   TAccessibilityDiagnostics.RecordListBoxEnsureItemProvider(lCreated);
+end;
+
+procedure TAccessibilityListBoxProvider.PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
+var
+  lItem: IAccessibilityProviderNode;
+begin
+  if IsDisconnected or not (fListBox is TCustomCheckListBox) or not fListBox.HandleAllocated then
+  begin
+    Exit;
+  end;
+  lItem := EnsureItemProvider(aIndex);
+  if lItem <> nil then
+  begin
+    TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(lItem.RawElementProvider, UIA_ToggleToggleStatePropertyId,
+      Ord(aOldState), Ord(aNewState), fUiaApi); //PALOFF WARN44 notification result is non-actionable
+  end;
 end;
 
 function TAccessibilityListBoxProvider.GetFocus(out aRetVal: IRawElementProviderFragment): HResult;
@@ -5712,6 +5975,7 @@ end;
 procedure TAccessibilityListBoxProvider.RememberChildrenPreparation(aFirstVisibleIndex: Integer;
   aLastVisibleIndex: Integer);
 begin
+  fPreparedCheckListRevision := fCheckListRevision;
   if fListBox = nil then
   begin
     fPreparedValid := False;

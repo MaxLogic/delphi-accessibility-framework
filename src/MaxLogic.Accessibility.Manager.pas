@@ -5244,7 +5244,8 @@ procedure TAccessibilityControlWindowHook.PublishRecreatedHostedGridFocus;
 var
   lMarker: TAccessibilityInstalledFormMarker;
 begin
-  if fPassive or not TAccessibilityVclAdapters.WindowControlOwnsFocus(fControl) or
+  // The native editor publishes its own focus event. Only the grid HWND needs ours.
+  if fPassive or not fControl.HandleAllocated or (GetFocus <> fControl.Handle) or
     TAccessibilityGridSelectionEvents.IsPaused(fControl) then
   begin
     Exit;

@@ -44,9 +44,14 @@ type
   [Category('ListBoxPerformance')]
   TAccessibilityListBoxPerformanceTests = class
   public
-    [TestCase('List box', 'False')]
-    [TestCase('Check list box', 'True')]
-    procedure ListBoxNativeHwndNavigationDoesNotUseFrameworkNotificationPath(aCheckListBox: Boolean);
+    [TestCase('List box', 'False,0')]
+    [TestCase('Check list box', 'True,0')]
+    [TestCase('Linked list box label', 'False,1')]
+    [TestCase('Adjacent list box label', 'False,2')]
+    [TestCase('Linked check list box label', 'True,1')]
+    [TestCase('Adjacent check list box label', 'True,2')]
+    procedure ListBoxNativeHwndNavigationDoesNotUseFrameworkNotificationPath(aCheckListBox: Boolean;
+      aLabelMode: Integer);
     [TestCase('Timer after one navigation', 'False')]
     [TestCase('Posted maintenance during continuous navigation', 'True')]
     procedure ListBoxSilentChangesReconcileAfterProtectedIdle(aContinuous: Boolean);
@@ -2587,9 +2592,10 @@ begin
 end;
 
 procedure TAccessibilityListBoxPerformanceTests.ListBoxNativeHwndNavigationDoesNotUseFrameworkNotificationPath(
-  aCheckListBox: Boolean);
+  aCheckListBox: Boolean; aLabelMode: Integer);
 const
   cMsaaQueryCount = 100;
+  cLabelCaption = 'Client accounts';
 var
   i: Integer;
   lAccessible: IAccessible;
@@ -2608,6 +2614,7 @@ var
   lProviderMetrics: TAccessibilityProviderHotspotMetrics;
   lRawProviderReturns: Integer;
   lRole: OleVariant;
+  lName: WideString;
   lStopwatch: TStopwatch;
 begin
   ResetManager;
@@ -2631,6 +2638,19 @@ begin
     end;
     lListBox.Parent := lForm;
     lListBox.Top := 150;
+    if aLabelMode <> 0 then
+    begin
+      lLabel := TLabel.Create(lForm);
+      lLabel.Parent := lForm;
+      lLabel.Caption := cLabelCaption;
+      lLabel.AutoSize := False;
+      lLabel.SetBounds(lListBox.Left, lListBox.Top - lForm.ScaleValue(24),
+        lForm.ScaleValue(100), lForm.ScaleValue(16));
+      if aLabelMode = 1 then
+      begin
+        lLabel.FocusControl := lListBox;
+      end;
+    end;
     lListBox.Items.Add('Client 0001');
     lListBox.Items.Add('Client 0002');
     lListBox.Items.Add('Client 0003');
@@ -2664,6 +2684,11 @@ begin
         'OBJID_CLIENT must return the native listbox accessible object.');
     end;
     lStopwatch.Stop;
+    if aLabelMode <> 0 then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+      Assert.AreEqual(cLabelCaption, string(lName), 'Native label naming must be active before navigation.');
+    end;
     lMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
     lProviderMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.AreEqual(0, lMetrics.GetFocusCount, 'Native MSAA queries must not query framework list focus.');

@@ -9360,7 +9360,7 @@ var
     Assert.IsTrue(lGrid.HandleAllocated);
     Assert.AreNotEqual<HWND>(lOldHwnd, lGrid.Handle, 'This case must replace the grid window.');
     lFocusHwnd := GetFocus;
-    lExpectedCount := Ord((lFocusHwnd = lGrid.Handle) or IsChild(lGrid.Handle, lFocusHwnd));
+    lExpectedCount := Ord(lFocusHwnd = lGrid.Handle);
     lCount := 0;
     for lProvider in lEvents do
     begin
@@ -9654,9 +9654,25 @@ var
       lProvider: IRawElementProviderSimple;
       lResolved: IRawElementProviderFragment;
       lSlot: TGridSlot;
+      lValue: OleVariant;
     begin
       Application.ProcessMessages;
       lFocus := GetFocus;
+      if not aUseTms and (aTarget = gtForm) and (aTrigger = trOpenEditor) and
+        (aInitial in [ifOtherForm, ifNone]) then
+      begin
+        Assert.IsFalse(IsWindow(lEditorHwnd), 'Form recreation must retire the original editor.');
+        Assert.IsTrue(IsChild(lGrids[gsA].Handle, lFocus),
+          'VCL must restore keyboard focus to the replacement editor.');
+        Assert.AreEqual<NativeInt>(0, lEvents.Count, 'The native editor must receive focus without a framework event.');
+        Assert.AreEqual<LRESULT>(2468, SendMessage(lGrids[gsA].Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+        Assert.IsTrue(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lGridRoot));
+        Assert.AreEqual(S_OK, lGridRoot.GetFocus(lResolved));
+        Assert.AreEqual(cGridClass[aUseTms] + 'Cell', ProviderStringProperty(lResolved, UIA_ClassNamePropertyId));
+        Assert.AreEqual(S_OK, (lResolved as IRawElementProviderSimple).GetPropertyValue(
+          UIA_HasKeyboardFocusPropertyId, lValue));
+        Assert.IsTrue(Boolean(lValue));
+      end;
       lExpectedGrid := nil;
       for lSlot := Low(TGridSlot) to High(TGridSlot) do
       begin
@@ -9668,7 +9684,7 @@ var
         Assert.IsTrue(lGrid.HandleAllocated, 'The visible grid must have a live HWND.');
         Assert.AreEqual(lSlot in cReplaced[aTarget], lOld[lSlot] <> lGrid.Handle,
           'HWND replacement for grid ' + IntToStr(Ord(lSlot)));
-        if (lOld[lSlot] <> lGrid.Handle) and ((lFocus = lGrid.Handle) or IsChild(lGrid.Handle, lFocus)) then
+        if (lOld[lSlot] <> lGrid.Handle) and (lFocus = lGrid.Handle) then
         begin
           lExpectedGrid := lGrid;
         end;

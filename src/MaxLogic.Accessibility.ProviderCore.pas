@@ -2180,7 +2180,7 @@ end;
 function TAccessibilityProviderNode.TryGetValueText(out aValue: string): Boolean;
 var
   lPattern: IUnknown;
-  lStatus: HResult;
+  lPreviousFailures: NativeUInt;
   lValue: WideString;
   lValueProvider: IValueProvider;
 begin
@@ -2198,12 +2198,9 @@ begin
   end;
 
   lValue := '';
-  lStatus := lValueProvider.Get_Value(lValue);
-  if lStatus = E_UNEXPECTED then
-  begin
-    OleCheck(lStatus);
-  end;
-  Result := lStatus = S_OK;
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := TAccessibilityDiagnostics.ProviderCallSucceeded(lValueProvider.Get_Value(lValue), lPreviousFailures,
+    'Provider Get_Value', True);
   if Result then
   begin
     aValue := string(lValue);

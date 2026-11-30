@@ -1099,7 +1099,8 @@ end;
 function TAccessibilityAdvStringGridProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := False;
-  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not fGrid.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -1201,7 +1202,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -1335,11 +1336,13 @@ begin
     end;
 
     lPoint := Point(Integer(Round(aX)), Integer(Round(aY)));
-    lClientPoint := fGrid.ScreenToClient(lPoint);
-    if not ControlIsInActiveVisibleTree(fGrid) or not WindowUnderPointMatchesControl(fGrid, lPoint) then
+    if not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
+      not WindowUnderPointMatchesControl(fGrid, lPoint) then
     begin
       Exit(S_OK);
     end;
+
+    lClientPoint := fGrid.ScreenToClient(lPoint);
 
     if not PtInRect(Rect(0, 0, fGrid.ClientWidth, fGrid.ClientHeight), lClientPoint) then
     begin
@@ -1391,6 +1394,11 @@ var
   lCell: TPoint;
   lKey: Int64;
 begin
+  if (fGrid = nil) or not fGrid.HandleAllocated then
+  begin
+    Exit(nil);
+  end;
+
   lCell := NormalizedCell(aCol, aRow);
   lKey := CellKey(lCell.X, lCell.Y);
   Result := CellProvider(lCell.X, lCell.Y);
@@ -1928,7 +1936,8 @@ var
 begin
   aRect := TRect.Empty;
   Result := False;
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if (fGrid = nil) or not fGrid.HandleAllocated or (aCol < 0) or (aCol >= fGrid.ColCount) or
+    (aRow < 0) or (aRow >= fGrid.RowCount) then
   begin
     Exit;
   end;
@@ -2077,6 +2086,7 @@ var
   lFixedRowCount: Integer;
   lFirstScrollableCol: Integer;
   lFirstScrollableRow: Integer;
+  lGridHasWindow: Boolean;
   lGridIsVisible: Boolean;
   lKey: Int64;
   lKeysToRemove: TList<Int64>;
@@ -2093,7 +2103,8 @@ begin
     Exit;
   end;
 
-  lGridIsVisible := ControlIsInActiveVisibleTree(fGrid);
+  lGridHasWindow := fGrid.HandleAllocated;
+  lGridIsVisible := lGridHasWindow and ControlIsInActiveVisibleTree(fGrid);
   lCellProbeCount := 0;
   lCreatedCount := 0;
   lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
@@ -2106,7 +2117,7 @@ begin
   try
     for lPair in fCells do
     begin
-      if lPair.Value.IsDisconnected or (CellKeyCol(lPair.Key) < 0) or
+      if not lGridHasWindow or lPair.Value.IsDisconnected or (CellKeyCol(lPair.Key) < 0) or
         (CellKeyCol(lPair.Key) >= fGrid.ColCount) or (CellKeyRow(lPair.Key) < 0) or
         (CellKeyRow(lPair.Key) >= fGrid.RowCount) or
         (lGridIsVisible and not VisibleCellRect(CellKeyCol(lPair.Key), CellKeyRow(lPair.Key), lCellRect)) then
@@ -2195,7 +2206,8 @@ end;
 procedure TAccessibilityAdvStringGridProvider.RememberChildrenPreparation;
 begin
   fPreparedValid := False;
-  if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;

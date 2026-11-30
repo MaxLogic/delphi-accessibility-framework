@@ -708,6 +708,46 @@ begin
     (lChildAccess.DirectChildCount(aCount) = S_OK);
 end;
 
+function TryNavigateProvider(const aFragment: IRawElementProviderFragment; aDirection: NavigateDirection;
+  out aChild: IRawElementProviderFragment): Boolean;
+var
+  lPreviousFailures: NativeUInt;
+begin
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := TAccessibilityDiagnostics.ProviderCallSucceeded(aFragment.Navigate(aDirection, aChild),
+    lPreviousFailures, 'Manager Navigate');
+end;
+
+function TryReadProviderProperty(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
+  out aValue: OleVariant): Boolean;
+var
+  lPreviousFailures: NativeUInt;
+begin
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := TAccessibilityDiagnostics.ProviderCallSucceeded(aProvider.GetPropertyValue(aPropertyId, aValue),
+    lPreviousFailures, 'Manager GetPropertyValue');
+end;
+
+function TryReadProviderPattern(const aProvider: IRawElementProviderSimple; aPatternId: PATTERNID;
+  out aPattern: IUnknown): Boolean;
+var
+  lPreviousFailures: NativeUInt;
+begin
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := TAccessibilityDiagnostics.ProviderCallSucceeded(aProvider.GetPatternProvider(aPatternId, aPattern),
+    lPreviousFailures, 'Manager GetPatternProvider');
+end;
+
+function TryReadProviderFocus(const aRoot: IRawElementProviderFragmentRoot;
+  out aFocus: IRawElementProviderFragment): Boolean;
+var
+  lPreviousFailures: NativeUInt;
+begin
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := TAccessibilityDiagnostics.ProviderCallSucceeded(aRoot.GetFocus(aFocus),
+    lPreviousFailures, 'Manager GetFocus');
+end;
+
 function ProviderHasChildren(const aProvider: IRawElementProviderSimple): Boolean;
 var
   lChild: IRawElementProviderFragment;
@@ -722,7 +762,7 @@ begin
 
   if Supports(aProvider, IRawElementProviderFragment, lFragment) then
   begin
-    Result := (lFragment.Navigate(NavigateDirection_FirstChild, lChild) = S_OK) and (lChild <> nil);
+    Result := TryNavigateProvider(lFragment, NavigateDirection_FirstChild, lChild) and (lChild <> nil);
   end;
 end;
 
@@ -999,7 +1039,7 @@ begin
   end;
 
   lPattern := nil;
-  Result := (aProvider.GetPatternProvider(aPatternId, lPattern) = S_OK) and (lPattern <> nil);
+  Result := TryReadProviderPattern(aProvider, aPatternId, lPattern) and (lPattern <> nil);
 end;
 
 function ProvidersAreSame(const aLeft: IRawElementProviderSimple;
@@ -1022,6 +1062,7 @@ function TryGetProviderBounds(const aProvider: IRawElementProviderSimple; out aB
 var
   lFragment: IRawElementProviderFragment;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
+  lPreviousFailures: NativeUInt;
 begin
   aBounds := Default(UiaRect);
   if Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess) and
@@ -1030,8 +1071,10 @@ begin
     Exit((aBounds.Width > 0) and (aBounds.Height > 0));
   end;
 
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
   Result := Supports(aProvider, IRawElementProviderFragment, lFragment) and
-    (lFragment.Get_BoundingRectangle(aBounds) = S_OK) and (aBounds.Width > 0) and (aBounds.Height > 0);
+    TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Get_BoundingRectangle(aBounds),
+      lPreviousFailures, 'Manager Get_BoundingRectangle') and (aBounds.Width > 0) and (aBounds.Height > 0);
 end;
 
 procedure UpdateHoverLeafCache(const aProvider: IRawElementProviderSimple; var aHasLeafBounds: Boolean;
@@ -1086,7 +1129,7 @@ begin
     Exit;
   end;
 
-  if aProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue) = S_OK then
+  if TryReadProviderProperty(aProvider, UIA_HelpTextPropertyId, lValue) then
   begin
     Result := string(lValue);
   end;
@@ -1109,7 +1152,7 @@ begin
     Exit;
   end;
 
-  if aProvider.GetPropertyValue(UIA_NamePropertyId, lValue) = S_OK then
+  if TryReadProviderProperty(aProvider, UIA_NamePropertyId, lValue) then
   begin
     Result := string(lValue);
   end;
@@ -1132,7 +1175,7 @@ begin
     Exit;
   end;
 
-  if aProvider.GetPropertyValue(UIA_ControlTypePropertyId, lValue) = S_OK then
+  if TryReadProviderProperty(aProvider, UIA_ControlTypePropertyId, lValue) then
   begin
     Result := Integer(lValue);
   end;
@@ -1154,7 +1197,7 @@ begin
     Exit(lNativeWindow.NativeWindowHandle);
   end;
 
-  if (aProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue) = S_OK) and not VarIsEmpty(lValue) and
+  if TryReadProviderProperty(aProvider, UIA_NativeWindowHandlePropertyId, lValue) and not VarIsEmpty(lValue) and
     not VarIsNull(lValue) then
   begin
     Result := HWND(NativeInt(lValue));
@@ -1200,7 +1243,7 @@ begin
     Exit(HWND(lNativeWindowHandle) = aHwnd);
   end;
 
-  if aProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue) <> S_OK then
+  if not TryReadProviderProperty(aProvider, UIA_NativeWindowHandlePropertyId, lValue) then
   begin
     Exit;
   end;
@@ -1234,6 +1277,7 @@ function ProviderValueText(const aProvider: IRawElementProviderSimple): string;
 var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
   lValue: WideString;
   lValueProvider: IValueProvider;
 begin
@@ -1257,14 +1301,16 @@ begin
   end;
 
   lPattern := nil;
-  if (aProvider.GetPatternProvider(UIA_ValuePatternId, lPattern) <> S_OK) or
+  if (not TryReadProviderPattern(aProvider, UIA_ValuePatternId, lPattern)) or
     not Supports(lPattern, IValueProvider, lValueProvider) then
   begin
     Exit;
   end;
 
   lValue := '';
-  if lValueProvider.Get_Value(lValue) = S_OK then
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if TAccessibilityDiagnostics.ProviderCallSucceeded(lValueProvider.Get_Value(lValue), lPreviousFailures,
+    'Manager Get_Value') then
   begin
     Result := string(lValue);
   end;
@@ -1648,7 +1694,7 @@ begin
     Exit;
   end;
 
-  if lFragment.Navigate(NavigateDirection_FirstChild, lChild) <> S_OK then
+  if not TryNavigateProvider(lFragment, NavigateDirection_FirstChild, lChild) then
   begin
     Exit;
   end;
@@ -1663,7 +1709,7 @@ begin
     end;
 
     lNextChild := nil;
-    if lChild.Navigate(NavigateDirection_NextSibling, lNextChild) <> S_OK then
+    if not TryNavigateProvider(lChild, NavigateDirection_NextSibling, lNextChild) then
     begin
       Exit;
     end;
@@ -1679,6 +1725,7 @@ var
   lCanProbeToggle: Boolean;
   lIsSelected: BOOL;
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
   lPropertyValue: Integer;
   lSelectionItem: ISelectionItemProvider;
   lToggle: IToggleProvider;
@@ -1718,22 +1765,31 @@ begin
   end;
 
   lPattern := nil;
-  if lCanProbeToggle and (aProvider.GetPatternProvider(UIA_TogglePatternId, lPattern) = S_OK) and
-    Supports(lPattern, IToggleProvider, lToggle) and (lToggle.Get_ToggleState(lToggleState) = S_OK) then
+  if lCanProbeToggle and TryReadProviderPattern(aProvider, UIA_TogglePatternId, lPattern) and
+    Supports(lPattern, IToggleProvider, lToggle) then
   begin
-    aState.Kind := pskToggle;
-    aState.ToggleState := lToggleState;
-    Exit(True);
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if TAccessibilityDiagnostics.ProviderCallSucceeded(lToggle.Get_ToggleState(lToggleState), lPreviousFailures,
+      'Manager Get_ToggleState') then
+    begin
+      aState.Kind := pskToggle;
+      aState.ToggleState := lToggleState;
+      Exit(True);
+    end;
   end;
 
   lPattern := nil;
-  if lCanProbeSelectionItem and (aProvider.GetPatternProvider(UIA_SelectionItemPatternId, lPattern) = S_OK) and
-    Supports(lPattern, ISelectionItemProvider, lSelectionItem) and (lSelectionItem.Get_IsSelected(lIsSelected) = S_OK)
-  then
+  if lCanProbeSelectionItem and TryReadProviderPattern(aProvider, UIA_SelectionItemPatternId, lPattern) and
+    Supports(lPattern, ISelectionItemProvider, lSelectionItem) then
   begin
-    aState.Kind := pskSelectionItem;
-    aState.IsSelected := lIsSelected;
-    Exit(True);
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if TAccessibilityDiagnostics.ProviderCallSucceeded(lSelectionItem.Get_IsSelected(lIsSelected), lPreviousFailures,
+      'Manager Get_IsSelected') then
+    begin
+      aState.Kind := pskSelectionItem;
+      aState.IsSelected := lIsSelected;
+      Exit(True);
+    end;
   end;
 end;
 
@@ -1891,6 +1947,7 @@ function TryResolveHoverProvider(aControl: TWinControl; const aProvider: IRawEle
   const aPoints: THoverPoints; out aResolution: THoverResolution): Boolean;
 var
   lHit: IRawElementProviderFragment;
+  lPreviousFailures: NativeUInt;
   lRoot: IRawElementProviderFragmentRoot;
   lTargetControl: TControl;
 begin
@@ -1922,7 +1979,10 @@ begin
   end;
 
   lHit := nil;
-  if (lRoot.ElementProviderFromPoint(aPoints.Screen.X, aPoints.Screen.Y, lHit) <> S_OK) or (lHit = nil) or
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if not TAccessibilityDiagnostics.ProviderCallSucceeded(
+    lRoot.ElementProviderFromPoint(aPoints.Screen.X, aPoints.Screen.Y, lHit),
+    lPreviousFailures, 'Manager ElementProviderFromPoint') or (lHit = nil) or
     not Supports(lHit, IRawElementProviderSimple, aResolution.HitProvider) then
   begin
     CaptureHoverMiss(aControl, lTargetControl, aProvider, aPoints.Client, aResolution);
@@ -1962,7 +2022,7 @@ begin
     Exit;
   end;
 
-  if (lRoot.GetFocus(lFocus) <> S_OK) or (lFocus = nil) or not Supports(lFocus, IGridItemProvider, lCell) then
+  if not TryReadProviderFocus(lRoot, lFocus) or (lFocus = nil) or not Supports(lFocus, IGridItemProvider, lCell) then
   begin
     Exit;
   end;
@@ -3012,7 +3072,7 @@ begin
     Exit;
   end;
 
-  if lFragment.Navigate(NavigateDirection_FirstChild, lChild) <> S_OK then
+  if not TryNavigateProvider(lFragment, NavigateDirection_FirstChild, lChild) then
   begin
     Exit;
   end;
@@ -3026,7 +3086,7 @@ begin
     end;
 
     lNextChild := nil;
-    if lChild.Navigate(NavigateDirection_NextSibling, lNextChild) <> S_OK then
+    if not TryNavigateProvider(lChild, NavigateDirection_NextSibling, lNextChild) then
     begin
       Exit;
     end;
@@ -3236,7 +3296,7 @@ begin
   lHwnd := ProviderNativeWindowHandle(aProvider);
   if (lHwnd = 0) and Supports(aProvider, IRawElementProviderFragment, lFragment) then
   begin
-    while RuntimeSyncActive and (lFragment.Navigate(NavigateDirection_Parent, lParent) = S_OK) and
+    while RuntimeSyncActive and TryNavigateProvider(lFragment, NavigateDirection_Parent, lParent) and
       (lParent <> nil) and RuntimeSyncActive do
     begin
       if Supports(lParent, IRawElementProviderSimple, lParentProvider) then
@@ -4689,7 +4749,7 @@ begin
     lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName)) then
   begin
     if not Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) or
-      (lRoot.GetFocus(lFocus) <> S_OK) or not Supports(lFocus, IRawElementProviderSimple, lFocusProvider) then
+      not TryReadProviderFocus(lRoot, lFocus) or not Supports(lFocus, IRawElementProviderSimple, lFocusProvider) then
     begin
       if not fProviderIsHostedGrid or aSelectionChanged then
       begin

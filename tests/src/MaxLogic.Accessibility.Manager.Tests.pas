@@ -396,6 +396,9 @@ type
     [Category('AccessibilityManager,ProviderBoundaryFailures,ProviderBoundaryComFailures')]
     procedure FormGetObjectExceptionFallsBackAndKeepsBothRoutesUsable;
     [Test]
+    [Category('ProviderBoundaryFailures,ManagerProviderFailureReview')]
+    procedure RuntimeStateProbeLogsProviderFailureOnce;
+    [Test]
     [Category('AccessibilityManager,RuntimePropertySynchronization,RuntimeIdleReplacementAllowsReinstall')]
     procedure RuntimeIdleReplacementAllowsReinstall;
     [Test]
@@ -1343,10 +1346,12 @@ type
   private
     fBeforeForward: TProc;
     fCalls: Integer;
+    fGetObjectCalls: Integer;
     fPrior: TWndMethod;
   public
     procedure WindowProc(var aMessage: TMessage);
     property Calls: Integer read fCalls;
+    property GetObjectCalls: Integer read fGetObjectCalls;
     property Prior: TWndMethod read fPrior write fPrior;
   end;
 
@@ -1739,6 +1744,20 @@ type
     constructor Create(aControl: TControl; aRuntimeId: Integer; aControlTypeId: Integer; const aName: string;
       const aHelpText: string; const aApi: IAccessibilityUiaApi);
     function Control: TControl;
+  end;
+
+  TStateFailurePanelProvider = class(TTestVclControlProvider, IToggleProvider)
+  protected
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+  public
+    function Get_ToggleState(out aState: ToggleState): HResult; stdcall;
+    function Toggle: HResult; stdcall;
+  end;
+
+  TStateFailurePanelAdapter = class(TAdditionalPanelAdapter, IAccessibilityVclProviderAdapter)
+  public
+    function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
+      const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
   TVirtualHoverPanelAdapter = class(TInterfacedObject, IAccessibilityControlAdapter,
@@ -2414,6 +2433,10 @@ begin
     fBeforeForward;
   end;
   Inc(fCalls);
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    Inc(fGetObjectCalls);
+  end;
   if Assigned(fPrior) then
   begin
     fPrior(aMessage);
@@ -2821,6 +2844,34 @@ begin
   begin
     SetProperty(UIA_NativeWindowHandlePropertyId, Integer(lHwnd));
   end;
+end;
+
+function TStateFailurePanelProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if aPatternId = UIA_TogglePatternId then
+  begin
+    Exit(Self as IToggleProvider);
+  end;
+
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TStateFailurePanelProvider.Get_ToggleState(out aState: ToggleState): HResult;
+begin
+  aState := ToggleState_Off;
+  Result := E_UNEXPECTED;
+end;
+
+function TStateFailurePanelProvider.Toggle: HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
+function TStateFailurePanelAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer;
+  const aName: string; const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+begin
+  Result := TStateFailurePanelProvider.Create(aControl, aRuntimeId, UIA_PaneControlTypeId, aName, aHelpText, aApi) as
+    IAccessibilityProviderNode;
 end;
 
 function TVirtualHoverPanelAdapter.CreateInfo(aControl: TControl;
@@ -10594,10 +10645,10 @@ begin
         lRaised := True;
         raise EInvalidOperation.Create('Synthetic UIA window handout failure.');
       end);
-    lPriorCalls := lPrior.Calls;
+    lPriorCalls := lPrior.GetObjectCalls;
     lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
     Assert.IsTrue(lRaised);
-    Assert.IsTrue(lPrior.Calls > lPriorCalls, 'The previous WindowProc must receive the failed request.');
+    Assert.AreEqual(lPriorCalls + 1, lPrior.GetObjectCalls, 'The previous WindowProc must receive the failed request.');
     lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpUia, nil);
 
     Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId));
@@ -10608,6 +10659,46 @@ begin
     lForm.Free;
     lPrior.Free;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.RuntimeStateProbeLogsProviderFailureOnce;
+var
+  lFailures: Integer;
+  lForm: TForm;
+  lLogFile: string;
+  lPanel: TPanel;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  ResetManager;
+  lLogFile := TPath.GetTempFileName;
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.HandleNeeded;
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    lRegistry.RegisterAdapter(TPanel, TStateFailurePanelAdapter.Create);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    TAccessibilityDiagnostics.Configure(lLogFile);
+
+    lPanel.Perform(WM_LBUTTONUP, 0, 0);
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    TAccessibilityDiagnostics.Disable;
+    lFailures := 0;
+    for var lLine in TFile.ReadAllLines(lLogFile) do
+    begin
+      if lLine.Contains('Manager Get_ToggleState failed: HRESULT $8000FFFF') then
+      begin
+        Inc(lFailures);
+      end;
+    end;
+    Assert.AreEqual(1, lFailures);
+  finally
+    TAccessibilityDiagnostics.Disable;
+    ResetManager;
+    lForm.Free;
+    TFile.Delete(lLogFile);
   end;
 end;
 

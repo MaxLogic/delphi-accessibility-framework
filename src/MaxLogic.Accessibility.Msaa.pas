@@ -134,16 +134,6 @@ type
     function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
   end;
 
-function ProviderCallSucceeded(aStatus: HResult): Boolean; inline;
-begin
-  // Keep a contained UIA failure from looking like an absent property, pattern or item to MSAA.
-  if aStatus = E_UNEXPECTED then
-  begin
-    OleCheck(aStatus);
-  end;
-  Result := aStatus = S_OK;
-end;
-
 procedure TAccessibilityMsaaProvider.ReportBoundaryException(const aBoundary: string; aError: TObject);
 begin
   LogProviderBoundaryException(fProvider, aBoundary, aError);
@@ -492,6 +482,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: Integer;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := aDefault;
   lDirectAccess := DirectAccess;
@@ -500,7 +491,10 @@ begin
     Exit(lDirectValue <> 0);
   end;
 
-  if (fProvider <> nil) and ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue)) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := Boolean(lValue);
@@ -512,6 +506,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: Integer;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := aDefault;
   lDirectAccess := DirectAccess;
@@ -520,7 +515,10 @@ begin
     Exit(lDirectValue);
   end;
 
-  if (fProvider <> nil) and ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue)) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := Integer(lValue);
@@ -532,6 +530,7 @@ var
   lDirectAccess: IAccessibilityProviderDirectAccess;
   lDirectValue: string;
   lValue: OleVariant;
+  lPreviousFailures: NativeUInt;
 begin
   Result := '';
   lDirectAccess := DirectAccess;
@@ -540,7 +539,10 @@ begin
     Exit(lDirectValue);
   end;
 
-  if (fProvider <> nil) and ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue)) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPropertyValue(aPropertyId, lValue),
+      lPreviousFailures, 'MSAA GetPropertyValue', True) and
     not (VarIsEmpty(lValue) or VarIsNull(lValue)) then
   begin
     Result := VarToStr(lValue);
@@ -551,10 +553,14 @@ function TAccessibilityMsaaProvider.InvokeProvider(out aProvider: IInvokeProvide
 var
   lControlInfo: IAccessibilityVclControlProviderInfo;
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
   Result := False;
-  if (fProvider = nil) or not ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_InvokePatternId, lPattern)) or
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  if (fProvider = nil) or not
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_InvokePatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) or
     (lPattern = nil) then
   begin
     Exit;
@@ -577,10 +583,13 @@ end;
 function TAccessibilityMsaaProvider.SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
 var
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
   Result := (fProvider <> nil) and
-    ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_SelectionItemPatternId, lPattern)) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_SelectionItemPatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) and
     Supports(lPattern, ISelectionItemProvider, aProvider);
 end;
 
@@ -594,9 +603,13 @@ end;
 function TAccessibilityMsaaProvider.ToggleProvider(out aProvider: IToggleProvider): Boolean;
 var
   lPattern: IUnknown;
+  lPreviousFailures: NativeUInt;
 begin
   aProvider := nil;
-  Result := (fProvider <> nil) and ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_TogglePatternId, lPattern)) and
+  lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+  Result := (fProvider <> nil) and
+    TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_TogglePatternId, lPattern),
+      lPreviousFailures, 'MSAA GetPatternProvider', True) and
     Supports(lPattern, IToggleProvider, aProvider);
 end;
 
@@ -637,6 +650,7 @@ var
   lNode: IAccessibilityProviderNodeInternal;
   lParent: IRawElementProviderFragment;
   lParentProvider: IRawElementProviderSimple;
+  lPreviousFailures: NativeUInt;
 begin
   try
     ppdispParent := nil;
@@ -646,7 +660,10 @@ begin
       lParentProvider := TAccessibilityHostedFragmentRoot(lNode.ProviderObject).SemanticParent;
     end else begin
       lFragment := Fragment;
-      if (lFragment = nil) or not ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_Parent, lParent)) or
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if (lFragment = nil) or not
+        TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_Parent, lParent),
+          lPreviousFailures, 'MSAA Navigate', True) or
         not Supports(lParent, IRawElementProviderSimple, lParentProvider) then
       begin
         Exit(S_FALSE);
@@ -675,6 +692,7 @@ var
   lChildAccess: IAccessibilityProviderChildAccess;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
+  lPreviousFailures: NativeUInt;
 begin
   try
     pcountChildren := 0;
@@ -703,7 +721,9 @@ begin
       Exit(S_OK);
     end;
 
-    if not ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild)) then
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if not TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild),
+        lPreviousFailures, 'MSAA Navigate', True) then
     begin
       Exit(S_FALSE);
     end;
@@ -712,7 +732,9 @@ begin
     begin
       Inc(pcountChildren);
       lNextChild := nil;
-      if not ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild)) then
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if not TAccessibilityDiagnostics.ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild),
+          lPreviousFailures, 'MSAA Navigate', True) then
       begin
         Break;
       end;
@@ -737,6 +759,7 @@ var
   lChildProvider: IRawElementProviderSimple;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
+  lPreviousFailures: NativeUInt;
 begin
   ppdispChild := nil;
   try
@@ -774,7 +797,10 @@ begin
     end;
 
     lFragment := Fragment;
-    if (lFragment = nil) or not ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild)) then
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (lFragment = nil) or not
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Navigate(NavigateDirection_FirstChild, lChild),
+        lPreviousFailures, 'MSAA Navigate', True) then
     begin
       Exit(S_FALSE);
     end;
@@ -787,7 +813,9 @@ begin
       end;
 
       lNextChild := nil;
-      if not ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild)) then
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if not TAccessibilityDiagnostics.ProviderCallSucceeded(lChild.Navigate(NavigateDirection_NextSibling, lNextChild),
+          lPreviousFailures, 'MSAA Navigate', True) then
       begin
         Exit(S_FALSE);
       end;
@@ -846,6 +874,7 @@ var
   lPattern: IUnknown;
   lValue: string;
   lValueProvider: IValueProvider;
+  lPreviousFailures: NativeUInt;
 begin
   try
     pszValue := '';
@@ -869,16 +898,21 @@ begin
       Exit(S_FALSE);
     end;
 
-    if (fProvider = nil) or not ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_ValuePatternId, lPattern)) or
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    if (fProvider = nil) or not
+      TAccessibilityDiagnostics.ProviderCallSucceeded(fProvider.GetPatternProvider(UIA_ValuePatternId, lPattern),
+        lPreviousFailures, 'MSAA GetPatternProvider', True) or
       not Supports(lPattern, IValueProvider, lValueProvider) then
     begin
       Exit(S_FALSE);
     end;
 
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
     Result := lValueProvider.Get_Value(pszValue);
     if Result = E_UNEXPECTED then
     begin
       pszValue := '';
+      TAccessibilityDiagnostics.CheckProviderFailure(Result, lPreviousFailures, 'MSAA Get_Value');
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
@@ -1027,6 +1061,7 @@ var
   lDirectPassword: Integer;
   lFocusChildId: Integer;
   lFocusedItem: TActionClientItem;
+  lHasToggleState: Boolean;
   lIsDirectSelected: Boolean;
   lIsPassword: Boolean;
   lIsSelected: BOOL;
@@ -1035,6 +1070,7 @@ var
   lState: Integer;
   lToggleProvider: IToggleProvider;
   lToggleState: ToggleState;
+  lPreviousFailures: NativeUInt;
   lWindow: HWND;
 begin
   try
@@ -1102,7 +1138,9 @@ begin
     end else if (lDirectAccess = nil) and SelectionItemProvider(lSelectionItemProvider) then
     begin
       lState := lState or STATE_SYSTEM_SELECTABLE;
-      if ProviderCallSucceeded(lSelectionItemProvider.Get_IsSelected(lIsSelected)) and lIsSelected then
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if TAccessibilityDiagnostics.ProviderCallSucceeded(lSelectionItemProvider.Get_IsSelected(lIsSelected),
+          lPreviousFailures, 'MSAA Get_IsSelected', True) and lIsSelected then
       begin
         lState := lState or STATE_SYSTEM_SELECTED;
         if lControlType = UIA_RadioButtonControlTypeId then
@@ -1112,9 +1150,18 @@ begin
       end;
     end;
 
-    if ((lDirectAccess <> nil) and TryGetToggleState(lToggleState)) or
-      ((lDirectAccess = nil) and ToggleProvider(lToggleProvider) and
-      ProviderCallSucceeded(lToggleProvider.Get_ToggleState(lToggleState))) then
+    lHasToggleState := False;
+    if lDirectAccess <> nil then
+    begin
+      lHasToggleState := TryGetToggleState(lToggleState);
+    end else if ToggleProvider(lToggleProvider) then
+    begin
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      lHasToggleState := TAccessibilityDiagnostics.ProviderCallSucceeded(lToggleProvider.Get_ToggleState(lToggleState),
+          lPreviousFailures, 'MSAA Get_ToggleState', True);
+    end;
+
+    if lHasToggleState then
     begin
       case lToggleState of
         ToggleState_On:
@@ -1188,6 +1235,7 @@ var
   lFocusProvider: IRawElementProviderSimple;
   lFocusWindow: HWND;
   lNativeFocus: IAccessible;
+  lPreviousFailures: NativeUInt;
   lRoot: IRawElementProviderFragmentRoot;
   lWindow: HWND;
 begin
@@ -1200,8 +1248,10 @@ begin
       Exit(S_OK);
     end;
 
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
     if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
-      ProviderCallSucceeded(lRoot.GetFocus(lFocus)) and (lFocus <> nil) then
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.GetFocus(lFocus),
+        lPreviousFailures, 'MSAA GetFocus', True) and (lFocus <> nil) then
     begin
       pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple));
       Exit(S_OK);
@@ -1364,6 +1414,7 @@ var
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
   lItem: TCustomActionControl;
   lOrigin: TPoint;
+  lPreviousFailures: NativeUInt;
 begin
   try
     pxLeft := 0;
@@ -1394,7 +1445,10 @@ begin
     if (lGeometryAccess = nil) or not lGeometryAccess.TryGetBoundingRectangle(lBounds) then
     begin
       lFragment := Fragment;
-      if (lFragment = nil) or not ProviderCallSucceeded(lFragment.Get_BoundingRectangle(lBounds)) then
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+      if (lFragment = nil) or not
+        TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Get_BoundingRectangle(lBounds),
+          lPreviousFailures, 'MSAA Get_BoundingRectangle', True) then
       begin
         Exit(S_FALSE);
       end;
@@ -1435,6 +1489,7 @@ var
   lHitResult: HResult;
   lRoot: IRawElementProviderFragmentRoot;
   lRootAccess: IAccessibilityProviderRootAccess;
+  lPreviousFailures: NativeUInt;
 begin
   try
     pvarChild := Unassigned;
@@ -1442,7 +1497,13 @@ begin
     if lRootAccess <> nil then
     begin
       lHitProvider := nil;
+      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
       lHitResult := lRootAccess.DirectElementProviderFromPoint(xLeft, yTop, lHitProvider);
+      if lHitResult = E_UNEXPECTED then
+      begin
+        TAccessibilityDiagnostics.CheckProviderFailure(lHitResult, lPreviousFailures, 'MSAA DirectElementProviderFromPoint');
+        Exit(lHitResult);
+      end;
       if lHitResult = S_OK then
       begin
         if lHitProvider <> nil then
@@ -1456,8 +1517,10 @@ begin
       end;
     end;
 
+    lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
     if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
-      ProviderCallSucceeded(lRoot.ElementProviderFromPoint(xLeft, yTop, lHit)) and (lHit <> nil) then
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.ElementProviderFromPoint(xLeft, yTop, lHit),
+        lPreviousFailures, 'MSAA ElementProviderFromPoint', True) and (lHit <> nil) then
     begin
       pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHit as IRawElementProviderSimple));
       Exit(S_OK);

@@ -84,6 +84,9 @@ type
     [Category('ProviderBoundaryFailures,ProviderBridgeFailures')]
     procedure MsaaBridgePreservesUnderlyingProviderFailure(aFocus: Boolean);
     [Test]
+    [Category('ProviderBoundaryFailures,ProviderBridgeFailures')]
+    procedure MsaaHandoutFailureClearsResultAndNextRequestSucceeds;
+    [Test]
     procedure MsaaChildNavigationDoesNotAliasReceiverAndOutParameter;
     [Test]
     procedure MsaaChildEnumerationUsesDirectProviderChildren;
@@ -152,7 +155,8 @@ type
 implementation
 
 uses
-  System.Actions, System.Classes, System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.UITypes, System.Variants,
+  System.Actions, System.Classes, System.IOUtils, System.SyncObjs, System.SysUtils, System.Types, System.TypInfo,
+  System.UITypes, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
@@ -273,6 +277,7 @@ type
     IAccessibilityProviderDirectAccess)
   private
     fDirectAccessQueryCount: Integer;
+    fFailHandout: Boolean;
   protected
     function QueryInterface(const IID: TGUID; out Obj): HResult; stdcall;
     function _AddRef: Integer; stdcall;
@@ -284,6 +289,7 @@ type
     function GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult; stdcall;
     function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
     procedure ResetDirectAccessQueryCount;
+    property FailHandout: Boolean read fFailHandout write fFailHandout;
     function SupportsPatternDirect(aPatternId: PATTERNID): Boolean;
     function TryGetIntegerProperty(aPropertyId: PROPERTYID; out aValue: Integer): Boolean;
     function TryGetNativeWindowHandle(out aValue: HWND): Boolean;
@@ -459,6 +465,11 @@ end;
 
 function TCountingDirectAccessProvider.QueryInterface(const IID: TGUID; out Obj): HResult;
 begin
+  if fFailHandout and IsEqualGUID(IID, IAccessibilityProviderNodeInternal) then
+  begin
+    raise EInvalidOperation.Create('Synthetic MSAA handout failure.');
+  end;
+
   if GetInterface(IID, Obj) then
   begin
     if IsEqualGUID(IID, GetTypeData(TypeInfo(IAccessibilityProviderDirectAccess))^.Guid) then
@@ -1578,23 +1589,76 @@ procedure TAccessibilityMsaaTests.MsaaBridgePreservesUnderlyingProviderFailure(a
 var
   lAccessible: IAccessible;
   lChild: OleVariant;
+  lExpectedFailure: string;
+  lFailures: Integer;
+  lLogFile: string;
   lRoot: TFailingMsaaBridgeRoot;
 begin
   lRoot := TFailingMsaaBridgeRoot.Create;
   lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRoot.RawElementProvider);
-  lRoot.Fail := True;
-  if aFocus then
-  begin
-    lChild := CHILDID_SELF;
-    Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
-    Assert.IsTrue(VarIsEmpty(lChild));
-    lRoot.Fail := False;
-    Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
-    Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
-  end else begin
-    Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
-    lRoot.Fail := False;
-    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+  lLogFile := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lLogFile);
+    lRoot.Fail := True;
+    if aFocus then
+    begin
+      lExpectedFailure := 'UIA GetFocus failed: EInvalidOperation: Synthetic fragment focus failure.';
+      lChild := CHILDID_SELF;
+      Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
+      Assert.IsTrue(VarIsEmpty(lChild));
+      lRoot.Fail := False;
+      Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
+      Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
+    end else begin
+      lExpectedFailure := 'UIA GetPatternProvider failed: EInvalidOperation: Synthetic default action pattern failure.';
+      Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
+      lRoot.Fail := False;
+      Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    end;
+
+    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    TAccessibilityDiagnostics.Disable;
+    lFailures := 0;
+    for var lLine in TFile.ReadAllLines(lLogFile) do
+    begin
+      if lLine.Contains(' failed: ') then
+      begin
+        Inc(lFailures);
+        Assert.IsTrue(lLine.EndsWith(lExpectedFailure), lLine);
+      end;
+    end;
+    Assert.AreEqual(1, lFailures);
+  finally
+    TAccessibilityDiagnostics.Disable;
+    TFile.Delete(lLogFile);
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaHandoutFailureClearsResultAndNextRequestSucceeds;
+var
+  lAccessible: IAccessible;
+  lCache: IAccessible;
+  lProbe: TCountingDirectAccessProvider;
+  lProvider: IRawElementProviderSimple;
+  lResult: Winapi.Windows.LRESULT;
+begin
+  CreateCountingDirectAccessProvider(lProbe, lProvider);
+  try
+    lProbe.FailHandout := True;
+    lResult := 123;
+    Assert.IsFalse(TAccessibilityMsaaBridge.TryHandleGetObject(0, LPARAM(OBJID_CLIENT), lProvider, lCache, lResult));
+    Assert.AreEqual<Winapi.Windows.LRESULT>(0, lResult);
+    Assert.IsNull(lCache);
+
+    lProbe.FailHandout := False;
+    Assert.IsTrue(TAccessibilityMsaaBridge.TryHandleGetObject(0, LPARAM(OBJID_CLIENT), lProvider, lCache, lResult));
+    lAccessible := AccessibleFromObjectResult(lResult, 0);
+    Assert.IsNotNull(lAccessible);
+  finally
+    lAccessible := nil;
+    lCache := nil;
+    lProvider := nil;
+    lProbe.Free;
   end;
 end;
 
@@ -2196,7 +2260,7 @@ begin
 end;
 
 function CheckMsaaProviderFocusTree(const aProvider: IRawElementProviderSimple; const aAccessible: IAccessible;
-  const aScenario, aFocusedName: string; const aKinds: TStrings): IAccessible;
+  const aScenario, aFocusedName: string; const aKinds: TStrings; const aFocusedKind: string = ''): IAccessible;
 var
   i: Integer;
   lAccess: IAccessibilityProviderDirectAccess;
@@ -2227,7 +2291,7 @@ begin
     lWindow := 0;
   end;
   lLogicalSelf := (lWindow = 0) and (aFocusedName <> '') and
-    (aAccessible.Get_accName(CHILDID_SELF, lName) = S_OK) and (string(lName) = aFocusedName);
+    ((aFocusedKind = '') or (lKind = aFocusedKind)) and (aAccessible.Get_accName(CHILDID_SELF, lName) = S_OK) and (string(lName) = aFocusedName);
 
   Assert.IsTrue(Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess), lKind);
   Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChildCount(lChildCount), lContext + ' child count');
@@ -2236,7 +2300,7 @@ begin
     Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(Pred(i), lChildProvider), lContext + ' provider child');
     Assert.AreEqual<HRESULT>(S_OK, aAccessible.Get_accChild(i, lChildDispatch), lContext + ' accessible child');
     lChild := AccessibleFromDispatch(lChildDispatch);
-    lChildFocus := CheckMsaaProviderFocusTree(lChildProvider, lChild, aScenario, aFocusedName, aKinds);
+    lChildFocus := CheckMsaaProviderFocusTree(lChildProvider, lChild, aScenario, aFocusedName, aKinds, aFocusedKind);
     if lChildFocus <> nil then
     begin
       Result := lChildFocus;
@@ -2291,14 +2355,16 @@ var
   lSpeedButton: TSpeedButton;
   lStatus: TStatusBar;
 
-  procedure CheckTree(aFocusedWindow: TWinControl; const aFocusedName: string = '');
+  procedure CheckTree(aFocusedWindow: TWinControl; const aFocusedName: string = '';
+    const aFocusedKind: string = '');
   var
     lFound: IAccessible;
   begin
     Winapi.Windows.SetFocus(aFocusedWindow.Handle);
     Assert.AreEqual<HWND>(aFocusedWindow.Handle, GetFocus, aFocusedWindow.ClassName);
     lFound := CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
-      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), aFocusedWindow.ClassName, aFocusedName, lKinds);
+      TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), aFocusedWindow.ClassName, aFocusedName,
+      lKinds, aFocusedKind);
     Assert.AreEqual(aFocusedName <> '', lFound <> nil, aFocusedName);
   end;
 
@@ -2399,7 +2465,7 @@ begin
     Assert.IsNotNull(CheckMsaaProviderFocusTree(lProvider.RawElementProvider,
       TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider), 'Grid editor', 'VCL focus cell', lKinds));
     lCellGrid.EditorMode := False;
-    CheckTree(lRowGrid, 'VCL focus row');
+    CheckTree(lRowGrid, 'VCL focus row', 'TAccessibilityStringGridRowProvider');
     CheckTree(lAdvGrid, 'TMS focus cell');
     CheckTree(lEdit);
     for lKind in ['TAccessibilityVclFormProviderRoot', 'TAccessibilityVclControlProvider',

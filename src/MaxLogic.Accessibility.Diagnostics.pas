@@ -187,8 +187,14 @@ type
     class function ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics; static;
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
+    // ABI entry points that invoke adapter or application code log exceptions before returning a failure.
     class procedure LogBoundaryException(const aBoundary: string; aError: TObject); overload; static;
     class procedure LogBoundaryException(const aBoundary: string; aError: TObject; aMasked: Boolean); overload; static;
+    class procedure CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
+      aPropagateFailure: Boolean = False); static;
+    class function BoundaryFailureCount: NativeUInt; static;
+    class function ProviderCallSucceeded(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
+      aPropagateFailure: Boolean = False): Boolean; static;
     class procedure RecordAgentBridgePipeRequestRead(aByteCount: Integer; aResizeCount: Integer;
       aElapsedTicks: Int64); static;
     class procedure RecordAgentBridgeChildClientOriginProbe; static;
@@ -352,6 +358,12 @@ type
     procedure SetMaximumLogBytes(aMaxBytes: Int64);
     function WriterStarted: Boolean;
   end;
+
+type
+  EAccessibilityReportedProviderFailure = class(Exception);
+
+threadvar
+  gBoundaryFailureCount: NativeUInt;
 
 var
   gProviderCallsOffMainThread: Int64;
@@ -1353,6 +1365,52 @@ begin
   end;
 end;
 
+procedure LogBoundaryFailure(const aMessage: string);
+begin
+  OutputDebugString(PChar(aMessage));
+  TAccessibilityDiagnostics.Log(aMessage);
+end;
+
+class function TAccessibilityDiagnostics.BoundaryFailureCount: NativeUInt;
+begin
+  Result := gBoundaryFailureCount;
+end;
+
+class procedure TAccessibilityDiagnostics.CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt;
+  const aOperation: string; aPropagateFailure: Boolean);
+begin
+  if aStatus = E_UNEXPECTED then
+  begin
+    // A nested framework boundary already recorded the original exception on this thread.
+    if gBoundaryFailureCount = aPreviousFailures then
+    begin
+      Inc(gBoundaryFailureCount);
+      try
+        LogBoundaryFailure(aOperation + ' failed: HRESULT $8000FFFF');
+      except
+        // Preserve the HRESULT even if diagnostics fails.
+        OutputDebugString('Accessibility provider failure logging failed.');
+      end;
+    end;
+
+    if aPropagateFailure then
+    begin
+      // Stop fallback processing and let the outer ABI boundary return E_UNEXPECTED.
+      raise EAccessibilityReportedProviderFailure.Create(aOperation + ' returned HRESULT $8000FFFF');
+    end;
+  end;
+end;
+
+class function TAccessibilityDiagnostics.ProviderCallSucceeded(aStatus: HResult; aPreviousFailures: NativeUInt;
+  const aOperation: string; aPropagateFailure: Boolean): Boolean;
+begin
+  if aStatus = E_UNEXPECTED then
+  begin
+    CheckProviderFailure(aStatus, aPreviousFailures, aOperation, aPropagateFailure);
+  end;
+  Result := aStatus = S_OK;
+end;
+
 class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
 begin
   LogBoundaryException(aBoundary, aError, False);
@@ -1363,6 +1421,12 @@ class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: 
 var
   lMessage: string;
 begin
+  if aError is EAccessibilityReportedProviderFailure then
+  begin
+    Exit;
+  end;
+
+  Inc(gBoundaryFailureCount);
   try
     lMessage := aBoundary + ' failed';
     if aError <> nil then
@@ -1378,8 +1442,7 @@ begin
         end;
       end;
     end;
-    OutputDebugString(PChar(lMessage));
-    Log(lMessage);
+    LogBoundaryFailure(lMessage);
   except
     // A diagnostics failure must not replace the original boundary failure.
     OutputDebugString('Accessibility boundary exception logging failed.');

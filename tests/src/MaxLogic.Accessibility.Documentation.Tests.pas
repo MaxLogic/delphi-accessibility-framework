@@ -168,7 +168,21 @@ begin
   RequireText(lText, 'TAccessibilityAgentBridgePipeServer.Start', 'agent bridge documentation');
   RequireText(lText, 'one UTF-8 JSON object per line', 'agent bridge documentation');
   RequireText(lText, 'sequential request/response batch', 'agent bridge documentation');
-  RequireText(lText, 'Start` and `Stop` are idempotent', 'agent bridge documentation');
+  RequireText(lText, 'same name leaves a healthy pool running', 'agent bridge documentation');
+  RequireText(lText, 'after shutdown has no effect', 'agent bridge documentation');
+  RequireText(lText, 'same-name `Start` after a worker exits rebuilds the pool', 'agent bridge documentation');
+  RequireText(lText, 'a ninth client gets `ERROR_PIPE_BUSY`', 'agent bridge documentation');
+  RequireText(lText, 'five seconds to send a complete line', 'agent bridge documentation');
+  RequireText(lText, 'errorCode: "bridge_busy"', 'agent bridge documentation');
+  RequireText(lText, '"admissionWaitMs": 1000', 'agent bridge documentation');
+  RequireText(lText, 'caps the wait at 5,000 ms', 'agent bridge documentation');
+  RequireText(lText, 'Set a client-side read deadline', 'agent bridge documentation');
+  RequireText(lText, 'A long capture or a synchronous click that opens a modal', 'agent bridge documentation');
+  RequireText(lText, 'another connection can invalidate an element ref between two requests',
+    'agent bridge documentation');
+  RequireText(lText, 'parsing, capture admission wait, synchronization queue wait, synchronized work, and body serialization',
+    'agent bridge documentation');
+  RequireText(lText, 'A disconnect after execution starts cannot undo the command', 'agent bridge documentation');
   RequireText(lText, '"cmd":"hello"', 'agent bridge documentation');
   RequireText(lText, '"cmd":"window.info"', 'agent bridge documentation');
   RequireText(lText, 'clientScreenRect', 'agent bridge documentation');

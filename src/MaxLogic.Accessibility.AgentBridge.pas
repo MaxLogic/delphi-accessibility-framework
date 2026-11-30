@@ -18,6 +18,8 @@ type
 
 {$IFDEF DEBUG}
   TAgentBridgeCompletionEventClass = class of TEvent;
+  TAgentBridgeAdmissionWaitHook = reference to procedure;
+  TAgentBridgeAdmissionElapsed = reference to function: Int64;
 {$ENDIF}
 
   TAccessibilityAgentBridgeInternals = record
@@ -25,10 +27,14 @@ type
     class function ExecuteTransportRequest(const aRequestJson: string): string; overload; static;
     class function TransportErrorResponse(const aErrorCode, aMessage: string): string; static;
     class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle: THandle): string; overload; static;
+    class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle, aPipe: THandle): string;
+      overload; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
 {$IFDEF DEBUG}
     class procedure SetCaptureCompletionEventClass(aEventClass: TAgentBridgeCompletionEventClass); static;
+    class procedure SetCaptureAdmissionWaitHook(const aHook: TAgentBridgeAdmissionWaitHook); static;
+    class procedure SetCaptureAdmissionElapsed(const aElapsed: TAgentBridgeAdmissionElapsed); static;
 {$ENDIF}
   end;
 
@@ -49,6 +55,8 @@ type
 const
   cAgentBridgeProtocolVersion = 2;
   cAgentBridgeMaxOperations = 32;
+  cAgentBridgeMaximumAdmissionWaitMs = 5000;
+  cAgentBridgePipeLivenessCheckMs = 25;
   cAgentBridgeOperationErrorMessageLength = 512;
   cFormMapDefaultMaxChildren = 500;
   cFormMapDefaultMaxControls = 2000;
@@ -3902,10 +3910,31 @@ end;
 {$ENDIF}
 
 type
+  TAgentBridgeAdmissionResult = (abarAdmitted, abarBusy, abarDropped);
+
+  IAgentBridgeCaptureAdmission = interface
+    ['{C99D17B7-44EB-40EF-A7C8-B30AA6FA3EC0}']
+    function Acquire(aStopHandle, aPipe: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    procedure Release;
+  end;
+
+  TAgentBridgeCaptureAdmission = class(TInterfacedObject, IAgentBridgeCaptureAdmission)
+  private
+    fOccupied: Boolean;
+    fWaiters: TList<Pointer>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Acquire(aStopHandle, aPipe: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    procedure Release;
+  end;
+
   TAgentBridgeCaptureState = (abcsPending, abcsRunning, abcsCancelled);
 
   IAgentBridgeCapture = interface
     ['{9BC9A23E-B7DC-4FEA-81A2-54AF2054E039}']
+    function Admit(aStopHandle: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
     function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
@@ -3913,24 +3942,233 @@ type
 
   TAgentBridgeCapture = class(TInterfacedObject, IAgentBridgeCapture)
   private
+    fAdmission: IAgentBridgeCaptureAdmission;
     fCaptureException: TObject;
     fCaptureTicks: Int64;
     fCompleted: TEvent;
+    fPipe: THandle;
     fRequest: TJSONObject;
     fResponse: TJSONObject;
     fState: Integer;
     fSynchronizedTicks: Int64;
     fThreadId: Cardinal;
     function CaptureCompleted(aStopHandle: THandle): Boolean;
+    function TryStart: Boolean;
+    procedure ReleaseAdmission;
   public
-    constructor Create(var aRequest: TJSONObject);
+    constructor Create(var aRequest: TJSONObject; aPipe: THandle);
     destructor Destroy; override;
+    function Admit(aStopHandle: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
     function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
   end;
 
-constructor TAgentBridgeCapture.Create(var aRequest: TJSONObject);
+var
+  gCaptureAdmission: IAgentBridgeCaptureAdmission;
+  gCaptureAdmissionLock: TObject;
+{$IFDEF DEBUG}
+  gCaptureAdmissionWaitHook: TAgentBridgeAdmissionWaitHook;
+  gCaptureAdmissionElapsed: TAgentBridgeAdmissionElapsed;
+
+class procedure TAccessibilityAgentBridgeInternals.SetCaptureAdmissionWaitHook(const aHook: TAgentBridgeAdmissionWaitHook);
+begin
+  gCaptureAdmissionWaitHook := aHook;
+end;
+
+class procedure TAccessibilityAgentBridgeInternals.SetCaptureAdmissionElapsed(
+  const aElapsed: TAgentBridgeAdmissionElapsed);
+begin
+  gCaptureAdmissionElapsed := aElapsed;
+end;
+{$ENDIF}
+
+type
+  // Windows IO_STATUS_BLOCK and FILE_PIPE_LOCAL_INFORMATION layouts.
+  TPipeIoStatusBlock = record
+    fStatusOrPointer: NativeUInt;
+    fInformation: NativeUInt;
+  end;
+
+  TPipeLocalInformation = record
+    fNamedPipeType: ULONG;
+    fNamedPipeConfiguration: ULONG;
+    fMaximumInstances: ULONG;
+    fCurrentInstances: ULONG;
+    fInboundQuota: ULONG;
+    fReadDataAvailable: ULONG;
+    fOutboundQuota: ULONG;
+    fWriteQuotaAvailable: ULONG;
+    fNamedPipeState: ULONG;
+    fNamedPipeEnd: ULONG;
+  end;
+
+function NtQueryInformationFile(aFile: THandle; out aIoStatus: TPipeIoStatusBlock;
+  out aInformation: TPipeLocalInformation; aLength, aInformationClass: ULONG): LongInt; stdcall;
+  external 'ntdll.dll';
+
+function PipeClientConnected(aPipe: THandle): Boolean;
+const
+  cFilePipeLocalInformation = 24;
+  cFilePipeConnectedState = 3;
+var
+  lInformation: TPipeLocalInformation;
+  lIoStatus: TPipeIoStatusBlock;
+begin
+  if aPipe = 0 then
+  begin
+    Exit(True);
+  end;
+  // PeekNamedPipe can succeed in the closing state when unread bytes remain.
+  Result := (NtQueryInformationFile(aPipe, lIoStatus, lInformation, SizeOf(lInformation),
+    cFilePipeLocalInformation) = 0) and (lInformation.fNamedPipeState = cFilePipeConnectedState);
+end;
+
+function AdmissionElapsedMilliseconds(const aStopwatch: TStopwatch): Int64;
+begin
+{$IFDEF DEBUG}
+  if Assigned(gCaptureAdmissionElapsed) then
+  begin
+    Exit(gCaptureAdmissionElapsed());
+  end;
+{$ENDIF}
+  Result := aStopwatch.ElapsedMilliseconds;
+end;
+
+constructor TAgentBridgeCaptureAdmission.Create;
+begin
+  inherited Create;
+  fWaiters := TList<Pointer>.Create;
+end;
+
+destructor TAgentBridgeCaptureAdmission.Destroy;
+begin
+  fWaiters.Free;
+  inherited Destroy;
+end;
+
+function TAgentBridgeCaptureAdmission.Acquire(aStopHandle, aPipe: THandle;
+  aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+var
+  lElapsedMs: Int64;
+  lStopWait: DWORD;
+  lStopwatch: TStopwatch;
+  lTimeout: DWORD;
+  lWaiter: Byte; // Its address identifies this waiter until it leaves the queue.
+
+  function ClientCanWait: Boolean;
+  begin
+    Result := False;
+    if aStopHandle <> 0 then
+    begin
+      lStopWait := WaitForSingleObject(aStopHandle, 0);
+      if lStopWait = WAIT_FAILED then
+      begin
+        RaiseLastOSError;
+      end;
+      if lStopWait <> WAIT_TIMEOUT then
+      begin
+        Exit;
+      end;
+    end;
+    Result := PipeClientConnected(aPipe);
+  end;
+
+begin
+  Result := abarDropped;
+  if not ClientCanWait then
+  begin
+    Exit;
+  end;
+  lStopwatch := TStopwatch.StartNew;
+  System.TMonitor.Enter(Self);
+  try
+    if not fOccupied and (fWaiters.Count = 0) then
+    begin
+      fOccupied := True;
+      Exit(abarAdmitted);
+    end;
+    if aWaitMs = 0 then
+    begin
+      Exit(abarBusy);
+    end;
+    fWaiters.Add(@lWaiter);
+  finally
+    System.TMonitor.Exit(Self);
+  end;
+
+  try
+{$IFDEF DEBUG}
+    if Assigned(gCaptureAdmissionWaitHook) then
+    begin
+      gCaptureAdmissionWaitHook();
+    end;
+{$ENDIF}
+    while ClientCanWait do
+    begin
+      System.TMonitor.Enter(Self);
+      try
+        lElapsedMs := AdmissionElapsedMilliseconds(lStopwatch);
+        if lElapsedMs >= aWaitMs then
+        begin
+          Exit(abarBusy);
+        end;
+        if not fOccupied and (fWaiters[0] = @lWaiter) then
+        begin
+          fOccupied := True;
+          Exit(abarAdmitted);
+        end;
+        lTimeout := aWaitMs - DWORD(lElapsedMs);
+        if lTimeout > cAgentBridgePipeLivenessCheckMs then
+        begin
+          lTimeout := cAgentBridgePipeLivenessCheckMs;
+        end;
+        System.TMonitor.Wait(Self, lTimeout);
+      finally
+        System.TMonitor.Exit(Self);
+      end;
+    end;
+  finally
+    System.TMonitor.Enter(Self);
+    try
+      fWaiters.Remove(@lWaiter);
+      if not fOccupied then
+      begin
+        System.TMonitor.PulseAll(Self);
+      end;
+    finally
+      System.TMonitor.Exit(Self);
+    end;
+  end;
+end;
+
+procedure TAgentBridgeCaptureAdmission.Release;
+begin
+  System.TMonitor.Enter(Self);
+  try
+    fOccupied := False;
+    System.TMonitor.PulseAll(Self);
+  finally
+    System.TMonitor.Exit(Self);
+  end;
+end;
+
+function CaptureAdmission: IAgentBridgeCaptureAdmission;
+begin
+  System.TMonitor.Enter(gCaptureAdmissionLock);
+  try
+    if gCaptureAdmission = nil then
+    begin
+      gCaptureAdmission := TAgentBridgeCaptureAdmission.Create;
+    end;
+    Result := gCaptureAdmission;
+  finally
+    System.TMonitor.Exit(gCaptureAdmissionLock);
+  end;
+end;
+
+constructor TAgentBridgeCapture.Create(var aRequest: TJSONObject; aPipe: THandle);
 {$IFDEF DEBUG}
 var
   lEventClass: TAgentBridgeCompletionEventClass;
@@ -3948,12 +4186,15 @@ begin
   fCompleted := TEvent.Create(nil, True, False, '');
 {$ENDIF}
   fState := Ord(abcsPending);
+  fPipe := aPipe;
   fRequest := aRequest;
   aRequest := nil;
 end;
 
 destructor TAgentBridgeCapture.Destroy;
 begin
+  // Covers a failure to queue Run. A queued Run holds its own reference and releases in its finally block.
+  ReleaseAdmission;
   fCaptureException.Free;
   fResponse.Free;
   fRequest.Free;
@@ -3961,12 +4202,65 @@ begin
   inherited Destroy;
 end;
 
+function TAgentBridgeCapture.Admit(aStopHandle: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+var
+  lAdmission: IAgentBridgeCaptureAdmission;
+begin
+  lAdmission := CaptureAdmission;
+  Result := lAdmission.Acquire(aStopHandle, fPipe, aWaitMs);
+  if Result = abarAdmitted then
+  begin
+    fAdmission := lAdmission;
+  end;
+end;
+
+procedure TAgentBridgeCapture.ReleaseAdmission;
+begin
+  if fAdmission <> nil then
+  begin
+    fAdmission.Release;
+    fAdmission := nil;
+  end;
+end;
+
+function TAgentBridgeCapture.CancelPending: Boolean;
+begin
+  System.TMonitor.Enter(Self);
+  try
+    Result := fState <> Ord(abcsRunning);
+    if Result then
+    begin
+      fState := Ord(abcsCancelled);
+    end;
+  finally
+    System.TMonitor.Exit(Self);
+  end;
+end;
+
+function TAgentBridgeCapture.TryStart: Boolean;
+begin
+  // Cancellation and the liveness check share this lock. Once the worker
+  // cancels, it may close or reuse the pipe without racing a queued callback.
+  System.TMonitor.Enter(Self);
+  try
+    Result := (fState = Ord(abcsPending)) and PipeClientConnected(fPipe);
+    if Result then
+    begin
+      fState := Ord(abcsRunning);
+    end else begin
+      fState := Ord(abcsCancelled);
+    end;
+  finally
+    System.TMonitor.Exit(Self);
+  end;
+end;
+
 procedure TAgentBridgeCapture.Run;
 var
   lStartedTicks: Int64;
 begin
   try
-    if TInterlocked.CompareExchange(fState, Ord(abcsRunning), Ord(abcsPending)) <> Ord(abcsPending) then
+    if not TryStart then
     begin
       Exit;
     end;
@@ -3978,13 +4272,19 @@ begin
       fCaptureException := AcquireExceptionObject;
     end;
   finally
-    fCompleted.SetEvent;
+    try
+      // Return admission before publishing the response to a sequential client.
+      ReleaseAdmission;
+    finally
+      fCompleted.SetEvent;
+    end;
   end;
 end;
 
 function TAgentBridgeCapture.CaptureCompleted(aStopHandle: THandle): Boolean;
 var
   lHandles: array[0..1] of THandle;
+  lWait: DWORD;
 begin
 {$IFDEF DEBUG}
   // Keep the injected completion event's virtual wait available to the failure tests.
@@ -4000,7 +4300,18 @@ begin
 
   lHandles[0] := aStopHandle;
   lHandles[1] := fCompleted.Handle;
-  Result := WaitForMultipleObjects(Length(lHandles), @lHandles, False, INFINITE) = WAIT_OBJECT_0 + 1;
+  if fPipe = 0 then
+  begin
+    Exit(WaitForMultipleObjects(Length(lHandles), @lHandles, False, INFINITE) = WAIT_OBJECT_0 + 1);
+  end;
+  repeat
+    lWait := WaitForMultipleObjects(Length(lHandles), @lHandles, False, cAgentBridgePipeLivenessCheckMs);
+    if lWait <> WAIT_TIMEOUT then
+    begin
+      Exit(lWait = WAIT_OBJECT_0 + 1);
+    end;
+  until not PipeClientConnected(fPipe);
+  Result := False;
 end;
 
 function TAgentBridgeCapture.WaitForCompletion(aStopHandle: THandle): string;
@@ -4011,7 +4322,7 @@ begin
   end;
 
   // Only a pending capture can be cancelled. A running capture keeps its inputs until Run returns.
-  if TInterlocked.CompareExchange(fState, Ord(abcsCancelled), Ord(abcsPending)) = Ord(abcsPending) then
+  if CancelPending then
   begin
     Result := 'Agent bridge could not wait for VCL capture completion. The command was not run.';
   end else begin
@@ -4037,39 +4348,76 @@ begin
   fResponse := nil;
 end;
 
-function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle: THandle;
+function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle;
   out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
 var
   lCapture: IAgentBridgeCapture;
   lFailureMessage: string;
+  lRun: TThreadProcedure;
+  lValue: TJSONValue;
+  lWaitMs: Int64;
 begin
-  // The queue and the pipe worker share ownership, including after a failed wait.
-  lCapture := TAgentBridgeCapture.Create(aRequest);
-  TThread.ForceQueue(nil,
-    procedure
+  aCaptureTicks := 0;
+  aSynchronizedTicks := 0;
+  aThreadId := 0;
+  lWaitMs := 0;
+  lValue := aRequest.GetValue('admissionWaitMs');
+  if lValue <> nil then
+  begin
+    if not (lValue is TJSONNumber) or not TryStrToInt64(lValue.Value, lWaitMs) or (lWaitMs < 0) then
     begin
-      lCapture.Run;
-    end);
+      Exit(FailureJson('invalid_request', 'admissionWaitMs must be a non-negative integer.'));
+    end;
+    if lWaitMs > cAgentBridgeMaximumAdmissionWaitMs then
+    begin
+      lWaitMs := cAgentBridgeMaximumAdmissionWaitMs;
+    end;
+  end;
 
-  // VCL's default wake posts to Application.Handle, which can be zero in a console host.
-  // Post after enqueueing so an idle ShowModal loop wakes and finds the pending capture.
-  if not PostThreadMessage(MainThreadID, WM_NULL, 0, 0) then
-  begin
-    OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
+  // The queue and the pipe worker share ownership, including after a failed wait.
+  lCapture := TAgentBridgeCapture.Create(aRequest, aPipe);
+  case lCapture.Admit(aStopHandle, DWORD(lWaitMs)) of
+    abarBusy:
+      Exit(FailureJson('bridge_busy', 'Agent bridge is busy with another capture. The command was not run.'));
+    abarDropped:
+      Exit(nil);
   end;
-  lFailureMessage := lCapture.WaitForCompletion(aStopHandle);
-  if lFailureMessage <> '' then
+  if not PipeClientConnected(aPipe) then
   begin
-    aCaptureTicks := 0;
-    aSynchronizedTicks := 0;
-    aThreadId := 0;
-    Exit(FailureJson('exception', lFailureMessage));
+    Exit(nil);
   end;
-  Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
+  try
+    lRun :=
+      procedure
+      begin
+        lCapture.Run;
+      end;
+    TThread.ForceQueue(nil, lRun);
+
+    // VCL's default wake posts to Application.Handle, which can be zero in a console host.
+    // Post after enqueueing so an idle ShowModal loop wakes and finds the pending capture.
+    if not PostThreadMessage(MainThreadID, WM_NULL, 0, 0) then
+    begin
+      OutputDebugString('MaxLogic agent bridge could not post the VCL thread wake message.');
+    end;
+    lFailureMessage := lCapture.WaitForCompletion(aStopHandle);
+    if lFailureMessage <> '' then
+    begin
+      if not PipeClientConnected(aPipe) then
+      begin
+        Exit(nil);
+      end;
+      Exit(FailureJson('exception', lFailureMessage));
+    end;
+    Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
+  finally
+    // Even an enqueue or wait exception must end use of the worker-owned handle.
+    lCapture.CancelPending;
+  end;
 end;
 
 function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean;
-  aStopHandle: THandle): string;
+  aStopHandle, aPipe: THandle): string;
 var
   lPhaseStartedTicks: Int64;
   lRequest: TJSONObject;
@@ -4088,8 +4436,12 @@ begin
     begin
       if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
       begin
-        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, lTicks[btpCapture], lTicks[btpSynchronized],
-          lThreadIds[btpCapture]);
+        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lTicks[btpCapture],
+          lTicks[btpSynchronized], lThreadIds[btpCapture]);
+        if lResponse = nil then
+        begin
+          Exit('');
+        end;
       end else begin
         lPhaseStartedTicks := TStopwatch.GetTimeStamp;
         lResponse := CaptureBridgeResponse(lRequest, lTicks[btpCapture], lThreadIds[btpCapture]);
@@ -4116,7 +4468,7 @@ begin
     Exit(FailureResponse('wrong_thread', 'Agent bridge commands must run on the VCL main thread.'));
   end;
 
-  Result := ExecuteBridgeRequest(aRequestJson, False, 0);
+  Result := ExecuteBridgeRequest(aRequestJson, False, 0, 0);
 end;
 
 class function TAccessibilityAgentBridgeInternals.TransportErrorResponse(const aErrorCode, aMessage: string): string;
@@ -4132,7 +4484,13 @@ end;
 class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string;
   aStopHandle: THandle): string;
 begin
-  Result := ExecuteBridgeRequest(aRequestJson, True, aStopHandle);
+  Result := ExecuteTransportRequest(aRequestJson, aStopHandle, 0);
+end;
+
+class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string;
+  aStopHandle, aPipe: THandle): string;
+begin
+  Result := ExecuteBridgeRequest(aRequestJson, True, aStopHandle, aPipe);
 end;
 
 class function TAccessibilityAgentBridge.MutationEnabled: Boolean;
@@ -4151,8 +4509,11 @@ begin
 end;
 
 initialization
+  gCaptureAdmissionLock := TObject.Create;
 
 finalization
+  gCaptureAdmission := nil;
+  gCaptureAdmissionLock.Free;
   FreeAndNil(gBridgeState);
 
 end.

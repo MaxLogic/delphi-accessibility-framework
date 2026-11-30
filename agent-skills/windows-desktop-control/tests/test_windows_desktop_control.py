@@ -1023,25 +1023,27 @@ class WindowsDesktopControlTests(unittest.TestCase):
                     self.assertIn("--poll-ms", result.stdout)
 
         helper = load_helper_module()
-        release = helper.threading.Event()
-
-        def blocked_request(_pipe, _request, _timeout):
-            # A genuinely blocked named-pipe read would make the test nondeterministic; the event fixes that boundary.
-            release.wait(1)
-            return {"ok": True}
-
-        original_bridge_request = helper.bridge_request
-        try:
-            helper.bridge_request = blocked_request
-            started = helper.time.perf_counter()
+        api = helper._winapi
+        events = []
+        write = mock.Mock()
+        write.GetOverlappedResult.return_value = (len(b'{"cmd":"hello"}\n'), 0)
+        read = mock.Mock(event=72)
+        read.cancel.side_effect = lambda: events.append("cancel")
+        read.GetOverlappedResult.side_effect = lambda wait: events.append(("drain", wait))
+        with (
+            mock.patch.object(helper, "wait_named_pipe", return_value=True),
+            mock.patch.object(api, "CreateFile", return_value=71),
+            mock.patch.object(api, "WriteFile", return_value=(write, 0)),
+            mock.patch.object(api, "ReadFile", return_value=(read, api.ERROR_IO_PENDING)),
+            mock.patch.object(api, "WaitForSingleObject", return_value=api.WAIT_TIMEOUT) as wait,
+            mock.patch.object(api, "CloseHandle", side_effect=lambda handle: events.append(("close", handle))),
+        ):
             with self.assertRaises(TimeoutError):
-                helper.bridge_request_bounded("Bridge.42", '{"cmd":"hello"}', 25)
-            elapsed_ms = (helper.time.perf_counter() - started) * 1000
-        finally:
-            release.set()
-            helper.bridge_request = original_bridge_request
+                helper.bridge_request_bounded("Bridge.42", '{"cmd":"hello"}', 75)
 
-        self.assertLess(elapsed_ms, 250)
+        self.assertEqual(72, wait.call_args.args[0])
+        self.assertLessEqual(wait.call_args.args[1], 75)
+        self.assertEqual(["cancel", ("drain", True), ("close", 71)], events)
 
     def test_foreground_session_input_helpers_release_down_events_after_dispatch_failure(self) -> None:
         helper = load_helper_module()
@@ -1962,64 +1964,47 @@ class WindowsDesktopControlTests(unittest.TestCase):
 
     def test_bridge_request_retries_when_pipe_is_between_instances(self) -> None:
         helper = load_helper_module()
-        wait_results = [False, False, True]
-        writes = []
-
-        class FakePipe:
-            def __init__(self) -> None:
-                self.response = b'{"ok":true}\n'
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def write(self, data):
-                writes.append(data)
-
-            def read(self, size):
-                if not self.response:
-                    return b""
-                data = self.response[:size]
-                self.response = self.response[size:]
-                return data
-
-            def readline(self):
-                data = self.response
-                self.response = b""
-                return data
-
-        def fake_wait_named_pipe(path, timeout_ms):
-            self.assertEqual(r"\\.\pipe\Bridge", path)
-            self.assertGreaterEqual(timeout_ms, 0)
-            return wait_results.pop(0)
-
-        original_wait_named_pipe = helper.wait_named_pipe
-        original_sleep = helper.time.sleep
-        helper.wait_named_pipe = fake_wait_named_pipe
-        helper.time.sleep = lambda _seconds: None
-        try:
-            with mock.patch("builtins.open", return_value=FakePipe()):
-                result = helper.bridge_request("Bridge", '{"cmd":"hello"}', 1000)
-        finally:
-            helper.wait_named_pipe = original_wait_named_pipe
-            helper.time.sleep = original_sleep
+        api = helper._winapi
+        data = b'{"cmd":"hello"}\n'
+        response = b'{"ok":true}\n'
+        write = mock.Mock()
+        write.GetOverlappedResult.return_value = (len(data), 0)
+        read = mock.Mock()
+        read.GetOverlappedResult.return_value = (len(response), 0)
+        read.getbuffer.return_value = response
+        with (
+            mock.patch.object(helper, "wait_named_pipe", side_effect=[False, False, True]) as wait,
+            mock.patch.object(helper.time, "sleep"),
+            mock.patch.object(api, "CreateFile", return_value=71),
+            mock.patch.object(api, "WriteFile", return_value=(write, 0)) as write_file,
+            mock.patch.object(api, "ReadFile", return_value=(read, 0)),
+            mock.patch.object(api, "CloseHandle"),
+        ):
+            result = helper.bridge_request("Bridge", '{"cmd":"hello"}', 1000)
 
         self.assertEqual({"ok": True}, result)
-        self.assertEqual([], wait_results)
-        self.assertEqual([b'{"cmd":"hello"}\n'], writes)
+        self.assertEqual(3, wait.call_count)
+        self.assertTrue(all(call.args[0] == r"\\.\pipe\Bridge" for call in wait.call_args_list))
+        write_file.assert_called_once_with(71, data, overlapped=True)
 
     def test_bridge_clients_retry_busy_open_after_successful_wait(self) -> None:
         helper = load_helper_module()
+        api = helper._winapi
+        data = b'{"cmd":"hello"}\n'
+        response = b'{"ok":true}\n'
         for batch in (False, True):
             with self.subTest(batch=batch):
-                pipe = mock.MagicMock()
-                pipe.__enter__.return_value = pipe
-                pipe.readline.return_value = b'{"ok":true}\n'
+                write = mock.Mock()
+                write.GetOverlappedResult.return_value = (len(data), 0)
+                read = mock.Mock()
+                read.GetOverlappedResult.return_value = (len(response), 0)
+                read.getbuffer.return_value = response
                 with (
                     mock.patch.object(helper, "wait_named_pipe", return_value=True) as wait,
-                    mock.patch("builtins.open", side_effect=[ctypes.WinError(231), pipe]) as open_pipe,
+                    mock.patch.object(api, "CreateFile", side_effect=[ctypes.WinError(231), 71]) as open_pipe,
+                    mock.patch.object(api, "WriteFile", return_value=(write, 0)) as write_file,
+                    mock.patch.object(api, "ReadFile", return_value=(read, 0)),
+                    mock.patch.object(api, "CloseHandle") as close_pipe,
                 ):
                     if batch:
                         result = helper.bridge_request_many("Bridge", ['{"cmd":"hello"}'], 1000)
@@ -2029,7 +2014,9 @@ class WindowsDesktopControlTests(unittest.TestCase):
                         self.assertEqual({"ok": True}, result)
                 self.assertEqual(2, wait.call_count)
                 self.assertEqual(2, open_pipe.call_count)
-                pipe.write.assert_called_once_with(b'{"cmd":"hello"}\n')
+                self.assertEqual(api.FILE_FLAG_OVERLAPPED, open_pipe.call_args.args[5])
+                write_file.assert_called_once_with(71, data, overlapped=True)
+                close_pipe.assert_called_once_with(71)
 
     def test_bridge_client_busy_retry_uses_original_deadline(self) -> None:
         helper = load_helper_module()
@@ -2047,7 +2034,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         with (
             mock.patch.object(helper, "wait_named_pipe", side_effect=wait_named_pipe),
             mock.patch.object(helper.time, "monotonic", side_effect=lambda: clock[0]),
-            mock.patch("builtins.open", side_effect=busy_open),
+            mock.patch.object(helper._winapi, "CreateFile", side_effect=busy_open),
         ):
             with self.assertRaisesRegex(RuntimeError, "Named pipe is not available"):
                 helper.bridge_request("Bridge", '{"cmd":"hello"}', 8)
@@ -2056,53 +2043,32 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertGreater(timeouts[0], timeouts[1])
         self.assertGreaterEqual(timeouts[1], 1)
 
-    def test_bridge_request_reads_large_response_with_single_line_read(self) -> None:
+    def test_bridge_request_reads_large_response_in_chunks(self) -> None:
         helper = load_helper_module()
-        writes = []
-        byte_reads = []
-        line_reads = []
+        api = helper._winapi
+        data = b'{"cmd":"map"}\n'
         response = ('{"ok":true,"payload":"' + ("x" * 65536) + '"}\r\n').encode("utf-8")
-
-        class FakePipe:
-            def __init__(self) -> None:
-                self.response = response
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def write(self, data):
-                writes.append(data)
-
-            def read(self, size):
-                byte_reads.append(size)
-                if not self.response:
-                    return b""
-                data = self.response[:size]
-                self.response = self.response[size:]
-                return data
-
-            def readline(self):
-                line_reads.append(True)
-                data = self.response
-                self.response = b""
-                return data
-
-        original_wait_named_pipe = helper.wait_named_pipe
-        helper.wait_named_pipe = lambda _path, _timeout_ms: True
-        try:
-            with mock.patch("builtins.open", return_value=FakePipe()):
-                result = helper.bridge_request("Bridge", '{"cmd":"map"}', 1000)
-        finally:
-            helper.wait_named_pipe = original_wait_named_pipe
+        write = mock.Mock()
+        write.GetOverlappedResult.return_value = (len(data), 0)
+        reads = []
+        for chunk in (response[:65536], response[65536:]):
+            read = mock.Mock()
+            read.GetOverlappedResult.return_value = (len(chunk), 0)
+            read.getbuffer.return_value = chunk
+            reads.append((read, 0))
+        with (
+            mock.patch.object(helper, "wait_named_pipe", return_value=True),
+            mock.patch.object(api, "CreateFile", return_value=71),
+            mock.patch.object(api, "WriteFile", return_value=(write, 0)) as write_file,
+            mock.patch.object(api, "ReadFile", side_effect=reads) as read_file,
+            mock.patch.object(api, "CloseHandle"),
+        ):
+            result = helper.bridge_request("Bridge", '{"cmd":"map"}', 1000)
 
         self.assertEqual(True, result["ok"])
         self.assertEqual(65536, len(result["payload"]))
-        self.assertEqual([b'{"cmd":"map"}\n'], writes)
-        self.assertEqual([True], line_reads)
-        self.assertEqual([], byte_reads)
+        write_file.assert_called_once_with(71, data, overlapped=True)
+        self.assertEqual([mock.call(71, 65536, overlapped=True)] * 2, read_file.call_args_list)
 
     def test_wait_named_pipe_short_timeout_does_not_sleep_past_deadline(self) -> None:
         helper = load_helper_module()
@@ -2397,7 +2363,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
 
         def fake_bridge_request(pipe_name, request, timeout_ms):
             bridge_calls.append((pipe_name, json.loads(request), timeout_ms))
-            raise TimeoutError("bridge busy")
+            return {"ok": False, "errorCode": "bridge_busy"}
 
         def fake_command_uia_cache_map(args):
             uia_calls.append(args)
@@ -2504,8 +2470,8 @@ class WindowsDesktopControlTests(unittest.TestCase):
         calls = []
         printed = []
 
-        def fake_bridge_request(pipe_name, request, timeout_ms):
-            calls.append((pipe_name, json.loads(request), timeout_ms))
+        def fake_bridge_request(pipe_name, request, timeout_ms, *, connect_timeout_ms):
+            calls.append((pipe_name, json.loads(request), connect_timeout_ms))
             return {"ok": True, "cmd": "form.map", "controls": []}
 
         original_bridge_request = helper.bridge_request
@@ -2559,15 +2525,64 @@ class WindowsDesktopControlTests(unittest.TestCase):
         )
         self.assertEqual("maxlogic-bridge", printed[0]["mapSource"])
 
+    def test_fast_map_auto_bridge_allows_capture_to_outlast_connect_budget(self) -> None:
+        helper = load_helper_module()
+        api = helper._winapi
+        for cli_options, response_budget, capture_ms in (
+            ([], 250, 160),
+            (["--bridge-response-timeout-ms", "40"], 40, 15),
+            (["--timeout-ms", "20"], 20, 15),
+        ):
+            with self.subTest(cli_options=cli_options):
+                clock = [100.0]
+                response = b'{"ok":true,"cmd":"form.map","controls":[]}\n'
+                write = mock.Mock()
+                read = mock.Mock()
+                read.GetOverlappedResult.return_value = (len(response), 0)
+                read.getbuffer.return_value = response
+
+                def connect(_path, _timeout_ms):
+                    clock[0] += 0.004
+                    return True
+
+                def write_request(_pipe, data, *, overlapped):
+                    write.GetOverlappedResult.return_value = (len(data), 0)
+                    return write, 0
+
+                def wait_for_read(_event, timeout_ms):
+                    clock[0] += min(capture_ms, timeout_ms) / 1000
+                    return api.WAIT_OBJECT_0 if capture_ms <= timeout_ms else api.WAIT_TIMEOUT
+
+                with (
+                    mock.patch.object(helper.time, "monotonic", side_effect=lambda: clock[0]),
+                    mock.patch.object(helper, "matching_windows", return_value=[]),
+                    mock.patch.object(helper, "wait_named_pipe", side_effect=connect) as wait_pipe,
+                    mock.patch.object(api, "CreateFile", return_value=71),
+                    mock.patch.object(api, "WriteFile", side_effect=write_request),
+                    mock.patch.object(api, "ReadFile", return_value=(read, api.ERROR_IO_PENDING)),
+                    mock.patch.object(api, "WaitForSingleObject", side_effect=wait_for_read) as wait_read,
+                    mock.patch.object(api, "CloseHandle"),
+                    mock.patch.object(helper, "build_win32_map_response", return_value={"ok": True}),
+                    mock.patch.object(helper, "print_json") as output,
+                ):
+                    self.assertEqual(0, helper.main(["fast-map", "--pid", "4321", *cli_options]))
+
+                self.assertEqual("maxlogic-bridge", output.call_args.args[0]["mapSource"])
+                self.assertLessEqual(wait_pipe.call_args.args[1], 5)
+                wait_read.assert_called_once()
+                self.assertIn(wait_read.call_args.args[1], range(response_budget - 1, response_budget + 1))
+
     def test_fast_map_auto_bridge_fallback_uses_short_probe_timeout(self) -> None:
         helper = load_helper_module()
         bridge_calls = []
         win32_calls = []
         printed = []
 
-        def fake_bridge_request(pipe_name, request, timeout_ms):
-            bridge_calls.append((pipe_name, json.loads(request), timeout_ms))
-            raise RuntimeError("Named pipe is not available.")
+        def fake_bridge_request(pipe_name, request, timeout_ms, *, connect_timeout_ms):
+            bridge_calls.append((pipe_name, json.loads(request), connect_timeout_ms))
+            if error_code is None:
+                raise RuntimeError("Named pipe is not available.")
+            return {"ok": False, "errorCode": error_code}
 
         def fake_build_win32_map_response(args):
             win32_calls.append(args)
@@ -2598,27 +2613,35 @@ class WindowsDesktopControlTests(unittest.TestCase):
                 },
             )()
 
-            result = helper.command_fast_map(args)
+            for error_code in (None, "bridge_busy"):
+                with self.subTest(error_code=error_code):
+                    bridge_calls.clear()
+                    win32_calls.clear()
+                    printed.clear()
+                    self.assertEqual(0, helper.command_fast_map(args))
+                    self.assertEqual(1, len(bridge_calls))
+                    self.assertLessEqual(bridge_calls[0][2], 5)
+                    self.assertEqual(1, len(win32_calls))
+                    self.assertEqual("win32", printed[0]["mapSource"])
+                    self.assertEqual("geometry", win32_calls[0].detail)
+                    attempt, = printed[0]["fallbackAttempts"]
+                    if error_code is None:
+                        self.assertEqual("Named pipe is not available.", attempt["error"])
+                    else:
+                        self.assertEqual(error_code, attempt["response"]["errorCode"])
         finally:
             helper.bridge_request = original_bridge_request
             helper.build_win32_map_response = original_build_win32_map_response
             helper.matching_windows = original_matching_windows
             helper.print_json = original_print_json
 
-        self.assertEqual(0, result)
-        self.assertEqual(1, len(bridge_calls))
-        self.assertLessEqual(bridge_calls[0][2], 5)
-        self.assertEqual(1, len(win32_calls))
-        self.assertEqual("win32", printed[0]["mapSource"])
-        self.assertEqual("geometry", win32_calls[0].detail)
-
     def test_fast_map_auto_tries_default_bridge_pipe_for_handle_target(self) -> None:
         helper = load_helper_module()
         calls = []
         printed = []
 
-        def fake_bridge_request(pipe_name, request, timeout_ms):
-            calls.append((pipe_name, json.loads(request), timeout_ms))
+        def fake_bridge_request(pipe_name, request, timeout_ms, *, connect_timeout_ms):
+            calls.append((pipe_name, json.loads(request), connect_timeout_ms))
             return {"ok": True, "cmd": "form.map", "controls": []}
 
         original_bridge_request = helper.bridge_request
@@ -2680,8 +2703,8 @@ class WindowsDesktopControlTests(unittest.TestCase):
             def GetForegroundWindow():
                 return 3456
 
-        def fake_bridge_request(pipe_name, request, timeout_ms):
-            calls.append((pipe_name, json.loads(request), timeout_ms))
+        def fake_bridge_request(pipe_name, request, timeout_ms, *, connect_timeout_ms):
+            calls.append((pipe_name, json.loads(request), connect_timeout_ms))
             return {"ok": True, "cmd": "form.map", "controls": []}
 
         original_bridge_request = helper.bridge_request

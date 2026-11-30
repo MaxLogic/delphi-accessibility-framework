@@ -221,7 +221,7 @@ begin
       Result := ROLE_SYSTEM_CLIENT;
     UIA_DataGridControlTypeId:
       Result := ROLE_SYSTEM_TABLE;
-    UIA_DataItemControlTypeId:
+    UIA_DataItemControlTypeId, UIA_HeaderItemControlTypeId:
       Result := ROLE_SYSTEM_CELL;
     UIA_EditControlTypeId:
       Result := ROLE_SYSTEM_TEXT;

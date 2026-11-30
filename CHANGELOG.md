@@ -5,11 +5,13 @@
 ### Changed
 - Linking `MaxLogic.Accessibility.TmsAdvStringGridAdapters` enables protection for TMS password cell names, values, events and framework hint announcements. Password cells follow the same readback opt-ins as masked edits.
 - The local agent bridge pipe accepts request lines up to 1 MiB of UTF-8 and returns a protocol error for larger lines. Read and write deadlines release stalled connections.
+- Applications can opt in to UI Automation row and column header associations on individual VCL and TMS string grids. Data cell names stay cell-only.
 - Masked text is hidden by default in framework UI Automation, MSAA, change events, tooltips announced by the framework, and the agent bridge. This includes composite controls that forward the text of a masked child edit and the bridge’s selected text for a masked combo box. `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT=1` or `true` enables process-wide readback when the framework loads. A full bridge request with `"includeMaskedText":true` exposes the value in that response. Either option can disclose passwords to clients or output logs.
 - Framework edit Value reflects the exact control text, including empty text and significant whitespace. `TextHint` remains in HelpText. Bridge append preserves the original text. Framework UI Automation rejects writes to read-only edits. Framework UI Automation and MSAA report edits and combo boxes disabled by an ancestor as disabled, and UI Automation rejects writes to those controls.
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- Hosted VCL and TMS string grids publish one UI Automation focus event when the mouse wheel moves the current row. Scrolling the viewport alone does not announce a focus change.
 - Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
 - TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.

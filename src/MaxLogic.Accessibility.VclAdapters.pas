@@ -4,7 +4,7 @@ interface
 
 uses
   System.Classes, System.Types,
-  Winapi.Windows,
+  Winapi.ActiveX, Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.Grids,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore;
 
@@ -82,13 +82,60 @@ type
   TAccessibilityVclAdapters = record
   public
     class function ControlActionIsReachable(aControl: TControl): Boolean; static;
+    class procedure ClearGridHeaders(aGrid: TStringGrid); static;
     class function CreateTmsInplaceEditorProvider(aEditor: TInplaceEdit; const aApi: IAccessibilityUiaApi):
       IRawElementProviderSimple; static;
     class function CreateDefaultRegistry: IAccessibilityAdapterRegistry; static;
     class procedure RegisterDefaultAdapters(const aRegistry: IAccessibilityAdapterRegistry); static;
+    class procedure SetGridHeaders(aGrid: TStringGrid; const aHeaderRows, aHeaderColumns: array of Integer); static;
     class function SetHostedGridFocus(aGrid: TWinControl): HResult; static;
     class function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boolean; static;
     class function WindowControlOwnsFocus(aControl: TWinControl): Boolean; static;
+  end;
+
+  // Shared by the built-in and opt-in TMS string-grid adapters.
+  {$SCOPEDENUMS ON}
+  TGridHeaderAxis = (ghaRow, ghaColumn);
+  {$SCOPEDENUMS OFF}
+  TGridHeaderAxes = set of TGridHeaderAxis;
+
+  TAccessibilityGridTableProvider = class abstract(TAccessibilityHostedFragmentRoot, ITableProvider)
+  private
+    fHeaderGrid: TStringGrid;
+    function ActiveHeaderIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer;
+    function HeaderAxesAt(aCol, aRow: Integer; const aHeaderRows, aHeaderColumns: TArray<Integer>): TGridHeaderAxes;
+    function HasDeclaredHeaders: Boolean;
+    function HasHeaderWindow: Boolean;
+    function ReadHeaders(aAxis: TGridHeaderAxis; aFirst, aCount: Integer; out aRetVal: PSafeArray): HResult;
+  protected
+    constructor CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer; const aApi: IAccessibilityUiaApi);
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+    function HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer; virtual;
+    function HeaderLogicalCell(aCol, aRow: Integer): TPoint; virtual;
+    function HeaderRepresentative(aCol, aRow: Integer): TPoint; virtual;
+    function HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode; virtual; abstract;
+  public
+    function IsDeclaredHeaderCell(aCol, aRow: Integer): Boolean;
+    function GetRowHeaders(out aRetVal: PSafeArray): HResult; stdcall;
+    function GetColumnHeaders(out aRetVal: PSafeArray): HResult; stdcall;
+    function Get_RowOrColumnMajor(out aRetVal: RowOrColumnMajor): HResult; stdcall;
+  end;
+
+  TAccessibilityGridTableItemProvider = class abstract(TAccessibilityGridCellProvider, ITableItemProvider)
+  private
+    fTableProvider: TAccessibilityGridTableProvider;
+    function GetHeaderItems(aAxis: TGridHeaderAxis; out aRetVal: PSafeArray): HResult;
+    function HasTableItem: Boolean;
+  protected
+    fCol: Integer;
+    fRow: Integer;
+    constructor CreateTableItem(aTableProvider: TAccessibilityGridTableProvider; aGrid: TStringGrid;
+      aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+    function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+    function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+  public
+    function GetRowHeaderItems(out aRetVal: PSafeArray): HResult; stdcall;
+    function GetColumnHeaderItems(out aRetVal: PSafeArray): HResult; stdcall;
   end;
 
   // Only the affected grids pause item publication during a multi-step selection.
@@ -118,12 +165,17 @@ implementation
 uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
   System.TypInfo, System.Variants,
-  Winapi.ActiveX, Winapi.Messages,
+  Winapi.Messages,
   Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
-  MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Text;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
 type
+  TGridHeaderDeclaration = class(TComponent)
+  public
+    HeaderRows: TArray<Integer>;
+    HeaderColumns: TArray<Integer>;
+  end;
+
   TAccessibilityVclCheckBoxAccess = class(TCustomCheckBox);
   TAccessibilityVclControlAccess = class(TControl);
   TAccessibilityListBoxAccess = class(TCustomListBox);
@@ -461,12 +513,11 @@ type
     function Control: TControl;
   end;
 
-  TAccessibilityStringGridCellProvider = class(TAccessibilityGridCellProvider, IGridItemProvider, ISelectionItemProvider)
+  TAccessibilityStringGridCellProvider = class(TAccessibilityGridTableItemProvider, IGridItemProvider,
+    ISelectionItemProvider)
   private
-    fCol: Integer;
     fGrid: TStringGrid;
     fGridProvider: TAccessibilityStringGridProvider;
-    fRow: Integer;
     function IsVisibleCell: Boolean;
     function GetContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
     function SelectCore: HResult;
@@ -521,7 +572,7 @@ type
     function Select: HResult; stdcall;
   end;
 
-  TAccessibilityStringGridProvider = class(TAccessibilityHostedFragmentRoot, IAccessibilityVclControlProviderInfo,
+  TAccessibilityStringGridProvider = class(TAccessibilityGridTableProvider, IAccessibilityVclControlProviderInfo,
     IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
   private
     fCells: TDictionary<Int64, IAccessibilityProviderNode>;
@@ -572,6 +623,7 @@ type
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
+    function HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode; override;
     procedure PrepareChildrenForNavigation; override;
   public
     constructor Create(aGrid: TStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
@@ -615,6 +667,492 @@ begin
 end;
 
 function ControlIsInActiveVisibleTree(aControl: TControl): Boolean; forward;
+
+function FindGridHeaderDeclaration(aGrid: TStringGrid): TGridHeaderDeclaration;
+var
+  i: Integer;
+  lComponent: TComponent;
+begin
+  Result := nil;
+  if aGrid <> nil then
+  begin
+    for i := Pred(aGrid.ComponentCount) downto 0 do
+    begin
+      lComponent := aGrid.Components[i];
+      if lComponent is TGridHeaderDeclaration then
+      begin
+        Exit(TGridHeaderDeclaration(lComponent));
+      end;
+    end;
+  end;
+end;
+
+function GridHeaderIndices(const aIndices: array of Integer; aFixedCount: Integer): TArray<Integer>;
+var
+  i: Integer;
+  lCount: Integer;
+begin
+  SetLength(Result, Length(aIndices));
+  for i := 0 to High(aIndices) do
+  begin
+    if (aIndices[i] < 0) or (aIndices[i] >= aFixedCount) then
+    begin
+      raise EArgumentOutOfRangeException.CreateFmt('Grid header index %d is outside the fixed area.', [aIndices[i]]);
+    end;
+    Result[i] := aIndices[i];
+  end;
+  TArray.Sort<Integer>(Result);
+  lCount := 0;
+  for i := 0 to High(Result) do
+  begin
+    if (lCount = 0) or (Result[i] <> Result[lCount - 1]) then
+    begin
+      Result[lCount] := Result[i];
+      Inc(lCount);
+    end;
+  end;
+  SetLength(Result, lCount);
+end;
+
+function SameGridHeaderIndices(const aLeft, aRight: TArray<Integer>): Boolean;
+begin
+  Result := (Length(aLeft) = Length(aRight)) and
+    ((Length(aLeft) = 0) or CompareMem(Pointer(aLeft), Pointer(aRight), Length(aLeft) * SizeOf(Integer)));
+end;
+
+function CreateHeaderArray(const aHeaders: TList<IRawElementProviderSimple>; out aRetVal: PSafeArray): HResult;
+var
+  lArray: PSafeArray;
+  lCount: Integer;
+  lData: Pointer;
+  lElement: PPointer;
+  lHeader: IRawElementProviderSimple;
+begin
+  aRetVal := nil;
+  lCount := 0;
+  if aHeaders <> nil then
+  begin
+    lCount := aHeaders.Count;
+  end;
+  lArray := SafeArrayCreateVector(VT_UNKNOWN, 0, lCount);
+  if lArray = nil then
+  begin
+    Exit(E_OUTOFMEMORY);
+  end;
+  try
+    if (aHeaders <> nil) and (lCount > 0) then
+    begin
+      Result := SafeArrayAccessData(lArray, lData);
+      if Failed(Result) then
+      begin
+        Exit;
+      end;
+      try
+        lElement := PPointer(lData);
+        for lHeader in aHeaders do
+        begin
+          lHeader._AddRef;
+          lElement^ := Pointer(lHeader);
+          Inc(lElement);
+        end;
+      finally
+        SafeArrayUnaccessData(lArray);
+      end;
+    end;
+    aRetVal := lArray;
+    lArray := nil;
+    Result := S_OK;
+  finally
+    if lArray <> nil then
+    begin
+      SafeArrayDestroy(lArray); //PALOFF WARN44 release the unreturned array
+    end;
+  end;
+end;
+
+constructor TAccessibilityGridTableProvider.CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer;
+  const aApi: IAccessibilityUiaApi);
+begin
+  inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  fHeaderGrid := aGrid;
+end;
+
+function TAccessibilityGridTableProvider.HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer;
+begin
+  Result := -1;
+  if ((aAxis = TGridHeaderAxis.ghaColumn) and (fHeaderGrid.RowHeights[aIndex] > 0)) or
+    ((aAxis = TGridHeaderAxis.ghaRow) and (fHeaderGrid.ColWidths[aIndex] > 0)) then
+  begin
+    Result := aIndex;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.HeaderLogicalCell(aCol, aRow: Integer): TPoint;
+begin
+  Result := Point(aCol, aRow);
+end;
+
+function TAccessibilityGridTableProvider.HeaderRepresentative(aCol, aRow: Integer): TPoint;
+begin
+  Result := Point(aCol, aRow);
+end;
+
+function TAccessibilityGridTableProvider.ActiveHeaderIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer;
+begin
+  Result := -1;
+  if ((aAxis = TGridHeaderAxis.ghaColumn) and (aIndex < fHeaderGrid.FixedRows)) or
+    ((aAxis = TGridHeaderAxis.ghaRow) and (aIndex < fHeaderGrid.FixedCols)) then
+  begin
+    Result := HeaderDisplayIndex(aAxis, aIndex);
+  end;
+end;
+
+function TAccessibilityGridTableProvider.HasHeaderWindow: Boolean;
+begin
+  Result := not IsDisconnected and (fHeaderGrid <> nil) and (fHeaderGrid.Parent <> nil) and
+    fHeaderGrid.HandleAllocated;
+end;
+
+function TAccessibilityGridTableProvider.HasDeclaredHeaders: Boolean;
+var
+  lDeclaration: TGridHeaderDeclaration;
+  lIndex: Integer;
+begin
+  Result := False;
+  if not HasHeaderWindow then
+  begin
+    Exit;
+  end;
+  lDeclaration := FindGridHeaderDeclaration(fHeaderGrid);
+  if lDeclaration = nil then
+  begin
+    Exit;
+  end;
+  for lIndex in lDeclaration.HeaderRows do
+  begin
+    if ActiveHeaderIndex(TGridHeaderAxis.ghaColumn, lIndex) >= 0 then
+    begin
+      Exit(True);
+    end;
+  end;
+  for lIndex in lDeclaration.HeaderColumns do
+  begin
+    if ActiveHeaderIndex(TGridHeaderAxis.ghaRow, lIndex) >= 0 then
+    begin
+      Exit(True);
+    end;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.HeaderAxesAt(aCol, aRow: Integer;
+  const aHeaderRows, aHeaderColumns: TArray<Integer>): TGridHeaderAxes;
+var
+  lLogical: TPoint;
+  lPosition: Integer;
+begin
+  Result := [];
+  lLogical := HeaderLogicalCell(aCol, aRow);
+  if TArray.BinarySearch<Integer>(aHeaderRows, lLogical.Y, lPosition) and
+    (ActiveHeaderIndex(TGridHeaderAxis.ghaColumn, lLogical.Y) >= 0) then
+  begin
+    Include(Result, TGridHeaderAxis.ghaColumn);
+  end;
+  if TArray.BinarySearch<Integer>(aHeaderColumns, lLogical.X, lPosition) and
+    (ActiveHeaderIndex(TGridHeaderAxis.ghaRow, lLogical.X) >= 0) then
+  begin
+    Include(Result, TGridHeaderAxis.ghaRow);
+  end;
+end;
+
+function TAccessibilityGridTableProvider.IsDeclaredHeaderCell(aCol, aRow: Integer): Boolean;
+var
+  lDeclaration: TGridHeaderDeclaration;
+begin
+  Result := False;
+  if HasHeaderWindow then
+  begin
+    lDeclaration := FindGridHeaderDeclaration(fHeaderGrid);
+    if lDeclaration <> nil then
+    begin
+      Result := HeaderAxesAt(aCol, aRow, lDeclaration.HeaderRows, lDeclaration.HeaderColumns) <> [];
+    end;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if (aPatternId = UIA_TablePatternId) and HasDeclaredHeaders then
+  begin
+    Exit(Self as ITableProvider);
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityGridTableProvider.ReadHeaders(aAxis: TGridHeaderAxis; aFirst, aCount: Integer;
+  out aRetVal: PSafeArray): HResult;
+var
+  lDeclaration: TGridHeaderDeclaration;
+  lFixedCount: Integer;
+  lFirst: Integer;
+  lHeader: IAccessibilityProviderNode;
+  lHeaderColumns: TArray<Integer>;
+  lHeaderRows: TArray<Integer>;
+  lHeaders: TList<IRawElementProviderSimple>;
+  lIndex: Integer;
+  lKey: Int64;
+  lLast: Integer;
+  lLevel: Integer;
+  lLevels: TArray<Integer>;
+  lPosition: Integer;
+  lRange: Integer;
+  lRepresentative: TPoint;
+  lScrollFirst: Integer;
+  lScrollLast: Integer;
+  lSeen: THashSet<Int64>;
+  lSpanLast: Integer;
+begin
+  aRetVal := nil;
+  if IsDisconnected then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if not HasHeaderWindow then
+  begin
+    Exit(CreateHeaderArray(nil, aRetVal));
+  end;
+  if not HasDeclaredHeaders then
+  begin
+    Exit(UIA_E_NOTSUPPORTED);
+  end;
+
+  lDeclaration := FindGridHeaderDeclaration(fHeaderGrid);
+  lHeaderRows := lDeclaration.HeaderRows;
+  lHeaderColumns := lDeclaration.HeaderColumns;
+  if aAxis = TGridHeaderAxis.ghaColumn then
+  begin
+    lLevels := lHeaderRows;
+    lSpanLast := Pred(fHeaderGrid.ColCount);
+    lFixedCount := fHeaderGrid.FixedCols;
+    lScrollFirst := fHeaderGrid.LeftCol;
+    lScrollLast := lScrollFirst + fHeaderGrid.VisibleColCount + 1;
+  end else begin
+    lLevels := lHeaderColumns;
+    lSpanLast := Pred(fHeaderGrid.RowCount);
+    lFixedCount := fHeaderGrid.FixedRows;
+    lScrollFirst := fHeaderGrid.TopRow;
+    lScrollLast := lScrollFirst + fHeaderGrid.VisibleRowCount + 1;
+  end;
+  if aCount >= 0 then
+  begin
+    lSpanLast := Min(lSpanLast, aFirst + aCount - 1);
+  end;
+
+  lHeaders := TList<IRawElementProviderSimple>.Create;
+  try
+    if (Length(lLevels) = 0) or not ControlIsInActiveVisibleTree(fHeaderGrid) then
+    begin
+      Exit(CreateHeaderArray(lHeaders, aRetVal));
+    end;
+    if aCount < 0 then
+    begin
+      PrepareChildrenForNavigation;
+    end;
+    lSeen := THashSet<Int64>.Create;
+    try
+      // The fixed and scrolling bands are disjoint when the grid is scrolled.
+      for lRange := 0 to 1 do
+      begin
+        if lRange = 0 then
+        begin
+          lFirst := aFirst;
+          lLast := Min(lSpanLast, Pred(lFixedCount));
+        end else begin
+          lFirst := Max(aFirst, Max(lFixedCount, lScrollFirst));
+          lLast := Min(lSpanLast, lScrollLast);
+        end;
+        for lIndex := lFirst to lLast do
+        begin
+          for lLevel in lLevels do
+          begin
+            lPosition := ActiveHeaderIndex(aAxis, lLevel);
+            if lPosition < 0 then
+            begin
+              Continue;
+            end;
+            if aAxis = TGridHeaderAxis.ghaColumn then
+            begin
+              lRepresentative := HeaderRepresentative(lIndex, lPosition);
+            end else begin
+              lRepresentative := HeaderRepresentative(lPosition, lIndex);
+            end;
+            // Corners identify neither axis. Merged headers can cover several coordinates.
+            lKey := CellKey(lRepresentative.X, lRepresentative.Y);
+            if (HeaderAxesAt(lRepresentative.X, lRepresentative.Y, lHeaderRows, lHeaderColumns) <> [aAxis]) or
+              not lSeen.Add(lKey) then
+            begin
+              Continue;
+            end;
+            lHeader := HeaderProviderAt(lRepresentative.X, lRepresentative.Y);
+            if lHeader <> nil then
+            begin
+              lHeaders.Add(lHeader.RawElementProvider);
+            end;
+          end;
+        end;
+      end;
+      Result := CreateHeaderArray(lHeaders, aRetVal);
+    finally
+      lSeen.Free;
+    end;
+  finally
+    lHeaders.Free;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.GetRowHeaders(out aRetVal: PSafeArray): HResult;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetRowHeaders');
+    Result := ReadHeaders(TGridHeaderAxis.ghaRow, 0, -1, aRetVal);
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetRowHeaders', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.GetColumnHeaders(out aRetVal: PSafeArray): HResult;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetColumnHeaders');
+    Result := ReadHeaders(TGridHeaderAxis.ghaColumn, 0, -1, aRetVal);
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetColumnHeaders', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+function TAccessibilityGridTableProvider.Get_RowOrColumnMajor(out aRetVal: RowOrColumnMajor): HResult;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_RowOrColumnMajor');
+    aRetVal := RowOrColumnMajor_Indeterminate;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
+    if not HasDeclaredHeaders then
+    begin
+      Exit(UIA_E_NOTSUPPORTED);
+    end;
+    aRetVal := RowOrColumnMajor_RowMajor;
+    Result := S_OK;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_RowOrColumnMajor', ExceptObject);
+    aRetVal := RowOrColumnMajor_Indeterminate;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+constructor TAccessibilityGridTableItemProvider.CreateTableItem(aTableProvider: TAccessibilityGridTableProvider;
+  aGrid: TStringGrid; aCol, aRow: Integer; const aRuntimeId: array of Integer; const aApi: IAccessibilityUiaApi);
+begin
+  inherited CreateNode(aRuntimeId, 0, aApi, aGrid);
+  fTableProvider := aTableProvider;
+  fCol := aCol;
+  fRow := aRow;
+end;
+
+function TAccessibilityGridTableItemProvider.HasTableItem: Boolean;
+begin
+  Result := (fTableProvider <> nil) and fTableProvider.HasDeclaredHeaders and
+    not fTableProvider.IsDeclaredHeaderCell(fCol, fRow);
+end;
+
+function TAccessibilityGridTableItemProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
+begin
+  if (aPatternId = UIA_TableItemPatternId) and HasTableItem then
+  begin
+    Exit(Self as ITableItemProvider);
+  end;
+  Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityGridTableItemProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
+  out aValue: OleVariant): Boolean;
+begin
+  if aPropertyId <> UIA_ControlTypePropertyId then
+  begin
+    Exit(inherited DoGetPropertyValue(aPropertyId, aValue));
+  end;
+  if (fTableProvider <> nil) and fTableProvider.IsDeclaredHeaderCell(fCol, fRow) then
+  begin
+    aValue := UIA_HeaderItemControlTypeId;
+  end else begin
+    aValue := UIA_DataItemControlTypeId;
+  end;
+  Result := True;
+end;
+
+function TAccessibilityGridTableItemProvider.GetHeaderItems(aAxis: TGridHeaderAxis;
+  out aRetVal: PSafeArray): HResult;
+var
+  lGridItem: IGridItemProvider;
+  lStart: Integer;
+  lSpan: Integer;
+begin
+  aRetVal := nil;
+  if IsDisconnected then
+  begin
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
+  end;
+  if (fTableProvider <> nil) and not fTableProvider.HasHeaderWindow then
+  begin
+    Exit(CreateHeaderArray(nil, aRetVal));
+  end;
+  if not HasTableItem or not Supports(Self, IGridItemProvider, lGridItem) then
+  begin
+    Exit(UIA_E_NOTSUPPORTED);
+  end;
+  if aAxis = TGridHeaderAxis.ghaColumn then
+  begin
+    lStart := fCol;
+    Result := lGridItem.Get_ColumnSpan(lSpan);
+  end else begin
+    lStart := fRow;
+    Result := lGridItem.Get_RowSpan(lSpan);
+  end;
+  if Succeeded(Result) then
+  begin
+    Result := fTableProvider.ReadHeaders(aAxis, lStart, lSpan, aRetVal);
+  end;
+end;
+
+function TAccessibilityGridTableItemProvider.GetRowHeaderItems(out aRetVal: PSafeArray): HResult;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetRowHeaderItems');
+    Result := GetHeaderItems(TGridHeaderAxis.ghaRow, aRetVal);
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetRowHeaderItems', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
+function TAccessibilityGridTableItemProvider.GetColumnHeaderItems(out aRetVal: PSafeArray): HResult;
+begin
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetColumnHeaderItems');
+    Result := GetHeaderItems(TGridHeaderAxis.ghaColumn, aRetVal);
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('UIA GetColumnHeaderItems', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
+end;
+
 
 function PointFromMessageResult(aValue: LRESULT): TPoint;
 var
@@ -998,7 +1536,8 @@ function TryGetVisibleGridCellRect(aGrid: TStringGrid; aCol: Integer; aRow: Inte
 begin
   aCellRect := TRect.Empty;
   Result := False;
-  if (aGrid = nil) or (aCol < 0) or (aCol >= aGrid.ColCount) or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if (aGrid = nil) or not aGrid.HandleAllocated or (aCol < 0) or (aCol >= aGrid.ColCount) or
+    (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -1113,6 +1652,22 @@ begin
   end;
 end;
 
+function GridHeaderNeedsTmsMaskPolicy(aGrid: TStringGrid; aCol, aRow: Integer): Boolean;
+var
+  lDeclaration: TGridHeaderDeclaration;
+  lPosition: Integer;
+begin
+  Result := False;
+  if not TAccessibilityGridText.IsTmsGrid(aGrid) then
+  begin
+    Exit;
+  end;
+  lDeclaration := FindGridHeaderDeclaration(aGrid);
+  Result := (lDeclaration <> nil) and
+    (((aRow < aGrid.FixedRows) and TArray.BinarySearch<Integer>(lDeclaration.HeaderRows, aRow, lPosition)) or
+    ((aCol < aGrid.FixedCols) and TArray.BinarySearch<Integer>(lDeclaration.HeaderColumns, aCol, lPosition)));
+end;
+
 class function TAccessibilityGridText.CellIsMasked(aGrid: TStringGrid; aStoredCol, aRow: Integer): Boolean;
 begin
   if aGrid = nil then
@@ -1123,7 +1678,9 @@ begin
   begin
     Exit(gTmsGridCellMask(aGrid, aStoredCol, aRow));
   end;
-  Result := (aStoredCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow);
+  // The optional TMS unit supplies the vendor policy. Suppress newly declared headings when it is unavailable.
+  Result := GridHeaderNeedsTmsMaskPolicy(aGrid, aStoredCol, aRow) or
+    ((aStoredCol = aGrid.Col) and GridEditorIsMasked(aGrid, aRow));
 end;
 
 class function TAccessibilityGridText.ReadCellText(aGrid: TStringGrid; aStoredCol, aRow: Integer;
@@ -1341,7 +1898,7 @@ var
   lUseHeaderFormat: Boolean;
 begin
   Result := '';
-  if (aGrid = nil) or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if (aGrid = nil) or not aGrid.HandleAllocated or (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -1913,7 +2470,8 @@ var
   lLastScrollableCol: Integer;
 begin
   Result := False;
-  if (aGrid = nil) or not ControlIsInActiveVisibleTree(aGrid) or (aRow < 0) or (aRow >= aGrid.RowCount) then
+  if (aGrid = nil) or not aGrid.HandleAllocated or not ControlIsInActiveVisibleTree(aGrid) or
+    (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
   end;
@@ -5697,12 +6255,9 @@ constructor TAccessibilityStringGridCellProvider.Create(aGridProvider: TAccessib
   aGrid: TStringGrid; aCol: Integer; aRow: Integer; const aRuntimeId: array of Integer;
   const aApi: IAccessibilityUiaApi);
 begin
-  inherited CreateNode(aRuntimeId, 0, aApi, aGrid);
+  inherited CreateTableItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
   fGridProvider := aGridProvider;
   fGrid := aGrid;
-  fCol := aCol;
-  fRow := aRow;
-  SetProperty(UIA_ControlTypePropertyId, UIA_DataItemControlTypeId);
   SetProperty(UIA_ClassNamePropertyId, 'TStringGridCell');
   SetProperty(UIA_HelpTextPropertyId, '');
 end;
@@ -5762,7 +6317,9 @@ end;
 function TAccessibilityStringGridCellProvider.HasMaskedCellValue: Boolean;
 begin
   // The generic in-place EDIT keeps its native value and the cell keeps its existing patterns.
-  Result := TAccessibilityGridText.UsesTmsMaskPolicy(fGrid) and inherited HasMaskedCellValue;
+  Result := not IsDisconnected and (TAccessibilityGridText.UsesTmsMaskPolicy(fGrid) or
+    GridHeaderNeedsTmsMaskPolicy(fGrid, fCol, fRow)) and
+    inherited HasMaskedCellValue;
 end;
 
 function TAccessibilityStringGridCellProvider.ReadCellText(aAllowMasked: Boolean): string;
@@ -5927,18 +6484,8 @@ begin
 end;
 
 function TAccessibilityStringGridCellProvider.IsVisibleCell: Boolean;
-var
-  lCellRect: TRect;
 begin
-  Result := False;
-  if (fGrid = nil) or not ControlIsInActiveVisibleTree(fGrid) or (fCol < 0) or (fCol >= fGrid.ColCount) or
-    (fRow < 0) or (fRow >= fGrid.RowCount) then
-  begin
-    Exit;
-  end;
-
-  lCellRect := fGrid.CellRect(fCol, fRow);
-  Result := IsVisibleCellRect(lCellRect);
+  Result := (fGrid <> nil) and ControlIsInActiveVisibleTree(fGrid) and GridCellIsVisible(fGrid, fCol, fRow);
 end;
 
 function TAccessibilityStringGridCellProvider.RemoveFromSelection: HResult;
@@ -6032,7 +6579,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) or
+  if (fGrid = nil) or IsDisconnected or not fGrid.HandleAllocated or not ControlIsInActiveVisibleTree(fGrid) or
     (fRow < 0) or (fRow >= fGrid.RowCount) then
   begin
     Exit;
@@ -6386,14 +6933,27 @@ begin
     fCells.Remove(lKey);
   end;
 
-  if (Result = nil) and (fGrid <> nil) and (aCol >= 0) and (aCol < fGrid.ColCount) and
-    (aRow >= 0) and (aRow < fGrid.RowCount) then
+  if (Result = nil) and (fGrid <> nil) and fGrid.HandleAllocated and
+    (aCol >= 0) and (aCol < fGrid.ColCount) and (aRow >= 0) and (aRow < fGrid.RowCount) then
   begin
     Result := TAccessibilityStringGridCellProvider.Create(Self, fGrid, aCol, aRow,
       [fProviderRuntimeId, aRow, aCol], fUiaApi) as
       IAccessibilityProviderNode;
     AddChild(Result);
     fCells.Add(lKey, Result);
+  end;
+end;
+
+function TAccessibilityStringGridProvider.HeaderProviderAt(aCol, aRow: Integer): IAccessibilityProviderNode;
+begin
+  Result := nil;
+  if IsVisibleCell(aCol, aRow) then
+  begin
+    Result := CellProvider(aCol, aRow);
+    if Result = nil then
+    begin
+      Result := EnsureCellProvider(aCol, aRow);
+    end;
   end;
 end;
 
@@ -6723,7 +7283,7 @@ constructor TAccessibilityStringGridProvider.Create(aGrid: TStringGrid; aRuntime
 var
   lTextInfo: TAccessibilityTextInfo;
 begin
-  inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  inherited CreateTableRoot(aGrid, aRuntimeId, aApi);
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fRows := TDictionary<Integer, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;
@@ -6821,6 +7381,7 @@ begin
   begin
     Exit(Self as ISelectionProvider);
   end;
+  Result := inherited DoGetPatternProvider(aPatternId);
 end;
 
 function TAccessibilityStringGridProvider.CanExposeFocusedItem: Boolean;
@@ -7130,17 +7691,8 @@ begin
 end;
 
 function TAccessibilityStringGridProvider.IsVisibleCell(aCol: Integer; aRow: Integer): Boolean;
-var
-  lCellRect: TRect;
 begin
-  Result := False;
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
-  begin
-    Exit;
-  end;
-
-  lCellRect := fGrid.CellRect(aCol, aRow);
-  Result := IsVisibleCellRect(lCellRect);
+  Result := GridCellIsVisible(fGrid, aCol, aRow);
 end;
 
 procedure TAccessibilityStringGridProvider.PrepareChildrenForNavigation;
@@ -7167,6 +7719,50 @@ begin
     lTextInfo.Name, lTextInfo.HelpText, aApi);
   Result := lProvider;
   lProvider.SetPublishNativeWindowHandle(True);
+end;
+
+class procedure TAccessibilityVclAdapters.ClearGridHeaders(aGrid: TStringGrid);
+var
+  lDeclaration: TGridHeaderDeclaration;
+begin
+  lDeclaration := FindGridHeaderDeclaration(aGrid);
+  if lDeclaration <> nil then
+  begin
+    lDeclaration.Free;
+    TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid);
+  end;
+end;
+
+class procedure TAccessibilityVclAdapters.SetGridHeaders(aGrid: TStringGrid;
+  const aHeaderRows, aHeaderColumns: array of Integer);
+var
+  lColumns: TArray<Integer>;
+  lDeclaration: TGridHeaderDeclaration;
+  lRows: TArray<Integer>;
+begin
+  if aGrid = nil then
+  begin
+    raise EArgumentNilException.Create('Grid must not be nil.');
+  end;
+  if (Length(aHeaderRows) = 0) and (Length(aHeaderColumns) = 0) then
+  begin
+    ClearGridHeaders(aGrid);
+    Exit;
+  end;
+  lRows := GridHeaderIndices(aHeaderRows, aGrid.FixedRows);
+  lColumns := GridHeaderIndices(aHeaderColumns, aGrid.FixedCols);
+  lDeclaration := FindGridHeaderDeclaration(aGrid);
+  if lDeclaration = nil then
+  begin
+    lDeclaration := TGridHeaderDeclaration.Create(aGrid);
+  end else if SameGridHeaderIndices(lDeclaration.HeaderRows, lRows) and
+    SameGridHeaderIndices(lDeclaration.HeaderColumns, lColumns) then
+  begin
+    Exit;
+  end;
+  lDeclaration.HeaderRows := lRows;
+  lDeclaration.HeaderColumns := lColumns;
+  TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid);
 end;
 
 class function TAccessibilityVclAdapters.CreateDefaultRegistry: IAccessibilityAdapterRegistry;

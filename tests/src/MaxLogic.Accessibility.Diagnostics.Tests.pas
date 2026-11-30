@@ -1440,7 +1440,7 @@ begin
   try
     TAccessibilityDiagnostics.Configure(lLogFile);
     TAccessibilityDiagnostics.Log('diagnostic probe message');
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
 
     Assert.IsTrue(TFile.Exists(lLogFile), 'Diagnostics did not create a log file.');
     lLogText := ReadSharedLogText(lLogFile);
@@ -1561,7 +1561,7 @@ begin
     except
       TAccessibilityDiagnostics.LogBoundaryException('UIA SetValue', ExceptObject);
     end;
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     lLogText := ReadSharedLogText(lLogFile);
     Assert.Contains(lLogText, 'UIA SetValue');
     Assert.Contains(lLogText, 'EInvalidOperation');
@@ -1583,7 +1583,7 @@ begin
     TAccessibilityDiagnosticsInternals.SetMaximumLogBytes(cMaximumBytes);
     TAccessibilityDiagnostics.Configure(lLogFile);
     TAccessibilityDiagnostics.Log(StringOfChar('x', cMaximumBytes * 2));
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
 
     Assert.IsTrue(TFile.GetSize(lLogFile) <= cMaximumBytes, 'Diagnostics log exceeded its configured bound.');
     Assert.IsTrue(TAccessibilityDiagnosticsInternals.DroppedLogRecordCount > 0,
@@ -1610,7 +1610,7 @@ begin
     TAccessibilityDiagnostics.Configure(lLogFile);
     lCallerThreadId := GetCurrentThreadId;
     TAccessibilityDiagnostics.Log('background writer probe');
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     lWriterThreadId := TAccessibilityDiagnosticsInternals.LogFileWriteThreadId;
 
     Assert.IsTrue(lWriterThreadId <> 0, 'Diagnostics did not record a filesystem writer thread.');
@@ -1723,7 +1723,7 @@ begin
     Assert.IsTrue(TAccessibilityDiagnosticsInternals.DroppedLogRecordCount > 0,
       'A full diagnostics queue must drop records instead of waiting for the writer.');
     TAccessibilityDiagnosticsInternals.PauseLogWriter(False);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not drain after resuming.');
+    RequireDiagnosticsFlush('Diagnostics did not drain after resuming.');
     Assert.Contains(ReadSharedLogText(lLogFile), 'Diagnostics dropped ',
       'Diagnostics log did not report the queue-overflow drop.');
   finally
@@ -1749,7 +1749,7 @@ begin
     lReader := TFileStream.Create(lLogFile, fmOpenRead or fmShareDenyNone);
     try
       TAccessibilityDiagnostics.Log('current run');
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+      RequireDiagnosticsFlush;
     finally
       lReader.Free;
     end;

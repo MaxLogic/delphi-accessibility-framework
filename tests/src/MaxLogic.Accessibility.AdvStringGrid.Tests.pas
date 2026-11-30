@@ -27,9 +27,6 @@ type
     [Test]
     [Category('AdvStringGridAccessibility,A11y190Grid')]
     procedure MaskedCellReadbackUsesTheGridPasswordRule;
-    [Test]
-    [Category('AdvStringGridAccessibility,Grid,A11Y202')]
-    procedure DeclaredMergedHeadersUseVisibleRepresentativesAndRedactText;
     [TestCase('Default password editor', '0')]
     [TestCase('Cell password editor', '1')]
     [TestCase('Column password editor', '2')]
@@ -63,6 +60,9 @@ type
     [TestCase('TMSSpin', 'True,3')]
     [Category('AdvStringGridAccessibility,A11y190Matrix,A11y190Grid')]
     procedure DisplayPasswordCellProtectsInplaceEditor(aUseTmsProvider: Boolean; aOtherIndex: Integer);
+    [Test]
+    [Category('AdvStringGridAccessibility,Grid,A11Y202,A11y190Grid')]
+    procedure DeclaredMergedHeadersUseVisibleRepresentativesAndRedactText;
     [Category('AdvStringGridAccessibility,A11Y198')]
     [TestCase('Accepted', 'False')]
     [TestCase('Vetoed', 'True')]
@@ -153,7 +153,7 @@ uses
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 type
   TAdvColumnGridDescendant = class(TAdvColumnGrid);
@@ -1401,7 +1401,7 @@ begin
     Assert.AreEqual<HResult>(lExpected, lResult, 'Veto or vetoed rollback result');
     if aVetoRestore then
     begin
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      RequireDiagnosticsFlush;
       TAccessibilityDiagnostics.Disable;
       Assert.IsTrue(TFile.ReadAllText(lLogPath).Contains('rollback failed (source restored=False, peer restored=True)'),
         'The rollback failure identifies the grid that could not be restored');
@@ -2346,6 +2346,7 @@ procedure TAdvStringGridAccessibilityTests.DeclaredMergedHeadersUseVisibleRepres
 const
   cSecret = 'Secret column header';
 var
+  lAccessible: IAccessible;
   lArray: PSafeArray;
   lCell: IRawElementProviderSimple;
   lExpected: string;
@@ -2363,8 +2364,10 @@ var
   lSpan: Integer;
   lTable: ITableProvider;
   lTableItem: ITableItemProvider;
+  lText: WideString;
   lUpper: LongInt;
   lUnknown: IUnknown;
+  lValue: IValueProvider;
 begin
   CreateScrollableAdvGridFixture(lForm, lGrid);
   lProbe := TAdvGridPasswordProbe.Create;
@@ -2399,6 +2402,15 @@ begin
     end;
     Assert.AreEqual(lExpected, ProviderStringProperty(lHeaderFragment, UIA_NamePropertyId));
     Assert.AreNotEqual(0, ProviderIntProperty(lHeaderFragment, UIA_IsPasswordPropertyId));
+    Assert.AreEqual(lExpected, ProviderStringProperty(lHeaderFragment, UIA_ValueValuePropertyId));
+    Assert.IsTrue(Supports(ProviderPattern(lHeaderFragment, UIA_ValuePatternId), IValueProvider, lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lValue.Get_Value(lText));
+    Assert.AreEqual(lExpected, string(lText));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lHeader);
+    Assert.AreEqual<HRESULT>(Ord(lExpected = ''), lAccessible.Get_accName(CHILDID_SELF, lText));
+    Assert.AreEqual(lExpected, string(lText));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accValue(CHILDID_SELF, lText));
+    Assert.AreEqual(lExpected, string(lText));
 
     Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 1, lCell));
     Assert.AreEqual('Visible data', ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));

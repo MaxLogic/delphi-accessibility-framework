@@ -9,10 +9,18 @@ uses
   Vcl.Controls, Vcl.Forms, Vcl.Grids,
   AdvGrid, AdvObj,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
 type
-  TAdvStringGridAccess = class(TAdvStringGrid);
+  TAdvStringGridAccess = class(TAdvStringGrid)
+  public
+    procedure MarkPasswordHeader(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+  end;
+
+procedure TAdvStringGridAccess.MarkPasswordHeader(aSender: TObject; aRow, aCol: Integer; var aMasked: Boolean);
+begin
+  aMasked := (aRow = 0) and (aCol = 1);
+end;
 
 procedure Check(aCondition: Boolean; const aMessage: string);
 begin
@@ -68,17 +76,30 @@ begin
 end;
 
 procedure CheckGridWithoutTmsAdapter(aEditor: TEditorType);
+const
+  cHeaderText = 'Protected declared header';
 var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lExpected: string;
   lForm: TForm;
   lGrid: TAdvStringGrid;
   lEditor: TInplaceEdit;
   lMap: string;
   lReadback: string;
+  lReadbackEnabled: Boolean;
   lRoot: IAccessibilityProviderNode;
+  lGridPattern: IGridProvider;
+  lText: WideString;
+  lUnknown: IUnknown;
+  lValue: IValueProvider;
+  lProperty: OleVariant;
 begin
+  lReadback := System.SysUtils.GetEnvironmentVariable('MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT');
+  lReadbackEnabled := (lReadback = '1') or SameText(lReadback, 'true');
   lForm := TForm.Create(nil);
   try
-    lGrid := TAdvStringGrid.Create(lForm);
+    lGrid := TAdvStringGridAccess.Create(lForm);
     lGrid.Parent := lForm;
     lGrid.Align := alClient;
     lGrid.ColCount := 3;
@@ -123,8 +144,7 @@ begin
       SendMessage(lEditor.Handle, EM_SETPASSWORDCHAR, Ord('*'), 0);
       Check(SendMessage(lEditor.Handle, EM_GETPASSWORDCHAR, 0, 0) = Ord('*'), 'The editor is not masked.');
       lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
-      lReadback := System.SysUtils.GetEnvironmentVariable('MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT');
-      if (lReadback = '1') or SameText(lReadback, 'true') then
+      if lReadbackEnabled then
       begin
         CheckCell(GridPatternOf(lRoot), 1, 1, 'Alice', True);
       end else begin
@@ -132,6 +152,47 @@ begin
       end;
       CheckCell(GridPatternOf(lRoot), 1, 2, 'Notes text');
     end;
+
+    lRoot := nil;
+    lGrid.Cells[1, 0] := cHeaderText;
+    lGrid.OnIsPasswordCell := TAdvStringGridAccess(lGrid).MarkPasswordHeader;
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], []);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lGridPattern := GridPatternOf(lRoot);
+    Check(lGridPattern.GetItem(0, 1, lCell) = S_OK, 'Declared header provider missing.');
+    Check((lCell.GetPropertyValue(UIA_ControlTypePropertyId, lProperty) = S_OK) and
+      (Integer(lProperty) = UIA_HeaderItemControlTypeId), 'Declared cell has the wrong role.');
+    Check((lCell.GetPropertyValue(UIA_IsPasswordPropertyId, lProperty) = S_OK) and
+      Boolean(lProperty), 'Declared header does not report protected text.');
+    lExpected := '';
+    if lReadbackEnabled then
+    begin
+      lExpected := cHeaderText;
+    end;
+    Check((lCell.GetPropertyValue(UIA_NamePropertyId, lProperty) = S_OK) and (VarToStr(lProperty) = lExpected),
+      'Declared header has the wrong UIA name.');
+    Check((lCell.GetPatternProvider(UIA_ValuePatternId, lUnknown) = S_OK) and
+      Supports(lUnknown, IValueProvider, lValue), 'Declared header has no masked-cell Value pattern.');
+    Check((lValue.Get_Value(lText) = S_OK) and (lText = lExpected), 'Declared header has the wrong UIA value.');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    Check((lAccessible.Get_accName(CHILDID_SELF, lText) = Ord(lExpected = '')) and
+      (lText = lExpected), 'Declared header has the wrong MSAA name.');
+    Check((lAccessible.Get_accValue(CHILDID_SELF, lText) = S_OK) and
+      (lText = lExpected), 'Declared header has the wrong MSAA value.');
+
+    lMap := TAccessibilityAgentBridge.Execute('{"cmd":"provider.map","target":"handle","handle":' +
+      UIntToStr(NativeUInt(lForm.Handle)) + '}');
+    Check(lMap.Contains('"ok":true') and (lMap.Contains(cHeaderText) = (lExpected <> '')),
+      'Default bridge read has the wrong declared header disclosure.');
+    lMap := TAccessibilityAgentBridge.Execute('{"cmd":"provider.map","target":"handle","handle":' +
+      UIntToStr(NativeUInt(lForm.Handle)) + ',"includeMaskedText":true}');
+    Check(lMap.Contains('"ok":true') and lMap.Contains(cHeaderText),
+      'Explicit bridge read omitted the declared header text.');
+
+    lRoot := nil;
+    lGrid.Free;
+    Check((lAccessible.Get_accValue(CHILDID_SELF, lText) = S_FALSE) and (lText = ''),
+      'Reading retained MSAA Value touched the destroyed grid.');
   finally
     lRoot := nil;
     lForm.Free;

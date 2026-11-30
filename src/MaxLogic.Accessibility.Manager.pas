@@ -20,6 +20,8 @@ type
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
   end;
 
+  TAccessibilityAnnouncementPriority = (apNormal, apUrgent);
+
   TAccessibilityManager = record
   public
     class procedure Install(aApplication: TApplication); overload; static;
@@ -37,6 +39,9 @@ type
     class procedure SetNativeLabelNames(aEnabled: Boolean); static;
     // Display a VCL balloon for an explicit action and announce it when it appears.
     class procedure ShowBalloonHint(aControl: TControl; aHint: TCustomHint); static;
+    class function TryAnnounce(aForm: TCustomForm; const aText: string): Boolean; overload; static;
+    class function TryAnnounce(aForm: TCustomForm; const aText: string; aPriority: TAccessibilityAnnouncementPriority;
+      const aActivityId: string = 'vcl-announcement'): Boolean; overload; static;
     class procedure Uninstall; static;
   end;
 
@@ -68,7 +73,7 @@ type
 implementation
 
 uses
-  System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
+  System.Character, System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
   Winapi.Messages,
   Vcl.ActnMan, Vcl.ActnMenus, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Text,
@@ -278,6 +283,8 @@ type
     procedure PruneRuntimeGridNames(aGridKey: Pointer = nil);
     procedure PruneRuntimePropertySnapshots(const aTree: IAccessibilityScanTree);
     function RuntimeSyncActive: Boolean;
+    function PublishAnnouncement(const aText, aActivityId: string;
+      aPriority: TAccessibilityAnnouncementPriority): Boolean;
     function ReconcileRuntimeHierarchy(aPublishChanges: Boolean): Boolean;
     function Passivate: Boolean;
     procedure ReleaseChildHooks;
@@ -3469,6 +3476,58 @@ begin
     lKey := Pointer(lControlInfo.Control);
   end;
   fDirtyProviders.AddOrSetValue(lKey, aProvider);
+end;
+
+function TAccessibilityFormWindowHook.PublishAnnouncement(const aText, aActivityId: string;
+  aPriority: TAccessibilityAnnouncementPriority): Boolean;
+var
+  lHwnd: HWND;
+  lLiveSetting: Integer;
+  lProcessing: NotificationProcessing;
+  lSender: IRawElementProviderSimple;
+  lStatus: HResult;
+begin
+  Result := False;
+  TAccessibilityProviderEvents.BeginEventBatch;
+  try
+    if not TAccessibilityProviderEvents.ClientsAreListening(fApi) or not RuntimeSyncActive then
+    begin
+      Exit;
+    end;
+
+    if aPriority = apUrgent then
+    begin
+      lProcessing := NotificationProcessing_ImportantMostRecent;
+      lLiveSetting := UIA_LiveSetting_Assertive;
+    end else begin
+      lProcessing := NotificationProcessing_MostRecent;
+      lLiveSetting := UIA_LiveSetting_Polite;
+    end;
+
+    lHwnd := TAccessibilityScanner.AllocatedControlHandle(fForm);
+    if lHwnd = 0 then
+    begin
+      Exit;
+    end;
+    lSender := CreateFormNotificationSender(lHwnd, fApi);
+    lStatus := TAccessibilityProviderEvents.RaiseNotificationResult(lSender,
+      NotificationKind_Other, lProcessing, aText, aActivityId, fApi);
+    if lStatus = S_OK then
+    begin
+      Exit(True);
+    end;
+    if ((lStatus <> UIA_E_NOTIFICATION_EXPORT_MISSING) and (lStatus <> E_NOTIMPL)) or
+      not RuntimeSyncActive or (TAccessibilityScanner.AllocatedControlHandle(fForm) <> lHwnd) then
+    begin
+      Exit;
+    end;
+
+    // Only the event exposes this sender. Neither the form nor its provider tree owns it.
+    lSender := CreateFormLiveRegionSender(lHwnd, fApi, aText, lLiveSetting);
+    Result := TAccessibilityProviderEvents.RaiseAutomationEvent(lSender, UIA_LiveRegionChangedEventId, fApi);
+  finally
+    TAccessibilityProviderEvents.EndEventBatch;
+  end;
 end;
 
 function TAccessibilityFormWindowHook.RuntimeSyncActive: Boolean;
@@ -6856,6 +6915,69 @@ begin
     lState.fHintController.ShowBalloonHint(aControl, aHint);
   end else begin
     aHint.ShowHint(aControl);
+  end;
+end;
+
+function HasAnnouncementText(const aText: string): Boolean;
+const
+  cMaxAnnouncementLength = 4096;
+var
+  lChar: Char;
+begin
+  Result := False;
+  if Length(aText) > cMaxAnnouncementLength then
+  begin
+    Exit;
+  end;
+  for lChar in aText do
+  begin
+    if (lChar <> #0) and not lChar.IsWhiteSpace then
+    begin
+      Exit(True);
+    end;
+  end;
+end;
+
+class function TAccessibilityManager.TryAnnounce(aForm: TCustomForm; const aText: string): Boolean;
+begin
+  Result := TryAnnounce(aForm, aText, apNormal);
+end;
+
+class function TAccessibilityManager.TryAnnounce(aForm: TCustomForm; const aText: string;
+  aPriority: TAccessibilityAnnouncementPriority; const aActivityId: string): Boolean;
+var
+  lHook: TAccessibilityFormWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  Result := False;
+  if GetCurrentThreadId <> MainThreadID then
+  begin
+    Exit;
+  end;
+
+  try
+    if (TAccessibilityScanner.AllocatedControlHandle(aForm) = 0) or not HasAnnouncementText(aText) then
+    begin
+      Exit;
+    end;
+    lMarker := TAccessibilityInstalledFormMarker.FindOn(aForm);
+    if (lMarker = nil) or (lMarker.fHook = nil) or not lMarker.fHook.RuntimeSyncActive then
+    begin
+      Exit;
+    end;
+
+    lHook := lMarker.fHook;
+    Inc(lHook.fDispatchDepth);
+    try
+      Result := lHook.PublishAnnouncement(aText, aActivityId, aPriority);
+    finally
+      Dec(lHook.fDispatchDepth);
+      lHook.ReleaseIfUnchained;
+    end;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('Programmatic announcement length ' + IntToStr(Length(aText)),
+      ExceptObject, True);
+    Result := False;
   end;
 end;
 

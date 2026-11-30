@@ -4,6 +4,8 @@
 
 ### Changed
 - The local agent bridge serves up to eight simultaneous connections. A client can use a free slot while another connection is idle. VCL captures run one at a time on the main thread. Requests get a busy response unless they opt in to a bounded wait, and opted-in requests are served in arrival order. Requests whose client disconnects before capture are dropped. Automatic `fast-map` gives the bridge its own configurable request and reply timeout after a short connection probe.
+- Applications can audit a form's accessible names on demand and report missing names, fallback names, ambiguous labels, and protected controls.
+- Applications can publish status announcements through TAccessibilityManager.TryAnnounce. The API supports normal and urgent priority and uses a window-backed live-region event when UI Automation notifications are unavailable.
 - Reduce work during ordinary TMS grid hit testing and visible-cell pruning in VCL and TMS grids.
 - Add experimental per-grid callbacks for accessible names on realized owner-drawn cells. Name versus Value, caching, and change notifications remain open.
 - Framework MSAA fragments support first, last, next, and previous navigation. Supported windowless controls and framework-owned radio buttons expose actionable keyboard shortcuts and mnemonics to MSAA and UI Automation clients.

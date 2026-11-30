@@ -359,6 +359,7 @@ begin
   aThread := nil;
 end;
 
+// Send the request before starting a read on the same synchronous handle.
 function StartPipeResponseReader(aPipe: THandle; aDone: TEvent; const aReceive: TProc<string>): TThread;
 var
   lReceive: TProc<string>;
@@ -889,12 +890,12 @@ begin
     WritePipeLine(lHolder, '{"cmd":"hello"}');
     Assert.AreEqual(wrSignaled, lCaptureQueued.WaitFor(cStopTestSetupMs), 'Holder did not queue a capture.');
     lPipe := OpenPipe(lPipeName);
+    WritePipeLine(lPipe, '{"cmd":"hello"}');
     lReader := StartPipeResponseReader(lPipe, lDone,
       procedure(aResponse: string)
       begin
         lResponse := aResponse;
       end);
-    WritePipeLine(lPipe, '{"cmd":"hello"}');
     // The holder cannot finish while this main-thread wait is in progress.
     Assert.AreEqual(wrSignaled, lDone.WaitFor(cStopTestSetupMs), 'Busy response waited for the holder.');
     Assert.IsNull(lReader.FatalException);
@@ -961,12 +962,12 @@ begin
     WritePipeLine(lHolder, '{"cmd":"hello"}');
     Assert.AreEqual(wrSignaled, lCaptureQueued.WaitFor(cStopTestSetupMs), 'Holder did not queue a capture.');
     lPipe := OpenPipe(lPipeName);
+    WritePipeLine(lPipe, '{"cmd":"hello","admissionWaitMs":9000}');
     lReader := StartPipeResponseReader(lPipe, lDone,
       procedure(aResponse: string)
       begin
         lResponse := aResponse;
       end);
-    WritePipeLine(lPipe, '{"cmd":"hello","admissionWaitMs":9000}');
     Assert.AreEqual(wrSignaled, lAdmissionWait.WaitFor(cStopTestSetupMs), 'The second request never waited.');
     if aExpire then
     begin
@@ -1033,12 +1034,12 @@ var
   procedure StartRequest(aIndex: Integer; const aRequest: string);
   begin
     lPipes[aIndex] := OpenPipe(lPipeName);
+    WritePipeLine(lPipes[aIndex], aRequest);
     lReaders[aIndex] := StartPipeResponseReader(lPipes[aIndex], lDone[aIndex],
       procedure(aResponse: string)
       begin
         lResponses[aIndex] := aResponse;
       end);
-    WritePipeLine(lPipes[aIndex], aRequest);
   end;
 
 begin
@@ -2326,6 +2327,9 @@ begin
       lDone[i] := TEvent.Create(nil, True, False, '');
       lPipes[i] := OpenPipe(aPipeName);
     end;
+    // Both requests reach different workers before the main thread services capture.
+    WritePipeLine(lPipes[0], aRequest + ',"includeMaskedText":true,"admissionWaitMs":5000}');
+    WritePipeLine(lPipes[1], aRequest + ',"admissionWaitMs":5000}');
     lReaders[0] := StartPipeResponseReader(lPipes[0], lDone[0],
       procedure(aResponse: string)
       begin
@@ -2336,9 +2340,6 @@ begin
       begin
         lResponses[1] := aResponse;
       end);
-    // Both requests reach different workers before the main thread services capture.
-    WritePipeLine(lPipes[0], aRequest + ',"includeMaskedText":true,"admissionWaitMs":5000}');
-    WritePipeLine(lPipes[1], aRequest + ',"admissionWaitMs":5000}');
     for var i := Low(lPipes) to High(lPipes) do
     begin
       PumpUntilSignaled(lDone[i], 5000, 'The concurrent masked-text reply did not arrive.');
@@ -2760,12 +2761,12 @@ begin
           TAccessibilityAgentBridgePipeServer.Start(lPipeName);
         end;
         lSecondPipe := OpenPipe(lPipeName);
+        WritePipeLine(lSecondPipe, '{"cmd":"hello","admissionWaitMs":5000}');
         lSecondReader := StartPipeResponseReader(lSecondPipe, lSecondDone,
           procedure(aResponse: string)
           begin
             lSecondResponse := aResponse;
           end);
-        WritePipeLine(lSecondPipe, '{"cmd":"hello","admissionWaitMs":5000}');
         lAdmissionWhileActive := lAdmissionWait.WaitFor(cStopTestSetupMs);
         CheckSynchronize;
         lQueuedWhileActive := TInterlocked.CompareExchange(lQueueCount, 0, 0);
@@ -2776,11 +2777,6 @@ begin
     TAccessibilityAgentBridge.SetMutationEnabled(True);
     TAccessibilityAgentBridgePipeServer.Start(lPipeName);
     lFirstPipe := OpenPipe(lPipeName);
-    lFirstReader := StartPipeResponseReader(lFirstPipe, lFirstDone,
-      procedure(aResponse: string)
-      begin
-        lFirstResponse := aResponse;
-      end);
     TFailedCaptureEvent.fCaptureStarted := lClickStarted;
     TFailedCaptureEvent.fStartedWait := TWaitResult.wrError;
     TAccessibilityAgentBridgeInternals.SetCaptureCompletionEventClass(TFailedCaptureEvent);
@@ -2800,6 +2796,11 @@ begin
       end;
     WritePipeLine(lFirstPipe,
       '{"cmd":"control.click","target":{"formName":"PipeAdmissionTestForm","controlName":"WaitButton"}}');
+    lFirstReader := StartPipeResponseReader(lFirstPipe, lFirstDone,
+      procedure(aResponse: string)
+      begin
+        lFirstResponse := aResponse;
+      end);
     PumpUntilSignaled(lSecondDone, 2 * cStopTestSetupMs, 'The second capture did not complete after the first callback.');
     Assert.IsNull(lFirstReader.FatalException);
     Assert.IsNull(lSecondReader.FatalException);

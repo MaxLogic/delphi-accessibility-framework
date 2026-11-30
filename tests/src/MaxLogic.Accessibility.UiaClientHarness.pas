@@ -19,6 +19,7 @@ function StartUiaClient(const aAction: TUiaClientAction; const aOnFailure: TUiaC
 function StartUiaChild(const aArguments, aDescription: string): THandle;
 function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
 procedure SignalUiaChildProbeReady;
+procedure RequireDiagnosticsFlush(const aMessage: string = 'Diagnostics did not become idle.');
 procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
 procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
 procedure StopUiaChild(aProcess: THandle; const aDescription: string);
@@ -35,6 +36,8 @@ function UiaPreviousSibling(const aWalker, aElement: IUnknown; out aSibling: IUn
 function UiaFirstChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
 function UiaNextSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
 function UiaCurrentGridRowCount(const aPattern: IUnknown; out aCount: Integer): HRESULT;
+function UiaAddEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+function UiaRemoveEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 
@@ -43,7 +46,8 @@ implementation
 uses
   System.Win.ComObj,
   Winapi.Messages,
-  DUnitX.CommandLine.Options;
+  DUnitX.CommandLine.Options, DUnitX.TestFramework,
+  MaxLogic.Accessibility.Diagnostics;
 
 const
   cUiAutomation8: TGUID = '{E22AD333-B25F-460C-83D0-0581107395C9}';
@@ -73,7 +77,11 @@ type
     GetFocusedElement: function(aSelf: Pointer; var aElement: IUnknown): HRESULT; stdcall;
     BeforeRawViewWalker: array[9..15] of Pointer;
     RawViewWalker: function(aSelf: Pointer; var aWalker: IUnknown): HRESULT; stdcall;
-    BeforeAddNotificationHandler: array[17..67] of Pointer;
+    BeforeAddEventHandler: array[17..31] of Pointer;
+    AddEventHandler: function(aSelf: Pointer; aId: EVENTID; aElement: Pointer; aScope: Integer;
+      aCacheRequest, aHandler: Pointer): HRESULT; stdcall;
+    RemoveEventHandler: function(aSelf: Pointer; aId: EVENTID; aElement, aHandler: Pointer): HRESULT; stdcall;
+    BeforeAddNotificationHandler: array[34..67] of Pointer;
     AddNotificationHandler: function(aSelf, aElement: Pointer; aScope: Integer;
       aCacheRequest, aHandler: Pointer): HRESULT; stdcall;
     RemoveNotificationHandler: function(aSelf, aElement, aHandler: Pointer): HRESULT; stdcall;
@@ -110,6 +118,14 @@ type
 
 var
   gChildProbeReadyEvent: string;
+
+procedure RequireDiagnosticsFlush(const aMessage: string);
+begin
+  if not TAccessibilityDiagnosticsInternals.FlushLog(5000) then
+  begin
+    Assert.Fail(aMessage + ' ' + TAccessibilityDiagnosticsInternals.DescribeLogWriterState);
+  end;
+end;
 
 function InvokeDispatchWindow: HWND;
 begin
@@ -562,6 +578,22 @@ begin
     lGridPattern := PAutomationGridPattern(Pointer(lGrid));
     Result := lGridPattern^^.GetCurrentRowCount(lGridPattern, aCount);
   end;
+end;
+
+function UiaAddEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+var
+  lClient: PAutomationClient;
+begin
+  lClient := PAutomationClient(Pointer(aClient));
+  Result := lClient^^.AddEventHandler(lClient, aId, Pointer(aElement), cTreeScopeSubtree, nil, Pointer(aHandler));
+end;
+
+function UiaRemoveEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+var
+  lClient: PAutomationClient;
+begin
+  lClient := PAutomationClient(Pointer(aClient));
+  Result := lClient^^.RemoveEventHandler(lClient, aId, Pointer(aElement), Pointer(aHandler));
 end;
 
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;

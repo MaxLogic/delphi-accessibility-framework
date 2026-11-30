@@ -1,4 +1,4 @@
-﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <ProjectGuid>{5848D1D0-8249-462B-B2AB-EE83E5DD75EC}</ProjectGuid>
     <ProjectVersion>20.3</ProjectVersion>

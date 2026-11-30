@@ -163,6 +163,7 @@ const
   UIA_SelectionItem_ElementSelectedEventId = 20012;
   UIA_Text_TextSelectionChangedEventId = 20014;
   UIA_Text_TextChangedEventId = 20015;
+  UIA_LiveRegionChangedEventId = 20024;
   UIA_NotificationEventId = 20035;
 
   UIA_RuntimeIdPropertyId = 30000;
@@ -188,6 +189,11 @@ const
   UIA_IsOffscreenPropertyId = 30022;
   UIA_FrameworkIdPropertyId = 30024;
   UIA_ItemStatusPropertyId = 30026;
+  UIA_LiveSettingPropertyId = 30135;
+
+  UIA_LiveSetting_Polite = 1;
+  UIA_LiveSetting_Assertive = 2;
+  UIA_E_NOTIFICATION_EXPORT_MISSING = HResult($8007007F);
   UIA_IsTablePatternAvailablePropertyId = 30038;
   UIA_IsTableItemPatternAvailablePropertyId = 30039;
   UIA_ValueValuePropertyId = 30045;
@@ -555,7 +561,17 @@ begin
     if Result = nil then
     begin
       lName := AnsiString(TUIAutomationCoreImports.ExportName(aExport)); //PALOFF WARN52 explicit DLL export encoding
-      Result := ResolveUIAutomationCoreProc(lModule, lName);
+      if aExport = uiceRaiseNotificationEvent then
+      begin
+        // The notification export is optional on older Windows releases.
+        Result := GetProcAddress(lModule, PAnsiChar(lName));
+        if Result = nil then
+        begin
+          Exit;
+        end;
+      end else begin
+        Result := ResolveUIAutomationCoreProc(lModule, lName);
+      end;
       TInterlocked.Increment(gUIAutomationCoreResolveCounts[aExport]);
       TInterlocked.Exchange(gUIAutomationCoreProcs[aExport], Result);
     end;
@@ -738,6 +754,10 @@ var
   lProc: TUiaRaiseNotificationEventProc;
 begin
   lProc := TUiaRaiseNotificationEventProc(GetUIAutomationCoreProc(uiceRaiseNotificationEvent));
+  if not Assigned(lProc) then
+  begin
+    Exit(UIA_E_NOTIFICATION_EXPORT_MISSING);
+  end;
   Result := lProc(aProvider, aNotificationKind, aNotificationProcessing, aDisplayString, aActivityId);
 end;
 

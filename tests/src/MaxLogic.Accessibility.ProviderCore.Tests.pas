@@ -99,7 +99,7 @@ uses
   Winapi.ActiveX, Winapi.Windows,
   Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.UIAutomationCore;
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
 
 type
   IPropertyProbeProvider = interface
@@ -1491,7 +1491,7 @@ begin
     Assert.AreEqual(S_OK, (lRoot.FragmentProvider as IRawElementProviderFragmentRoot).ElementProviderFromPoint(10, 10,
       lHit));
     Assert.IsNotNull(lHit);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     Assert.AreEqual(0, lProbe.PropertyProbeCount,
       'Enabled hit-test logging must not query provider properties solely to describe a trace line.');
   finally
@@ -1666,7 +1666,7 @@ begin
       lErrorText := 'Synthetic property failure.';
     end;
 
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lLog := TFile.ReadAllText(lLogFile);
     Assert.IsTrue(lLog.Contains(lMessage), lMessage);

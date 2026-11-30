@@ -2225,7 +2225,7 @@ begin
       Assert.AreEqual<Int64>(lAfterSelection, TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread,
         'Resetting timing metrics must preserve the process-wide count.');
 
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+      RequireDiagnosticsFlush;
     finally
       TAccessibilityDiagnostics.Disable;
     end;

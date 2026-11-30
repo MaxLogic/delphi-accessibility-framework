@@ -25,6 +25,29 @@ type
     [Test]
     [Category('HintNotificationDelivery,ProviderThreading')]
     procedure ManagerVisibleHintUsesWindowBackedSender;
+    [TestCase('Normal notification', 'False,False')]
+    [TestCase('Urgent notification', 'True,False')]
+    [TestCase('Polite fallback', 'False,True')]
+    [TestCase('Assertive fallback', 'True,True')]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure ProgrammaticAnnouncementPublishesThroughInstalledForm(aUrgent, aFallback: Boolean);
+    [Test]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure ProgrammaticAnnouncementRejectsUnavailableContextAndEmptyText;
+    [TestCase('NUL only', 'True,2,False')]
+    [TestCase('Length limit', 'False,4096,True')]
+    [TestCase('One above limit', 'False,4097,False')]
+    [TestCase('One million characters', 'False,1000000,False')]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure ProgrammaticAnnouncementValidatesText(aNul: Boolean; aLength: Integer; aExpected: Boolean);
+    [TestCase('Ordinary failure', 'False,False')]
+    [TestCase('Fallback failure', 'True,False')]
+    [TestCase('Uninstall during notification', 'True,True')]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure ProgrammaticAnnouncementStaysInsideItsEventBoundary(aUnavailable, aUninstall: Boolean);
+    [Test]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure ProgrammaticAnnouncementLogsLengthWithoutPayload;
     [TestCase('Manager, all cells', 'True,False')]
     [TestCase('Manager, clipped cells', 'True,True')]
     [TestCase('Standalone, all cells', 'False,False')]
@@ -49,6 +72,14 @@ type
     [Test]
     [Category('HintNotificationDelivery')]
     procedure UiAutomationClientReceivesFormHintNotification;
+    [TestCase('Normal before install', 'False,False,False')]
+    [TestCase('Urgent before install', 'True,False,False')]
+    [TestCase('Normal after install', 'False,True,False')]
+    [TestCase('Urgent after install', 'True,True,False')]
+    [TestCase('Polite missing export', 'False,False,True')]
+    [TestCase('Assertive missing export', 'True,True,True')]
+    [Category('A11Y208,HintNotificationDelivery')]
+    procedure UiAutomationClientReceivesProgrammaticAnnouncement(aUrgent, aInstallFirst, aFallback: Boolean);
     [Test]
     [Category('HintNotificationDelivery')]
     procedure DemoBalloonInvokeShowsOneNotificationAndUpdatesStatus;
@@ -92,10 +123,13 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SysUtils,
-  System.Types, System.Variants, Winapi.Messages, Winapi.Windows, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
+  System.Types, System.Variants,
+  Winapi.Messages, Winapi.oleacc, Winapi.Windows,
+  Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
   AdvGrid, AdvObj, DUnitX.Assert,
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
-  MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
@@ -116,6 +150,11 @@ type
     function NotificationCalls: Integer;
     procedure SetClientsAreListening(aValue: Boolean);
     procedure FailNextNotification;
+    function AnnouncementActivityId: string;
+    function AnnouncementRegion: IRawElementProviderSimple;
+    function LiveRegionCalls: Integer;
+    procedure SetAnnouncementResults(aNotification, aFallback: HResult; aUninstall: Boolean = False);
+    procedure RaiseNextAnnouncementException;
   end;
 
   THintTestUiaApi = class(TInterfacedObject, IHintTestUiaApi)
@@ -130,6 +169,13 @@ type
     fLastHostWindow: HWND;
     fNotificationCalls: Integer;
     fObservedActivityId: WideString;
+    fAnnouncementActivityId: string;
+    fAnnouncementRegion: IRawElementProviderSimple;
+    fLiveRegionCalls: Integer;
+    fNotificationResult: HResult;
+    fFallbackResult: HResult;
+    fUninstallDuringNotification: Boolean;
+    fRaiseAnnouncementException: Boolean;
   public
     constructor Create(const aObservedActivityId: WideString = '');
     function ClientsAreListening: Boolean;
@@ -154,6 +200,27 @@ type
     function ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
       const aProvider: IRawElementProviderSimple): LRESULT;
     procedure SetClientsAreListening(aValue: Boolean);
+    function AnnouncementActivityId: string;
+    function AnnouncementRegion: IRawElementProviderSimple;
+    function LiveRegionCalls: Integer;
+    procedure SetAnnouncementResults(aNotification, aFallback: HResult; aUninstall: Boolean = False);
+    procedure RaiseNextAnnouncementException;
+  end;
+
+  TMissingNotificationApi = class(TInterfacedObject, IAccessibilityUiaApi)
+  public
+    function ClientsAreListening: Boolean;
+    function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+    function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
+    function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
+    function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
+      const aOldValue, aNewValue: OleVariant): HRESULT;
+    function RaiseNotification(const aProvider: IRawElementProviderSimple; aNotificationKind: NotificationKind;
+      aNotificationProcessing: NotificationProcessing; const aDisplayString, aActivityId: WideString): HRESULT;
+    function RaiseStructureChanged(const aProvider: IRawElementProviderSimple; aStructureChangeType: StructureChangeType;
+      const aRuntimeId: TArray<Integer>): HRESULT;
+    function ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
+      const aProvider: IRawElementProviderSimple): LRESULT;
   end;
 
   THintChainProbe = class
@@ -436,7 +503,41 @@ end;
 function THintTestUiaApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
+  if aEventId = UIA_LiveRegionChangedEventId then
+  begin
+    Inc(fLiveRegionCalls);
+    fAnnouncementRegion := aProvider;
+    Exit(fFallbackResult);
+  end;
   Result := S_OK;
+end;
+
+function THintTestUiaApi.AnnouncementActivityId: string;
+begin
+  Result := fAnnouncementActivityId;
+end;
+
+function THintTestUiaApi.AnnouncementRegion: IRawElementProviderSimple;
+begin
+  Result := fAnnouncementRegion;
+end;
+
+function THintTestUiaApi.LiveRegionCalls: Integer;
+begin
+  Result := fLiveRegionCalls;
+end;
+
+procedure THintTestUiaApi.SetAnnouncementResults(aNotification, aFallback: HResult; aUninstall: Boolean);
+begin
+  fAnnouncementRegion := nil;
+  fNotificationResult := aNotification;
+  fFallbackResult := aFallback;
+  fUninstallDuringNotification := aUninstall;
+end;
+
+procedure THintTestUiaApi.RaiseNextAnnouncementException;
+begin
+  fRaiseAnnouncementException := True;
 end;
 
 function THintTestUiaApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
@@ -463,6 +564,12 @@ begin
     fFailNextNotification := False;
     raise EInvalidOperation.Create('Synthetic balloon listener failure.');
   end;
+  if fRaiseAnnouncementException then
+  begin
+    fRaiseAnnouncementException := False;
+    raise EInvalidOperation.Create(aDisplayString);
+  end;
+  fAnnouncementActivityId := aActivityId;
   fLastDisplayString := aDisplayString;
   fLastNotificationProcessing := aNotificationProcessing;
   aProvider.Get_ProviderOptions(fLastProviderOptions);
@@ -476,7 +583,11 @@ begin
     fLastNotificationWindowType := VarType(lNativeHandle);
   end;
   aProvider.Get_HostRawElementProvider(lHostProvider);
-  Result := S_OK;
+  if fUninstallDuringNotification then
+  begin
+    TAccessibilityManager.Uninstall;
+  end;
+  Result := fNotificationResult;
 end;
 
 function THintTestUiaApi.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
@@ -900,6 +1011,236 @@ begin
   end;
 end;
 
+procedure TAccessibilityHintTests.ProgrammaticAnnouncementPublishesThroughInstalledForm(aUrgent, aFallback: Boolean);
+const
+  cText = '  Review ready  ' + #9;
+var
+  lApi: IHintTestUiaApi;
+  lExpectedActivity: string;
+  lExpectedProcessing: NotificationProcessing;
+  lExpectedSetting: Integer;
+  lBeforeHint: HWND;
+  lForm: TForm;
+  lRegion: IRawElementProviderSimple;
+  lProperty: OleVariant;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
+  try
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lForm.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    lApi.SetClientsAreListening(True);
+    lBeforeHint := FindWindow('THintWindow', nil);
+    if aFallback then
+    begin
+      lApi.SetAnnouncementResults(E_NOTIMPL, S_OK);
+    end;
+
+    if aUrgent then
+    begin
+      lExpectedActivity := 'review';
+      lExpectedProcessing := NotificationProcessing_ImportantMostRecent;
+      lExpectedSetting := 2;
+      Assert.IsTrue(TAccessibilityManager.TryAnnounce(lForm, cText, apUrgent, lExpectedActivity));
+    end else begin
+      lExpectedActivity := 'vcl-announcement';
+      lExpectedProcessing := NotificationProcessing_MostRecent;
+      lExpectedSetting := 1;
+      Assert.IsTrue(TAccessibilityManager.TryAnnounce(lForm, cText));
+    end;
+
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    Assert.AreEqual(cText, lApi.LastDisplayString);
+    Assert.AreEqual(lExpectedActivity, lApi.AnnouncementActivityId);
+    Assert.AreEqual(lExpectedProcessing, lApi.LastNotificationProcessing);
+    Assert.AreEqual(lForm.Handle, lApi.LastNotificationWindow);
+    Assert.AreEqual(lForm.Handle, lApi.LastHostWindow);
+    Assert.AreEqual(lBeforeHint, FindWindow('THintWindow', nil));
+    Assert.AreEqual<Integer>(Ord(aFallback), lApi.LiveRegionCalls);
+    if aFallback then
+    begin
+      lRegion := lApi.AnnouncementRegion;
+      Assert.IsNotNull(lRegion);
+      Assert.AreEqual<HResult>(S_OK, lRegion.GetPropertyValue(UIA_NamePropertyId, lProperty));
+      Assert.AreEqual(cText, VarToStr(lProperty));
+      Assert.AreEqual<HResult>(S_OK, lRegion.GetPropertyValue(UIA_LiveSettingPropertyId, lProperty));
+      Assert.AreEqual(lExpectedSetting, Integer(lProperty));
+      Assert.AreEqual<HResult>(S_OK, lRegion.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lProperty));
+      Assert.AreEqual<HWND>(lForm.Handle, HWND(Integer(lProperty)));
+      Assert.IsFalse(Supports(lRegion, IRawElementProviderFragment));
+    end;
+  finally
+    lApi.SetAnnouncementResults(S_OK, S_OK);
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ProgrammaticAnnouncementRejectsUnavailableContextAndEmptyText;
+var
+  lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lWorker: TThread;
+  lWorkerResult: Boolean;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
+  try
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(nil, 'Waiting'));
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, 'Waiting'));
+    Assert.IsFalse(lForm.HandleAllocated);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsFalse(lForm.HandleAllocated);
+    lApi.SetClientsAreListening(True);
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, 'Window not allocated'));
+    Assert.IsFalse(lForm.HandleAllocated);
+    lForm.HandleNeeded;
+    lApi.SetClientsAreListening(False);
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, 'No listener'));
+    lApi.SetClientsAreListening(True);
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, ''));
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, #9#13#10' '#$00A0));
+    lWorkerResult := True;
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        lWorkerResult := TAccessibilityManager.TryAnnounce(lForm, 'Worker');
+      end);
+    lWorker.FreeOnTerminate := False;
+    try
+      lWorker.Start;
+      lWorker.WaitFor; //PALOFF WARN44 the worker returns through lWorkerResult
+      Assert.IsNull(lWorker.FatalException);
+      Assert.IsFalse(lWorkerResult);
+    finally
+      lWorker.Free;
+    end;
+    TAccessibilityManager.Uninstall;
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, 'After uninstall'));
+    Assert.AreEqual(0, lApi.NotificationCalls);
+    Assert.AreEqual(0, lApi.LiveRegionCalls);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ProgrammaticAnnouncementValidatesText(aNul: Boolean; aLength: Integer; aExpected: Boolean);
+var
+  lApi: IHintTestUiaApi;
+  lChar: Char;
+  lForm: TForm;
+  lText: string;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
+  try
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lForm.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    lApi.SetClientsAreListening(True);
+    lChar := 'a';
+    if aNul then
+    begin
+      lChar := #0;
+    end;
+    lText := StringOfChar(lChar, aLength);
+    Assert.AreEqual(aExpected, TAccessibilityManager.TryAnnounce(lForm, lText));
+    Assert.AreEqual<Integer>(Ord(aExpected), lApi.NotificationCalls);
+    if aExpected then
+    begin
+      Assert.AreEqual(lText, lApi.LastDisplayString);
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ProgrammaticAnnouncementStaysInsideItsEventBoundary(aUnavailable,
+  aUninstall: Boolean);
+var
+  lApi: IHintTestUiaApi;
+  lForm: TForm;
+  lNotificationResult: HResult;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
+  try
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lForm.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    lApi.SetClientsAreListening(True);
+    lNotificationResult := E_FAIL;
+    if aUnavailable then
+    begin
+      lNotificationResult := HResult($8007007F);
+    end;
+    lApi.SetAnnouncementResults(lNotificationResult, E_FAIL, aUninstall);
+    Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, 'Cannot publish'));
+    Assert.AreEqual(1, lApi.NotificationCalls);
+    Assert.AreEqual<Integer>(Ord(aUnavailable and not aUninstall), lApi.LiveRegionCalls);
+  finally
+    lApi.SetAnnouncementResults(S_OK, S_OK);
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityHintTests.ProgrammaticAnnouncementLogsLengthWithoutPayload;
+const
+  cSecret = 'Synthetic announcement payload';
+var
+  lApi: IHintTestUiaApi;
+  lEdit: TEdit;
+  lForm: TForm;
+  lLog: string;
+  lPath: string;
+begin
+  TAccessibilityManager.Uninstall;
+  lApi := THintTestUiaApi.Create;
+  lForm := TForm.Create(nil);
+  lPath := TPath.GetTempFileName;
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cSecret;
+    lForm.ActiveControl := lEdit;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lForm.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+    lApi.SetClientsAreListening(True);
+    TAccessibilityDiagnostics.Configure(lPath);
+    try
+      lApi.RaiseNextAnnouncementException;
+      Assert.IsFalse(TAccessibilityManager.TryAnnounce(lForm, cSecret));
+    finally
+      TAccessibilityDiagnostics.Disable;
+    end;
+    lLog := TFile.ReadAllText(lPath);
+    Assert.Contains(lLog, 'length ' + Length(cSecret).ToString);
+    Assert.IsFalse(lLog.Contains(cSecret));
+    Assert.AreEqual(0, lApi.LiveRegionCalls);
+    Assert.IsTrue(TAccessibilityManager.TryAnnounce(lForm, 'Recovery'));
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    TFile.Delete(lPath);
+    lForm.Free;
+  end;
+end;
+
 procedure TAccessibilityHintTests.ManagerDeduplicatesActiveHintUntilTextChangesOrItIsCancelled;
 var
   lApi: IHintTestUiaApi;
@@ -1052,6 +1393,168 @@ begin
       end);
   finally
     TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+function TMissingNotificationApi.ClientsAreListening: Boolean;
+begin
+  Result := UiaClientsAreListening <> BOOL(False);
+end;
+
+function TMissingNotificationApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+begin
+  Result := UiaDisconnectProvider(aProvider);
+end;
+
+function TMissingNotificationApi.HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
+begin
+  Result := UiaHostProviderFromHwnd(aHwnd, aProvider);
+end;
+
+function TMissingNotificationApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
+  aEventId: EVENTID): HRESULT;
+begin
+  Result := UiaRaiseAutomationEvent(aProvider, aEventId);
+end;
+
+function TMissingNotificationApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
+  aPropertyId: PROPERTYID; const aOldValue, aNewValue: OleVariant): HRESULT;
+begin
+  Result := UiaRaiseAutomationPropertyChangedEvent(aProvider, aPropertyId, aOldValue, aNewValue);
+end;
+
+function TMissingNotificationApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
+  aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing;
+  const aDisplayString, aActivityId: WideString): HRESULT;
+begin
+  Result := UIA_E_NOTIFICATION_EXPORT_MISSING;
+end;
+
+function TMissingNotificationApi.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
+  aStructureChangeType: StructureChangeType; const aRuntimeId: TArray<Integer>): HRESULT;
+var
+  lRuntimeId: PInteger;
+begin
+  lRuntimeId := nil;
+  if Length(aRuntimeId) > 0 then
+  begin
+    lRuntimeId := @aRuntimeId[0];
+  end;
+  Result := UiaRaiseStructureChangedEvent(aProvider, aStructureChangeType, lRuntimeId, Length(aRuntimeId));
+end;
+
+function TMissingNotificationApi.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
+  const aProvider: IRawElementProviderSimple): LRESULT;
+begin
+  Result := UiaReturnRawElementProvider(aHwnd, aWParam, aLParam, aProvider);
+end;
+
+function FormMsaaChildCount(aWindow: HWND): Integer;
+var
+  lAccessible: IAccessible;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aWindow, OBJID_CLIENT, IID_IAccessible, lAccessible));
+  Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(Result));
+end;
+
+function FormUiaNames(aWindow: HWND): string;
+var
+  lNames: string;
+begin
+  JoinUiaClient(StartUiaClient(
+    procedure(const aClient: IUnknown)
+    var
+      lElement: IUnknown;
+      lNext: IUnknown;
+      lName: OleVariant;
+      lWalker: IUnknown;
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, UiaElementFromHandle(aClient, aWindow, lElement));
+      Assert.AreEqual<HRESULT>(S_OK, UiaRawViewWalker(aClient, lWalker));
+      Assert.AreEqual<HRESULT>(S_OK, UiaCurrentProperty(lElement, UIA_NamePropertyId, lName));
+      lNames := VarToStr(lName);
+      Assert.AreEqual<HRESULT>(S_OK, UiaFirstChild(lWalker, lElement, lNext));
+      while lNext <> nil do
+      begin
+        lElement := lNext;
+        Assert.AreEqual<HRESULT>(S_OK, UiaCurrentProperty(lElement, UIA_NamePropertyId, lName));
+        lNames := lNames + #13 + VarToStr(lName);
+        Assert.AreEqual<HRESULT>(S_OK, UiaNextSibling(lWalker, lElement, lNext));
+      end;
+    end));
+  Result := lNames;
+end;
+
+procedure TAccessibilityHintTests.UiAutomationClientReceivesProgrammaticAnnouncement(aUrgent, aInstallFirst,
+  aFallback: Boolean);
+var
+  lActivityId: string;
+  lChildCount: Integer;
+  lForm: TForm;
+  lLiveSetting: Integer;
+  lMarker: TGUID;
+  lProcessing: NotificationProcessing;
+  lText: string;
+  lUiaNames: string;
+begin
+  TAccessibilityManager.Uninstall;
+  CreateGUID(lMarker);
+  lText := '  Status ' + GUIDToString(lMarker) + #9 + #$017C + '  ';
+  lActivityId := 'vcl-announcement';
+  lProcessing := NotificationProcessing_MostRecent;
+  lLiveSetting := 0;
+  if aUrgent then
+  begin
+    lActivityId := 'test-status';
+    lProcessing := NotificationProcessing_ImportantMostRecent;
+  end;
+  if aFallback then
+  begin
+    TAccessibilityManagerInternals.SetUiaApi(TMissingNotificationApi.Create);
+    if aUrgent then
+    begin
+      lLiveSetting := UIA_LiveSetting_Assertive;
+    end else begin
+      lLiveSetting := UIA_LiveSetting_Polite;
+    end;
+  end;
+
+  lForm := TForm.Create(nil);
+  try
+    lForm.Caption := 'Announcement fixture';
+    ShowWindow(lForm.Handle, SW_SHOWNOACTIVATE);
+    if aInstallFirst then
+    begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    RequireAnnouncementEvent(lForm.Handle, lText, lActivityId, lProcessing, lLiveSetting,
+      procedure
+      begin
+        if not aInstallFirst then
+        begin
+          TAccessibilityManager.Install(lForm);
+        end;
+        if aFallback then
+        begin
+          lChildCount := FormMsaaChildCount(lForm.Handle);
+          lUiaNames := FormUiaNames(lForm.Handle);
+        end;
+        if aUrgent then
+        begin
+          Assert.IsTrue(TAccessibilityManager.TryAnnounce(lForm, lText, apUrgent, lActivityId));
+        end else begin
+          Assert.IsTrue(TAccessibilityManager.TryAnnounce(lForm, lText));
+        end;
+      end);
+    if aFallback then
+    begin
+      Assert.AreEqual(lChildCount, FormMsaaChildCount(lForm.Handle));
+      Assert.AreEqual(lUiaNames, FormUiaNames(lForm.Handle));
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
   end;
 end;

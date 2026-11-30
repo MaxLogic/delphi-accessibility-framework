@@ -97,6 +97,12 @@ type
     [Category('Msaa,A11Y203')]
     procedure FrameworkKeyboardKeysReflectTheLiveCommandAndMnemonic;
     [Test]
+    [Category('A11y190Integration')]
+    procedure MaskedShortcutTextUsesTheProcessPolicy;
+    [Test]
+    [Category('A11y190Integration')]
+    procedure MaskedChecklistItemNamesUseTheProcessPolicy;
+    [Test]
     procedure MsaaFocusUsesDirectFocusedItemProvider;
     [Test]
     procedure MsaaFocusReturnsCurrentStringGridCell;
@@ -176,6 +182,20 @@ const
   cQueueModalInvoke = WM_APP + $42;
 
 type
+  TMaskedSpeedButton = class(TSpeedButton)
+  private
+    fPasswordMode: Boolean;
+  published
+    property PasswordMode: Boolean read fPasswordMode write fPasswordMode;
+  end;
+
+  TMaskedCheckList = class(TCheckListBox)
+  private
+    fPasswordMode: Boolean;
+  published
+    property PasswordMode: Boolean read fPasswordMode write fPasswordMode;
+  end;
+
   TMsaaFocusMainMenu = class(TActionMainMenuBar)
   public
     procedure Start;
@@ -1627,7 +1647,7 @@ begin
       Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
     end;
 
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lFailures := 0;
     for var lLine in TFile.ReadAllLines(lLogFile) do
@@ -1993,6 +2013,109 @@ begin
     AssertKeys(lSpeedButton, '', lMnemonic, lMnemonic);
   finally
     TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MaskedShortcutTextUsesTheProcessPolicy;
+var
+  lAccessible: IAccessible;
+  lAction: TAction;
+  lActions: TActionList;
+  lButton: TMaskedSpeedButton;
+  lForm: TForm;
+  lKey: WideString;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lActions := TActionList.Create(lForm);
+    lAction := TAction.Create(lActions);
+    lAction.ActionList := lActions;
+    lAction.Caption := '&Secret';
+    lAction.ShortCut := ShortCut(VK_F6, [ssCtrl]);
+    lAction.OnExecute := RecordDefaultAction;
+    lButton := TMaskedSpeedButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Action := lAction;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lButton, lProvider));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+
+    lButton.PasswordMode := True;
+    if not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AcceleratorKeyPropertyId, lValue));
+      Assert.AreEqual('', VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AccessKeyPropertyId, lValue));
+      Assert.AreEqual('', VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+      Assert.AreEqual('', string(lKey));
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+      Assert.AreEqual(ShortCutToText(lAction.ShortCut), string(lKey));
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MaskedChecklistItemNamesUseTheProcessPolicy;
+const
+  cSecret = 'Protected checklist text';
+var
+  lAccessible: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TMaskedCheckList;
+  lLookup: IAccessibilityVclProviderLookup;
+  lName: WideString;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TMaskedCheckList.Create(lForm);
+    lList.Parent := lForm;
+    lList.Items.Add(cSecret);
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lProvider));
+    Assert.IsTrue(Supports(lProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cSecret, string(lName));
+
+    lList.PasswordMode := True;
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_NamePropertyId, lValue));
+    if not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual('', VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accName(CHILDID_SELF, lName));
+      Assert.AreEqual('', string(lName));
+    end else begin
+      Assert.AreEqual(cSecret, VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+      Assert.AreEqual(cSecret, string(lName));
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    if not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accName(CHILDID_SELF, lName));
+      Assert.AreEqual('', string(lName));
+    end;
+  finally
     lForm.Free;
   end;
 end;

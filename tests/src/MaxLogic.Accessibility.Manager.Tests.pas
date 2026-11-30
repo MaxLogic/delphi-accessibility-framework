@@ -9662,10 +9662,7 @@ begin
       CheckMatrixChannel(aProblems, 'echo hint change-event payload', lPayloads.Text, cMarker, False);
     end;
 
-    if not TAccessibilityDiagnosticsInternals.FlushLog(5000) then
-    begin
-      Assert.Fail('Expected flushed diagnostic output. ' + TAccessibilityDiagnosticsInternals.DescribeLogWriterState);
-    end;
+    RequireDiagnosticsFlush('Expected flushed diagnostic output.');
     TAccessibilityDiagnostics.Disable;
     lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
     Assert.Contains(lLogText, 'Installed form hook', 'Expected application lifecycle diagnostics');
@@ -10808,7 +10805,7 @@ begin
       lFixture.DispatchSelection(0);
       Assert.AreEqual(lCallsBefore + 2, lFixture.fApi.NotificationCalls);
       Assert.AreEqual('File', lFixture.fApi.LastNotificationText);
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      RequireDiagnosticsFlush;
       TAccessibilityDiagnostics.Disable;
       lLogText := TFile.ReadAllText(lLogFile);
       Assert.Contains(lLogText, 'Action menu WinEvent callback failed: EInvalidOperation');
@@ -10889,7 +10886,7 @@ begin
     TAccessibilityDiagnostics.Configure(lLogFile);
 
     lPanel.Perform(WM_LBUTTONUP, 0, 0);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lFailures := 0;
     for var lLine in TFile.ReadAllLines(lLogFile) do
@@ -13983,7 +13980,7 @@ begin
     end;
     if aCase = 'Exception' then
     begin
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      RequireDiagnosticsFlush;
       TAccessibilityDiagnostics.Disable;
       lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
       Assert.Contains(lLogText, 'Hosted grid SetFocus failed: EInvalidOperation');
@@ -14959,7 +14956,7 @@ begin
     TAccessibilityManager.Install(lForm);
     lAccessible := RepeatedMsaaAccessibleFromControl(lForm);
     Assert.IsNotNull(lAccessible);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lLogText := TFile.ReadAllText(lLogFile, TEncoding.UTF8);
     Assert.DoesNotContain(lLogText, 'WM_GETOBJECT ignored',
@@ -19617,7 +19614,7 @@ begin
       Assert.AreEqual(1, lRecorder.fBeginCalls);
       Assert.AreEqual<NativeInt>(0, Length(lRecorder.fSetWindows));
       Assert.AreEqual<NativeInt>(0, Length(lRecorder.fClearWindows));
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+      RequireDiagnosticsFlush;
       TAccessibilityDiagnostics.Disable;
       lUnavailableLines := 0;
       for var lLine in TFile.ReadAllLines(lLogFile, TEncoding.UTF8) do

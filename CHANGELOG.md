@@ -18,6 +18,7 @@
 - Native list and checklist arrow-key navigation and the immediately following idle skip provider queries, framework event batches, and form walks. Deferred maintenance uses a 100 ms timer for silent changes. If the timer runs first, the next ordinary idle can walk the forms again to catch writes made in the application's idle callback.
 
 ### Fixed
+- Described draw grids publish focus when the wheel moves the current row. Full agent bridge provider maps use the same cell Name as UI Automation and MSAA, and row-select VCL string grids join visible cell descriptions in column order. Grid header declarations reject calls from outside the VCL thread.
 - Diagnostics flush completes when the last logging call leaves the writer idle.
 - Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.
 - An ordinary idle clears stale list protection so it cannot suppress a later nested idle.

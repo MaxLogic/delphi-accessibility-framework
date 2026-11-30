@@ -58,6 +58,13 @@ type
     [Category('DrawGridDescription')]
     procedure DrawGridDescriptionNamesTheFocusedRow;
     [Test]
+    [Category('DrawGridDescription,GridFollowups')]
+    procedure StringGridDescriptionNamesTheFocusedRow;
+    [TestCase('Set headers', 'False')]
+    [TestCase('Clear headers', 'True')]
+    [Category('Grid,GridFollowups')]
+    procedure GridHeadersRejectWorkerThread(aClear: Boolean);
+    [Test]
     [Category('DrawGridDescription')]
     procedure DrawGridDescriptionRegistrationKeepsTheWindowLazy;
     [Test]
@@ -180,6 +187,8 @@ type
     [TestCase('VCL unfocused', '9,False,False')]
     [TestCase('TMS unfocused', '10,False,False')]
     [TestCase('VCL MSAA only', '11,False,False')]
+    [TestCase('Described draw grid cell', '12,False,False')]
+    [TestCase('Described draw grid row', '12,True,False')]
     procedure HostedGridWheelPublishesFocusOnlyForRowMoves(aMode: Integer; aRowSelect, aRangeSelect: Boolean);
     [Category('StringGridAccessibility,Grid,A11Y202')]
     [TestCase('VCL explicit', 'False,False')]
@@ -753,7 +762,7 @@ begin
   end;
 end;
 
-function CellIsVisible(aGrid: TStringGrid; aCol: Integer; aRow: Integer): Boolean;
+function CellIsVisible(aGrid: TDrawGrid; aCol: Integer; aRow: Integer): Boolean;
 var
   lCellRect: TRect;
 begin
@@ -1599,6 +1608,90 @@ begin
   finally
     lForm.Free;
     lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.StringGridDescriptionNamesTheFocusedRow;
+var
+  lAccessible: IAccessible;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lName: WideString;
+  lOrdinaryName: string;
+  lProbe: TGridCellDescriptionProbe;
+  lProvider: IAccessibilityProviderNode;
+begin
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProbe.SkipMiddleColumn := True;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    lOrdinaryName := ProviderStringProperty(lFocus, UIA_NamePropertyId);
+    Assert.IsTrue(lOrdinaryName.Contains('Alice'));
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    Assert.AreEqual(0, lProbe.Calls);
+    Assert.AreEqual('OrdersGrid [0,1], OrdersGrid [2,1]', ProviderStringProperty(lFocus, UIA_NamePropertyId));
+    Assert.AreEqual(3, lProbe.Calls, 'Read the visible columns only, including fixed columns.');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual('OrdersGrid [0,1], OrdersGrid [2,1]', string(lName));
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.AreEqual(lOrdinaryName, ProviderStringProperty(lFocus, UIA_NamePropertyId));
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridHeadersRejectWorkerThread(aClear: Boolean);
+var
+  lComponents: Integer;
+  lGrid: TStringGrid;
+  lRejected: Boolean;
+  lThread: TThread;
+begin
+  // A standalone, handle-less grid keeps a failed guard from reaching an installed form hook.
+  lGrid := TStringGrid.Create(nil);
+  try
+    if aClear then
+    begin
+      TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    end;
+    lComponents := lGrid.ComponentCount;
+    lRejected := False;
+    lThread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          if aClear then
+          begin
+            TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+          end else begin
+            TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+          end;
+        except
+          on EInvalidOperation do
+          begin
+            lRejected := True;
+          end;
+        end;
+      end);
+    lThread.FreeOnTerminate := False;
+    lThread.Start;
+    JoinUiaClient(lThread);
+    Assert.IsTrue(lRejected, 'Header configuration must raise EInvalidOperation off the VCL thread.');
+    Assert.AreEqual(lComponents, lGrid.ComponentCount, 'A rejected call must leave the declaration alone.');
+    Assert.IsFalse(lGrid.HandleAllocated);
+  finally
+    lGrid.Free;
   end;
 end;
 
@@ -3037,6 +3130,7 @@ const
   cVclUnfocused = 9;
   cTmsUnfocused = 10;
   cVclMsaaOnly = 11;
+  cVclDrawGrid = 12;
 var
   lApi: IAccessibilityUiaApi;
   lDelta: Integer;
@@ -3046,7 +3140,9 @@ var
   lFocus: IRawElementProviderFragment;
   lForm: TForm;
   lFormProvider: IRawElementProviderSimple;
-  lGrid: TStringGrid;
+  lGrid: TDrawGrid;
+  lStringGrid: TStringGrid;
+  lDescriptionProbe: TGridCellDescriptionProbe;
   lInitialFocusEvents: Integer;
   lInitialNotifications: Integer;
   lInitialSelectionEvents: Integer;
@@ -3110,7 +3206,7 @@ var
 begin
   lUnfocused := aMode in [cVclUnfocused, cTmsUnfocused];
   lExpectRowMove := lUnfocused or (aMode in [0, cTmsDefault, cTmsMoveSelection, cVclForwarded,
-    cVclMultiNotch, cVclMsaaOnly]);
+    cVclMultiNotch, cVclMsaaOnly, cVclDrawGrid]);
   lExpectViewportMove := aMode in [cVclViewport, cTmsViewport];
   lUseTms := aMode in [cTmsDefault, cTmsMoveSelection, cTmsViewport, cTmsDisabled, cTmsUnfocused];
   lDelta := WHEEL_DELTA;
@@ -3123,17 +3219,31 @@ begin
   begin
     lMessage := CM_MOUSEWHEEL;
   end;
-  if aMode in [cVclViewport, cVclRestore] then
+  lDescriptionProbe := nil;
+  if aMode = cVclDrawGrid then
   begin
-    CreateScrollableGridFixture(lForm, lGrid, False, TGridViewportWheel);
-    TGridViewportWheel(lGrid).ScrollOnly := aMode = cVclViewport;
-    TGridViewportWheel(lGrid).RestoreRow := aMode = cVclRestore;
+    lForm := TForm.CreateNew(nil);
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+  end else if aMode in [cVclViewport, cVclRestore] then
+  begin
+    CreateScrollableGridFixture(lForm, lStringGrid, False, TGridViewportWheel);
+    TGridViewportWheel(lStringGrid).ScrollOnly := aMode = cVclViewport;
+    TGridViewportWheel(lStringGrid).RestoreRow := aMode = cVclRestore;
+    lGrid := lStringGrid;
   end else begin
-    CreateScrollableGridFixture(lForm, lGrid, lUseTms);
+    CreateScrollableGridFixture(lForm, lStringGrid, lUseTms);
+    lGrid := lStringGrid;
   end;
   lRecorder := TGridScrollUiaRecorder.Create;
   lApi := lRecorder;
   try
+    if aMode = cVclDrawGrid then
+    begin
+      lDescriptionProbe := TGridCellDescriptionProbe.Create;
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lDescriptionProbe.Describe);
+    end;
     lGrid.RowCount := 32;
     if aRowSelect then
     begin
@@ -3211,6 +3321,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lRecorder.fFocusTarget := nil;
     lForm.Free;
+    lDescriptionProbe.Free;
   end;
 end;
 

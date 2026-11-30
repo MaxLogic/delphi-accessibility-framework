@@ -20236,36 +20236,36 @@ begin
 end;
 
 procedure RunNativeLabelChild(const aRequest: string);
+const
+  cDescription = 'cross-process native label reader';
+  cTimeoutMs = 30000;
 var
-  lCommandLine: string;
-  lExe: string;
-  lExitCode: DWORD;
-  lProcess: TProcessInformation;
-  lStartup: TStartupInfo;
+  lDeadline: UInt64;
+  lId: TGUID;
+  lProcess: THandle;
+  lReady: THandle;
+  lSignal: string;
 begin
-  lExe := ParamStr(0);
-  lCommandLine := '"' + lExe + '" ' + cNativeLabelChildSwitch;
-  lStartup := Default(TStartupInfo);
-  lStartup.cb := SizeOf(lStartup);
-  Assert.IsTrue(SetEnvironmentVariable(cNativeLabelChildRequest, PChar(aRequest)));
+  Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
+  lSignal := 'Local\MaxLogic.Accessibility.NativeLabel.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, PChar(lSignal));
+  Assert.IsTrue(lReady <> 0, 'Could not create the native label client ready event.');
   try
-    Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-      nil, nil, lStartup, lProcess), 'Could not start the cross-process native label reader');
-  finally
-    SetEnvironmentVariable(cNativeLabelChildRequest, nil);
-  end;
-  try
-    if not WaitForUiaSignal(lProcess.hProcess, 30000) then
-    begin
-      TerminateProcess(lProcess.hProcess, 1);
-      WaitForUiaSignal(lProcess.hProcess, 5000);
-      Assert.Fail('The cross-process native label reader timed out.');
+    Assert.IsTrue(SetEnvironmentVariable(cNativeLabelChildRequest, PChar(lSignal + #10 + aRequest)));
+    try
+      lProcess := StartUiaChild(cNativeLabelChildSwitch, cDescription);
+    finally
+      SetEnvironmentVariable(cNativeLabelChildRequest, nil);
     end;
-    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode));
-    Assert.AreEqual<DWORD>(0, lExitCode, 'Cross-process native label reader exit code');
+    try
+      lDeadline := GetTickCount64 + cTimeoutMs;
+      RequireUiaChildReady(lProcess, lReady, lDeadline, cDescription);
+      RequireUiaChildExit(lProcess, lDeadline, 'The cross-process MSAA and UIA name read');
+    finally
+      StopUiaChild(lProcess, cDescription);
+    end;
   finally
-    CloseHandle(lProcess.hThread);
-    CloseHandle(lProcess.hProcess);
+    CloseHandle(lReady);
   end;
 end;
 
@@ -20319,6 +20319,7 @@ end;
 procedure TAccessibilityManagerTests.NativeLabelNamesCrossProcessChild;
 var
   i: Integer;
+  lReady: THandle;
   lRequest: TArray<string>;
   lResult: TArray<string>;
   lWindow: HWND;
@@ -20329,16 +20330,23 @@ begin
     Exit;
   end;
   lRequest := GetEnvironmentVariable(cNativeLabelChildRequest).Split([#10]);
-  Assert.AreEqual<NativeInt>(Length(cNativeLabelExpected) + 1, Length(lRequest));
+  Assert.AreEqual<NativeInt>(Length(cNativeLabelExpected) + 2, Length(lRequest));
   SetLength(lResult, Length(cNativeLabelExpected));
   OleCheck(CoInitializeEx(nil, COINIT_APARTMENTTHREADED));
   try
-    for i := 1 to High(lRequest) do
+    lReady := OpenEvent(EVENT_MODIFY_STATE, False, PChar(lRequest[0]));
+    Assert.IsTrue(lReady <> 0, 'Could not open the native label client ready event.');
+    try
+      Assert.IsTrue(SetEvent(lReady), 'Could not signal that the native label client is ready.');
+    finally
+      CloseHandle(lReady);
+    end;
+    for i := 2 to High(lRequest) do
     begin
       lWindow := HWND(StrToUInt64(lRequest[i]));
-      lResult[i - 1] := ReadNativeAccName(lWindow) + #9 + ReadNativeUiaName(lWindow);
+      lResult[i - 2] := ReadNativeAccName(lWindow) + #9 + ReadNativeUiaName(lWindow);
     end;
-    TFile.WriteAllLines(lRequest[0], lResult, TEncoding.UTF8);
+    TFile.WriteAllLines(lRequest[1], lResult, TEncoding.UTF8);
   finally
     CoUninitialize;
   end;

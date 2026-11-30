@@ -32,6 +32,10 @@ type
     [Test]
     [Category('A11y190BoundaryLogging')]
     procedure BoundaryDiagnosticLogsApplicationExceptionMessage;
+    [TestCase('Last producer signals the idle event', 'False')]
+    [TestCase('Non-signaled wait rechecks idle', 'True')]
+    [Category('Diagnostics,DiagnosticsFlushWake')]
+    procedure FlushObservesLastProducerExit(aNonSignaled: Boolean);
     [Test]
     procedure LogFileWritesRunOnBackgroundThread;
     [Test]
@@ -1596,6 +1600,83 @@ begin
     begin
       TFile.Delete(lLogFile);
     end;
+  end;
+end;
+
+procedure TAccessibilityDiagnosticsTests.FlushObservesLastProducerExit(aNonSignaled: Boolean);
+var
+  lEntered: TEvent;
+  lFileName: string;
+  lProducer: TThread;
+  lRelease: TEvent;
+  lWaitCalled: Boolean;
+begin
+  lFileName := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lFileName);
+    lEntered := TEvent.Create(nil, True, False, '');
+    try
+      lRelease := TEvent.Create(nil, True, False, '');
+      try
+        lProducer := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              TAccessibilityDiagnosticsInternals.LogWithProducerHook('unused',
+                procedure
+                begin
+                  lEntered.SetEvent;
+                  if lRelease.WaitFor(5000) <> wrSignaled then
+                  begin
+                    raise EInvalidOperation.Create('The flush test did not release its producer.');
+                  end;
+                  // Leave through Enqueue's real finally without introducing writer work.
+                  Abort;
+                end);
+            except
+              // This is the controlled exit before the producer reserves a queue entry.
+              on EAbort do
+                Exit;
+            end;
+          end);
+        lProducer.FreeOnTerminate := False;
+        lProducer.Start;
+        try
+          Assert.AreEqual(wrSignaled, lEntered.WaitFor(5000), 'The log producer did not enter Enqueue.');
+          lWaitCalled := False;
+          Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLogWithWait(5000,
+            function(aIdleEvent: THandle; aWaitMs: Cardinal): Boolean
+            begin
+              Assert.IsFalse(lWaitCalled, 'Flush waited again after the writer became idle.');
+              lWaitCalled := True;
+              Assert.IsTrue((aWaitMs > 0) and (aWaitMs <= 5000), 'Invalid flush wait budget.');
+              lRelease.SetEvent;
+              Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lProducer.Handle, 5000),
+                'The log producer did not exit.');
+              Assert.IsTrue(lProducer.FatalException = nil, 'The log producer failed.');
+              if aNonSignaled then
+              begin
+                // Model a wait that expires at the same time the producer makes the writer idle.
+                Exit(False);
+              end;
+              Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(aIdleEvent, 0),
+                'The last producer left without signaling the idle event.');
+              Result := True;
+            end), 'Flush reported a timeout after the last producer left.');
+          Assert.IsTrue(lWaitCalled, 'Flush did not wait for the active producer.');
+        finally
+          lRelease.SetEvent;
+          lProducer.Free;
+        end;
+      finally
+        lRelease.Free;
+      end;
+    finally
+      lEntered.Free;
+    end;
+  finally
+    TAccessibilityDiagnostics.Disable;
+    TFile.Delete(lFileName);
   end;
 end;
 

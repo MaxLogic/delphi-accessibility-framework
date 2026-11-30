@@ -73,6 +73,7 @@ var
   lGrid: TAdvStringGrid;
   lEditor: TInplaceEdit;
   lMap: string;
+  lReadback: string;
   lRoot: IAccessibilityProviderNode;
 begin
   lForm := TForm.Create(nil);
@@ -122,7 +123,13 @@ begin
       SendMessage(lEditor.Handle, EM_SETPASSWORDCHAR, Ord('*'), 0);
       Check(SendMessage(lEditor.Handle, EM_GETPASSWORDCHAR, 0, 0) = Ord('*'), 'The editor is not masked.');
       lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
-      CheckCell(GridPatternOf(lRoot), 1, 1, '', True);
+      lReadback := System.SysUtils.GetEnvironmentVariable('MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT');
+      if (lReadback = '1') or SameText(lReadback, 'true') then
+      begin
+        CheckCell(GridPatternOf(lRoot), 1, 1, 'Alice', True);
+      end else begin
+        CheckCell(GridPatternOf(lRoot), 1, 1, '', True);
+      end;
       CheckCell(GridPatternOf(lRoot), 1, 2, 'Notes text');
     end;
   finally

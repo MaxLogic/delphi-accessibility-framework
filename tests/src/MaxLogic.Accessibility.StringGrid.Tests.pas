@@ -18,6 +18,10 @@ type
     [Test]
     [Category('StringGridAccessibility,WindowRoots')]
     procedure UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+    [TestCase('Ready and completed', 'True')]
+    [TestCase('Early exit', 'False')]
+    [Category('GridFocusClient')]
+    procedure DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);
     [Test]
     [Category('StringGridAccessibility,WindowRoots')]
     [TestCase('Cell selection', 'False,False')]
@@ -599,16 +603,23 @@ begin
           Assert.IsTrue(SetEvent(lReady));
           Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lStart, 10000),
             'The host did not finish installing the grid provider.');
-          lFocus := Default(TGUIThreadInfo);
-          lFocus.cbSize := SizeOf(lFocus);
-          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
-          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
-          lStatus := UiaGetFocusedElement(aClient, lItem);
-          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
-          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
-          if lStatus = S_OK then
+          if lGridWindow = 0 then
           begin
-            CheckGridItem(lItem, 'TStringGridCell', 'Running');
+            // The headless startup probe exercises the same child and handshake.
+            Assert.AreEqual<UINT>(0, GetConsoleCP, 'The detached test client acquired a console.');
+            lStatus := S_OK;
+          end else begin
+            lFocus := Default(TGUIThreadInfo);
+            lFocus.cbSize := SizeOf(lFocus);
+            Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+            Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+            lStatus := UiaGetFocusedElement(aClient, lItem);
+            Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+            Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+            if lStatus = S_OK then
+            begin
+              CheckGridItem(lItem, 'TStringGridCell', 'Running');
+            end;
           end;
         end));
     finally
@@ -768,69 +779,97 @@ begin
   Assert.AreEqual(lCellRect.Height, Integer(Round(lBounds.Height)));
 end;
 
-procedure TStringGridAccessibilityTests.UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+procedure ExerciseGridFocusClient(aGridWindow: HWND; const aInstall: TProc);
+const
+  cDescription = 'separate UIA focus client';
 var
-  lCommandLine: string;
-  lExitCode: DWORD;
-  lExe: string;
-  lForm: TForm;
-  lGrid: TStringGrid;
-  lGridWindow: HWND;
   lId: TGUID;
-  lProcess: TProcessInformation;
+  lProcess: THandle;
   lReady: THandle;
   lSignal: string;
   lStart: THandle;
-  lStartup: TStartupInfo;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
+  lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, PChar(lSignal + '-ready'));
+  Assert.IsTrue(lReady <> 0, 'Could not create the client ready event.');
+  try
+    lStart := CreateEvent(nil, True, False, PChar(lSignal + '-start'));
+    Assert.IsTrue(lStart <> 0, 'Could not create the client start event.');
+    try
+      lProcess := StartUiaChild(Format('%s %s %s',
+        [cGridFocusClientSwitch, lSignal, UIntToStr(aGridWindow)]), cDescription);
+      try
+        RequireUiaChildReady(lProcess, lReady, GetTickCount64 + 5000, cDescription);
+        if Assigned(aInstall) then
+        begin
+          aInstall();
+        end;
+        Assert.IsTrue(SetEvent(lStart), 'Could not release the UIA focus client for its focus check.');
+        RequireUiaChildExit(lProcess, GetTickCount64 + 15000, 'The separate UIA client focus check');
+      finally
+        StopUiaChild(lProcess, cDescription);
+      end;
+    finally
+      CloseHandle(lStart);
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);
+var
+  lId: TGUID;
+  lProcess: THandle;
+  lReady: THandle;
+  lSignal: string;
+begin
+  if aCanOpenReadyEvent then
+  begin
+    ExerciseGridFocusClient(0, nil);
+    Exit;
+  end;
+
+  Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
+  lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, nil);
+  Assert.IsTrue(lReady <> 0, 'Could not create the unsignaled ready event.');
+  try
+    // The child cannot open the named event, while the parent waits on an unrelated unsignaled event.
+    lProcess := StartUiaChild(Format('%s %s 0', [cGridFocusClientSwitch, lSignal]), 'startup probe');
+    try
+      Assert.WillRaiseWithMessage(
+        procedure
+        begin
+          RequireUiaChildReady(lProcess, lReady, GetTickCount64 + 5000, 'startup probe');
+        end,
+        EInvalidOperation, 'The startup probe exited before readiness (exit code 0x00000001).');
+    finally
+      StopUiaChild(lProcess, 'startup probe');
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+var
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridWindow: HWND;
 begin
   CreateGridFixture(lForm, lGrid);
   try
     lGridWindow := lGrid.Handle;
-    Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
-    lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
-    lReady := CreateEvent(nil, True, False, PChar(lSignal + '-ready'));
-    Assert.IsTrue(lReady <> 0, 'Could not create the client ready event.');
-    try
-      lStart := CreateEvent(nil, True, False, PChar(lSignal + '-start'));
-      Assert.IsTrue(lStart <> 0, 'Could not create the client start event.');
-      try
-        // Same-process UIA can fail during provider takeover. Use a separate client as a screen reader does.
-        lExe := ParamStr(0);
-        lCommandLine := Format('"%s" %s %s %s',
-          [lExe, cGridFocusClientSwitch, lSignal, UIntToStr(lGridWindow)]);
-        UniqueString(lCommandLine);
-        lStartup := Default(TStartupInfo);
-        lStartup.cb := SizeOf(lStartup);
-        Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-          nil, nil, lStartup, lProcess), 'Could not start the separate UIA focus client.');
-        CloseHandle(lProcess.hThread);
-        try
-          Assert.IsTrue(WaitForUiaSignal(lReady, 5000), 'The UIA focus client did not become ready.');
-          ShowAndFocusGrid(lForm, lGrid);
-          TAccessibilityManager.Install(lForm);
-          Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'Installation must preserve keyboard focus on the grid HWND.');
-          Assert.IsTrue(SetEvent(lStart));
-          Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 15000), 'The separate UIA focus client timed out.');
-          Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode));
-          Assert.AreEqual<DWORD>(0, lExitCode, Format('Separate UIA focus client exit code 0x%.8x.', [lExitCode]));
-        finally
-          try
-            if WaitForSingleObject(lProcess.hProcess, 0) = WAIT_TIMEOUT then
-            begin
-              TerminateProcess(lProcess.hProcess, 1);
-              Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 5000),
-                'The separate UIA focus client did not exit after termination.');
-            end;
-          finally
-            CloseHandle(lProcess.hProcess);
-          end;
-        end;
-      finally
-        CloseHandle(lStart);
-      end;
-    finally
-      CloseHandle(lReady);
-    end;
+    // Same-process UIA can fail during provider takeover. Use a separate client as a screen reader does.
+    ExerciseGridFocusClient(lGridWindow,
+      procedure
+      begin
+        ShowAndFocusGrid(lForm, lGrid);
+        TAccessibilityManager.Install(lForm);
+        Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'Installation must preserve keyboard focus on the grid HWND.');
+      end);
   finally
     TAccessibilityManager.Uninstall;
     lForm.Free;

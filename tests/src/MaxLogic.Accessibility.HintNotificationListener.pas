@@ -11,7 +11,8 @@ procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; co
 implementation
 
 uses
-  System.Classes, System.SyncObjs,
+  System.Classes, System.SyncObjs, System.Win.ComObj,
+  Winapi.ActiveX,
   DUnitX.TestFramework,
   MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
 
@@ -74,30 +75,21 @@ var
   lSink: INotificationSink;
 begin
   aUnsubscribe := E_UNEXPECTED;
-  try
-    aStage := 'ElementFromHandle';
-    aSubscribe := UiaElementFromHandle(aClient, aWindow, lRoot);
-    if Failed(aSubscribe) then
-    begin
-      Exit;
-    end;
-    lSink := TNotificationSink.Create(aExpectedText, aReceived);
-    aStage := 'AddNotificationEventHandler';
-    aSubscribe := UiaAddNotificationHandler(aClient, lRoot, lSink);
-    if Failed(aSubscribe) then
-    begin
-      Exit;
-    end;
-    aReady.SetEvent;
-    aStop.WaitFor(INFINITE);
-    aUnsubscribe := UiaRemoveNotificationHandler(aClient, lRoot, lSink);
-  finally
-    aReady.SetEvent;
-  end;
+  aStage := 'ElementFromHandle';
+  OleCheck(UiaElementFromHandle(aClient, aWindow, lRoot));
+  aStage := 'Creating the notification sink';
+  lSink := TNotificationSink.Create(aExpectedText, aReceived);
+  aStage := 'AddNotificationEventHandler';
+  aSubscribe := UiaAddNotificationHandler(aClient, lRoot, lSink);
+  OleCheck(aSubscribe);
+  aReady.SetEvent;
+  aStop.WaitFor(INFINITE);
+  aUnsubscribe := UiaRemoveNotificationHandler(aClient, lRoot, lSink);
 end;
 
 procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; const aShowHint: TProc);
 var
+  lErrorMessage: string;
   lReady: TEvent;
   lReceived: TEvent;
   lStage: string;
@@ -116,10 +108,34 @@ begin
           procedure(const aClient: IUnknown)
           begin
             ListenForHint(aClient, aWindow, aExpectedText, lReady, lReceived, lStop, lSubscribe, lUnsubscribe, lStage);
+          end,
+          function(const aThreadStage: string; aError: Exception): Boolean
+          begin
+            Result := lReady.WaitFor(0) <> wrSignaled;
+            if not Result then
+            begin
+              Exit;
+            end;
+            if lStage = '' then
+            begin
+              lStage := aThreadStage;
+            end;
+            if aError is EOleSysError then
+            begin
+              lSubscribe := EOleSysError(aError).ErrorCode;
+            end else if aError is EOSError then
+            begin
+              lSubscribe := HResultFromWin32(EOSError(aError).ErrorCode);
+            end else begin
+              lSubscribe := E_UNEXPECTED;
+            end;
+            lErrorMessage := aError.Message;
+            lReady.SetEvent;
           end);
         try
           Assert.IsTrue(WaitForUiaSignal(lReady.Handle, cTimeoutMs), 'UI Automation registration timed out.');
-          Assert.AreEqual<HRESULT>(S_OK, lSubscribe, 'UI Automation subscription failed at ' + lStage + '.');
+          Assert.AreEqual<HRESULT>(S_OK, lSubscribe,
+            Format('UI Automation subscription failed at %s (0x%.8x). %s', [lStage, lSubscribe, lErrorMessage]));
           aShowHint();
           Assert.IsTrue(WaitForUiaSignal(lReceived.Handle, cTimeoutMs), 'UI Automation did not deliver the hint notification.');
         finally

@@ -11,6 +11,7 @@
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- Diagnostics flush completes when the last logging call leaves the writer idle.
 - An ordinary idle clears stale list protection so it cannot suppress a later nested idle.
 - Accessibility installation and diagnostic maps leave uncreated VCL windows lazy. Framework providers and native label names bind when the VCL creates or recreates the window. UI Automation and MSAA hit tests also leave uncreated windows lazy.
 - Hosted VCL and TMS string grids publish one UI Automation focus event when the mouse wheel moves the current row. Scrolling the viewport alone does not announce a focus change.

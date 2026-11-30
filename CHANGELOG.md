@@ -7,6 +7,8 @@
 - Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
 
 ### Fixed
+- An ordinary idle clears stale list protection so it cannot suppress a later nested idle.
+- Accessibility installation and diagnostic maps leave uncreated VCL windows lazy. Framework providers and native label names bind when the VCL creates or recreates the window. UI Automation and MSAA hit tests also leave uncreated windows lazy.
 - Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
 - TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.

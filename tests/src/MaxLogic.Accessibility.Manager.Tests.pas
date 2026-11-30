@@ -293,6 +293,25 @@ type
     [Test]
     [Category('AccessibilityManager,WindowHandleRecreation')]
     procedure FormWindowRecreationRefreshesProviderHandleAndHostCache;
+    [TestCase('Form install, logging off', 'False,False')]
+    [TestCase('Form install, logging on', 'False,True')]
+    [TestCase('Application install, logging off', 'True,False')]
+    [TestCase('Application install, logging on', 'True,True')]
+    [Category('AccessibilityManager,A11Y196')]
+    procedure InstallLeavesUncreatedWindowsLazy(aAppWide, aLogging: Boolean);
+    [TestCase('UI Automation', 'False')]
+    [TestCase('MSAA', 'True')]
+    [Category('AccessibilityManager,A11Y196,LazyHitTest')]
+    procedure HitTestPreservesUncreatedChildWindows(aMsaa: Boolean);
+    [Test]
+    [Category('AccessibilityManager,A11Y196')]
+    procedure WindowlessEmptyMemoAndListBoxStayOutOfTree;
+    [Test]
+    [Category('AccessibilityManager,WindowHandleRecreation,A11Y196')]
+    procedure InitiallyLazyWindowsBindOnFirstShowAndRecreation;
+    [Test]
+    [Category('AccessibilityManager,WindowHandleRecreation,A11Y196')]
+    procedure StreamedRadioGroupBindsNewButtonsAtFirstShow;
     [Test]
     [Category('AccessibilityManager,WindowHandleRecreation,ControlWindowRecreationRetainsProviderBehaviorAndTeardownSafety')]
     procedure ControlWindowRecreationRetainsProviderBehaviorAndTeardownSafety;
@@ -8369,6 +8388,218 @@ begin
   end;
 end;
 
+function AllocatedFixtureWindowCount(const aControls: array of TWinControl): Integer;
+var
+  lControl: TWinControl;
+begin
+  Result := 0;
+  for lControl in aControls do
+  begin
+    if lControl.HandleAllocated then
+    begin
+      Inc(Result);
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.InstallLeavesUncreatedWindowsLazy(aAppWide, aLogging: Boolean);
+var
+  lActivePage: TTabSheet;
+  lBefore: Integer;
+  lChild: TLabel;
+  lChildHook: TComponent;
+  lEdit: TEdit;
+  lForm: TForm;
+  lFormHook: TComponent;
+  lGrid: TStringGrid;
+  lHiddenContainer: TWinControl;
+  lInactiveEdit: TEdit;
+  lInactivePage: TTabSheet;
+  lLogFile: string;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMemo: TMemo;
+  lPages: TPageControl;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  lLogFile := '';
+  try
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lMemo := TMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.Visible := False;
+    lMemo.Text := 'An unshown memo';
+    lPages := TPageControl.Create(lForm);
+    lPages.Parent := lForm;
+    lActivePage := TTabSheet.Create(lForm);
+    lActivePage.PageControl := lPages;
+    lInactivePage := TTabSheet.Create(lForm);
+    lInactivePage.PageControl := lPages;
+    lPages.ActivePage := lActivePage;
+    lInactiveEdit := TEdit.Create(lForm);
+    lInactiveEdit.Parent := lInactivePage;
+    lHiddenContainer := TWinControl.Create(lForm);
+    lHiddenContainer.Visible := False;
+    lHiddenContainer.Parent := lForm;
+    lChild := TLabel.Create(lForm);
+    lChild.Parent := lHiddenContainer;
+    lChild.Caption := 'Hook-only child';
+
+    lBefore := AllocatedFixtureWindowCount([lForm, lEdit, lGrid, lMemo, lPages, lActivePage, lInactivePage,
+      lInactiveEdit, lHiddenContainer]);
+    Assert.IsFalse(lMemo.HandleAllocated);
+    Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    Assert.IsFalse(lHiddenContainer.HandleAllocated);
+    if aLogging then
+    begin
+      lLogFile := TPath.GetTempFileName;
+      TAccessibilityDiagnostics.Configure(lLogFile);
+    end;
+    if aAppWide then
+    begin
+      TAccessibilityManager.Install(Application);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+
+    Assert.AreEqual(lBefore, AllocatedFixtureWindowCount([lForm, lEdit, lGrid, lMemo, lPages, lActivePage,
+      lInactivePage, lInactiveEdit, lHiddenContainer]), 'Fixture HWNDs after install.');
+    TAccessibilityManagerInternals.ReadInstalledWindowHooks(lForm, lHiddenContainer, lFormHook, lChildHook);
+    Assert.IsNotNull(lFormHook);
+    Assert.IsNotNull(lChildHook, 'The hidden container must exercise the hook-only path.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lHiddenContainer, lProvider));
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lInactiveEdit, lProvider));
+    if aLogging then
+    begin
+      TAccessibilityDiagnostics.Disable;
+      Assert.IsTrue(TFile.ReadAllText(lLogFile).Contains('hwnd=0'), 'Logging must record the unallocated window.');
+    end;
+  finally
+    TAccessibilityDiagnostics.Disable;
+    lForm.Free;
+    ResetManager;
+    if lLogFile <> '' then
+    begin
+      TFile.Delete(lLogFile);
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.HitTestPreservesUncreatedChildWindows(aMsaa: Boolean);
+var
+  lActivePage: TTabSheet;
+  lBefore: Integer;
+  lChild: TEdit;
+  lForm: TForm;
+  lHidden: TPanel;
+  lInactive: TTabSheet;
+  lInactiveChild: TEdit;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPages: TPageControl;
+  lPoint: TPoint;
+  lRootProvider: IRawElementProviderSimple;
+  lTarget: TButton;
+  lTargetProvider: IRawElementProviderSimple;
+begin
+  ResetManager;
+  lForm := TForm.CreateNew(nil);
+  try
+    lTarget := TButton.Create(lForm);
+    lTarget.Parent := lForm;
+    lTarget.Caption := 'Visible hit target';
+    lPages := TPageControl.Create(lForm);
+    lPages.Parent := lForm;
+    lPages.Top := lTarget.Height;
+    lActivePage := TTabSheet.Create(lForm);
+    lActivePage.PageControl := lPages;
+    lInactive := TTabSheet.Create(lForm);
+    lInactive.PageControl := lPages;
+    lPages.ActivePage := lActivePage;
+    lInactiveChild := TEdit.Create(lForm);
+    lInactiveChild.Parent := lInactive;
+    lHidden := TPanel.Create(lForm);
+    lHidden.Visible := False;
+    lHidden.Parent := lForm;
+    lChild := TEdit.Create(lForm);
+    lChild.Parent := lHidden;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(lTarget.HandleAllocated);
+    Assert.IsFalse(lInactiveChild.HandleAllocated);
+    Assert.IsFalse(lHidden.HandleAllocated);
+    Assert.IsFalse(lChild.HandleAllocated);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lTarget, lTargetProvider));
+    lPoint := lTarget.ClientToScreen(Point(4, 4));
+    lBefore := AllocatedFixtureWindowCount([lForm, lTarget, lPages, lActivePage, lInactive, lInactiveChild,
+      lHidden, lChild]);
+    if aMsaa then
+    begin
+      var lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRootProvider);
+      Assert.AreEqual(lTarget.Caption, AccessibleName(AccessibleHitTestAt(lAccessible, lPoint)));
+    end else begin
+      var lRoot: IRawElementProviderFragmentRoot;
+      Assert.IsTrue(Supports(lRootProvider, IRawElementProviderFragmentRoot, lRoot));
+      var lTargetFragment: IRawElementProviderFragment;
+      Assert.IsTrue(Supports(lTargetProvider, IRawElementProviderFragment, lTargetFragment));
+      var lHit: IRawElementProviderFragment;
+      Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+      Assert.IsTrue(lHit = lTargetFragment, 'UIA should return the same visible button provider.');
+    end;
+    Assert.AreEqual(lBefore, AllocatedFixtureWindowCount([lForm, lTarget, lPages, lActivePage, lInactive,
+      lInactiveChild, lHidden, lChild]), 'Unchanged fixture HWND count after hit test.');
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.WindowlessEmptyMemoAndListBoxStayOutOfTree;
+var
+  lEmptyList: TListBox;
+  lEmptyMemo: TMemo;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNamedList: TListBox;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderSimple;
+  lTextMemo: TMemo;
+begin
+  ResetManager;
+  lForm := TForm.CreateNew(nil);
+  try
+    lEmptyList := TListBox.Create(lForm);
+    lEmptyList.Parent := lForm;
+    lEmptyMemo := TMemo.Create(lForm);
+    lEmptyMemo.Parent := lForm;
+    lNamedList := TListBox.Create(lForm);
+    lNamedList.Parent := lForm;
+    lNamedList.Hint := 'Named list';
+    lTextMemo := TMemo.Create(lForm);
+    lTextMemo.Parent := lForm;
+    lTextMemo.Text := 'Memo text';
+    TAccessibilityManager.Install(lForm);
+    Assert.AreEqual(0, AllocatedFixtureWindowCount([lForm, lEmptyList, lEmptyMemo, lNamedList, lTextMemo]));
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lEmptyMemo, lProvider), 'The empty unnamed memo is omitted.');
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lEmptyList, lProvider), 'The empty unnamed list is omitted.');
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lNamedList, lProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lTextMemo, lProvider));
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
 procedure TAccessibilityManagerTests.FormWindowRecreationRefreshesProviderHandleAndHostCache;
 var
   lAfterAccessible: IAccessible;
@@ -8820,6 +9051,7 @@ begin
 
     lCalls := lApi.PropertyChangedCalls;
     lEdit.PasswordChar := '*';
+    lEdit.HandleNeeded;
     lEdit.Text := cNewMarker;
     lDone := True;
     Application.OnIdle(Application, lDone);
@@ -12892,6 +13124,7 @@ begin
     lLabel.Parent := lForm;
 
     TAccessibilityManager.Install(lForm);
+    lForm.HandleNeeded;
 
     lMessage := Default(TMessage);
     lMessage.Msg := WM_GETOBJECT;
@@ -17555,6 +17788,7 @@ begin
     lForm.HandleNeeded;
 
     TAccessibilityManager.Install(lForm);
+    lForm.radioGroupDensity.HandleNeeded;
     lButton := lForm.radioGroupDensity.Buttons[0];
 
     lMessage := Default(TMessage);
@@ -18568,6 +18802,7 @@ begin
     lLabel.Parent := lForm;
 
     TAccessibilityManager.Install(lForm);
+    lForm.HandleNeeded;
     lMessage := Default(TMessage);
     lMessage.Msg := WM_GETOBJECT;
     lMessage.LParam := UiaRootObjectId;
@@ -19015,6 +19250,162 @@ begin
       lName := VarToStr(lValue);
     end));
   Result := lName;
+end;
+
+procedure TAccessibilityManagerTests.InitiallyLazyWindowsBindOnFirstShowAndRecreation;
+var
+  lAdvGrid: TAdvStringGrid;
+  lApi: IManagerTestUiaApi;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGroup: TGroupBox;
+  lLabel: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lRadio: TRadioButton;
+  lRoot: IRawElementProviderSimple;
+  lWindow: HWND;
+  lPrevious: HWND;
+  lReturnCalls: Integer;
+  lControl: TWinControl;
+  lNativeWindow: IAccessibilityProviderNativeWindow;
+  lProvider: IRawElementProviderSimple;
+  i: Integer;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lForm.Caption := 'Lazy routing';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := 'Reference';
+    lLabel.FocusControl := lEdit;
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lAdvGrid := TAdvStringGrid.Create(lForm);
+    lAdvGrid.Parent := lForm;
+    lGroup := TGroupBox.Create(lForm);
+    lGroup.Parent := lForm;
+    lGroup.Caption := 'Choices';
+    lRadio := TRadioButton.Create(lForm);
+    lRadio.Parent := lGroup;
+    lRadio.Caption := 'Standard';
+    Assert.AreEqual(0, AllocatedFixtureWindowCount([lForm, lEdit, lGrid, lAdvGrid, lGroup, lRadio]),
+      'Fixture HWNDs before install.');
+    TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    Assert.AreEqual(0, AllocatedFixtureWindowCount([lForm, lEdit, lGrid, lAdvGrid, lGroup, lRadio]),
+      Format('Fixture HWNDs after install (form=%d edit=%d VCL=%d TMS=%d group=%d radio=%d).', [
+      Ord(lForm.HandleAllocated), Ord(lEdit.HandleAllocated), Ord(lGrid.HandleAllocated),
+      Ord(lAdvGrid.HandleAllocated), Ord(lGroup.HandleAllocated), Ord(lRadio.HandleAllocated)]));
+
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    lForm.Show;
+    for i := 1 to 2 do
+    begin
+      for lControl in TArray<TWinControl>.Create(lForm, lGrid, lAdvGrid, lGroup, lRadio) do
+      begin
+        Assert.IsTrue(lControl.HandleAllocated, 'The VCL must create the window before checking routing.');
+        if lControl = lForm then
+        begin
+          lProvider := lRoot;
+        end else begin
+          Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lProvider));
+        end;
+        Assert.IsTrue(Supports(lProvider, IAccessibilityProviderNativeWindow, lNativeWindow));
+        Assert.AreEqual<HWND>(lControl.Handle, lNativeWindow.NativeWindowHandle,
+          lControl.ClassName + ' must bind before the first WM_GETOBJECT request.');
+        AssertUiaGetObjectRepresentations(lControl.Handle, lApi);
+        Assert.IsTrue(lApi.ReturnedProvider = lProvider);
+        AssertMsaaGetObjectRepresentations(lControl.Handle);
+      end;
+      Assert.IsTrue(lEdit.HandleAllocated);
+      lWindow := lEdit.Handle;
+      lReturnCalls := lApi.ReturnCalls;
+      Assert.AreEqual<LRESULT>(0, SendMessage(lWindow, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+      Assert.AreEqual<LRESULT>(0, SendMessage(lWindow, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+      Assert.AreEqual(lReturnCalls, lApi.ReturnCalls, 'The annotated edit must retain the native window path.');
+      Assert.AreEqual('Reference', ReadNativeAccName(lWindow));
+      Assert.AreEqual('Reference', ReadNativeUiaName(lWindow));
+      if i = 1 then
+      begin
+        lPrevious := lForm.Handle;
+        TWinControlAccess(lForm).RecreateWnd;
+        Assert.IsTrue(lForm.HandleAllocated);
+        Assert.AreNotEqual<HWND>(lPrevious, lForm.Handle);
+      end;
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.StreamedRadioGroupBindsNewButtonsAtFirstShow;
+const
+  cRadioGroupDfm = 'object Choices: TRadioGroup'#13#10 +
+    '  Caption = ''Choices'''#13#10 +
+    '  Items.Strings = ('#13#10 +
+    '    ''First choice'''#13#10 +
+    '    ''Second choice'')'#13#10 +
+    'end';
+var
+  lApi: IManagerTestUiaApi;
+  lBinary: TMemoryStream;
+  lDfm: TStringStream;
+  lForm: TForm;
+  lGroup: TRadioGroup;
+  lWindow: HWND;
+  i: Integer;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lGroup := TRadioGroup.Create(lForm);
+    lGroup.Parent := lForm;
+    lDfm := TStringStream.Create(cRadioGroupDfm);
+    try
+      lBinary := TMemoryStream.Create;
+      try
+        ObjectTextToBinary(lDfm, lBinary);
+        lBinary.Position := 0;
+        lBinary.ReadComponent(lGroup);
+      finally
+        lBinary.Free;
+      end;
+    finally
+      lDfm.Free;
+    end;
+    Assert.AreEqual(2, lGroup.Items.Count);
+    Assert.AreEqual(0, lGroup.ControlCount, 'Streaming must leave native radio controls for CreateWnd.');
+    TAccessibilityManager.Install(lForm);
+    Assert.IsFalse(lForm.HandleAllocated);
+    Assert.IsFalse(lGroup.HandleAllocated);
+    Assert.AreEqual(0, lGroup.ControlCount);
+
+    lForm.Show;
+    for i := 1 to 2 do
+    begin
+      Assert.AreEqual(2, lGroup.ControlCount);
+      Assert.IsTrue(lGroup.Buttons[0].HandleAllocated);
+      lWindow := lGroup.Buttons[0].Handle;
+      AssertUiaGetObjectRepresentations(lWindow, lApi);
+      AssertMsaaGetObjectRepresentations(lWindow);
+      if i = 1 then
+      begin
+        TWinControlAccess(lForm).RecreateWnd;
+      end;
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
 end;
 
 procedure AssertNativeLabelWindowRoutes(aWindow: HWND);
@@ -19613,8 +20004,8 @@ begin
     Assert.IsFalse(lEdit.HandleAllocated);
     lFixture.Install(False);
     lFixture.CheckCalls([], []);
-    Assert.IsTrue(SetWindowPos(lFixture.Form.Handle, 0, 0, 0, 0, 0,
-      SWP_SHOWWINDOW or SWP_NOSIZE or SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE));
+    lFixture.Form.Show;
+    Assert.IsFalse(lEdit.HandleAllocated, 'Showing the first tab must keep the other tab input lazy.');
     lPages.ActivePage := lSecond;
     RunNativeLabelIdle;
 

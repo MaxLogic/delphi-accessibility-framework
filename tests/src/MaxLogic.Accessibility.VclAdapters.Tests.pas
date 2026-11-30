@@ -1636,6 +1636,7 @@ var
 begin
   lForm := TForm.Create(nil);
   try
+    lForm.HandleNeeded;
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
 
     lOptions := ProviderOptionsFor(lProvider.FragmentProvider);
@@ -3568,7 +3569,7 @@ var
 begin
   lForm := TAccessibilityDemoMainForm.Create(nil);
   try
-    lForm.HandleNeeded;
+    lForm.radioGroupDensity.HandleNeeded;
     lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     lButton := lForm.radioGroupDensity.Buttons[0];
 

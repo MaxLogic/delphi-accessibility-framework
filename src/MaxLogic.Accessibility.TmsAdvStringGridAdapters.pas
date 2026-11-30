@@ -1072,7 +1072,8 @@ constructor TAccessibilityAdvStringGridProvider.Create(aGrid: TAdvStringGrid; aR
 var
   lTextInfo: TAccessibilityTextInfo;
 begin
-  inherited CreateNode([aRuntimeId], aGrid.Handle, aApi, aGrid);
+  inherited CreateNode([aRuntimeId], TAccessibilityScanner.AllocatedControlHandle(aGrid), aApi, aGrid);
+  NativeWindowOwner := aGrid;
   fCells := TDictionary<Int64, IAccessibilityProviderNode>.Create;
   fGrid := aGrid;
   fHelpText := aHelpText;

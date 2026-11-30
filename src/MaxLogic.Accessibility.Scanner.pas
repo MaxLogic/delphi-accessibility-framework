@@ -4,6 +4,7 @@ interface
 
 uses
   System.Classes, System.Generics.Collections,
+  Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.Grids;
 
 type
@@ -108,6 +109,7 @@ type
 
   TAccessibilityScanner = record
   public
+    class function AllocatedControlHandle(aControl: TControl): HWND; static;
     class function ObserveForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
       IAccessibilityObservedFormScan; static;
     class procedure ReleaseRetainedControlHooks; static;
@@ -120,7 +122,7 @@ implementation
 uses
   System.Actions, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
-  Winapi.Messages, Winapi.Windows,
+  Winapi.Messages,
   Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
 
@@ -1078,7 +1080,7 @@ begin
   end;
 end;
 
-function AllocatedControlHandle(aControl: TControl): HWND;
+class function TAccessibilityScanner.AllocatedControlHandle(aControl: TControl): HWND;
 begin
   Result := 0;
   if aControl is TWinControl then
@@ -1306,7 +1308,7 @@ begin
   end;
   if (aControl.ClassType = TEdit) or (aControl.ClassType = TMemo) then
   begin
-    lHandle := AllocatedControlHandle(aControl);
+    lHandle := TAccessibilityScanner.AllocatedControlHandle(aControl);
     Exit((TScannerEditAccess(aControl).PasswordChar <> #0) or
       ((lHandle <> 0) and ControlWindowIsMasked(lHandle, aControl)));
   end;
@@ -1316,7 +1318,7 @@ begin
   begin
     Exit(True);
   end;
-  lHandle := AllocatedControlHandle(aControl);
+  lHandle := TAccessibilityScanner.AllocatedControlHandle(aControl);
   if lHandle = 0 then
   begin
     Exit(False);
@@ -1352,7 +1354,7 @@ var
   lLength: Integer;
 begin
   // Stock edits can return short text without a separate WM_GETTEXTLENGTH call.
-  if (aControl.ClassType = TEdit) and (AllocatedControlHandle(aControl) <> 0) then
+  if (aControl.ClassType = TEdit) and (TAccessibilityScanner.AllocatedControlHandle(aControl) <> 0) then
   begin
     FillChar(lBuffer, SizeOf(lBuffer), 0);
     lLength := aControl.GetTextBuf(lBuffer, Length(lBuffer));
@@ -2237,6 +2239,11 @@ var
   lNextParent: TAccessibilityScanNode;
   lTextInput: Boolean;
 begin
+  // Uncreated grids can own dormant in-place editors whose getters request the grid window.
+  if (aParent is TCustomGrid) and not aParent.HandleAllocated then
+  begin
+    Exit;
+  end;
   lChildren := SortedChildren(aParent, aOwnerOrder);
   lFocusLabels := nil;
   lLabelsPrepared := False;

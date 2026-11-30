@@ -1182,6 +1182,8 @@ var
   lListBox: TCustomListBox;
   lPageControl: TPageControl;
   lRadioButton: TRadioButton;
+  lItemCount: Integer;
+  lItemIndex: Integer;
   lSelected: Boolean;
   lState: TJSONObject;
   lStateValue: Integer;
@@ -1207,24 +1209,38 @@ begin
   end else if aControl is TCustomListBox then
   begin
     lListBox := aControl as TCustomListBox;
-    AddInt(lState, 'itemCount', lListBox.Items.Count);
-    AddInt(lState, 'itemIndex', lListBox.ItemIndex);
-    if (not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback) and
-      (lListBox.ItemIndex >= 0) and (lListBox.ItemIndex < lListBox.Items.Count) then
+    lItemCount := 0;
+    lItemIndex := -1;
+    if lListBox.HandleAllocated then
     begin
-      lText := TAccessibilityText.Clean(lListBox.Items[lListBox.ItemIndex]);
+      lItemCount := lListBox.Items.Count;
+      lItemIndex := lListBox.ItemIndex;
+      if (not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback) and
+        (lItemIndex >= 0) and (lItemIndex < lItemCount) then
+      begin
+        lText := TAccessibilityText.Clean(lListBox.Items[lItemIndex]);
+      end;
     end;
+    AddInt(lState, 'itemCount', lItemCount);
+    AddInt(lState, 'itemIndex', lItemIndex);
     AddBridgeControlText(lState, 'selectedText', lText, aControl, aIsPassword);
   end else if aControl is TCustomComboBox then
   begin
     lComboBox := TCustomComboBox(aControl);
-    AddInt(lState, 'itemCount', lComboBox.Items.Count);
-    AddInt(lState, 'itemIndex', lComboBox.ItemIndex);
+    lItemCount := 0;
+    lItemIndex := -1;
+    if lComboBox.HandleAllocated then
+    begin
+      lItemCount := lComboBox.Items.Count;
+      lItemIndex := lComboBox.ItemIndex;
+    end;
+    AddInt(lState, 'itemCount', lItemCount);
+    AddInt(lState, 'itemIndex', lItemIndex);
     if not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
     begin
-      if (lComboBox.ItemIndex >= 0) and (lComboBox.ItemIndex < lComboBox.Items.Count) then
+      if (lItemIndex >= 0) and (lItemIndex < lItemCount) then
       begin
-        lText := TAccessibilityText.Clean(lComboBox.Items[lComboBox.ItemIndex]);
+        lText := TAccessibilityText.Clean(lComboBox.Items[lItemIndex]);
       end else begin
         lText := TAccessibilityText.Clean(ReadStringProperty(lComboBox, 'Text', aRttiCache));
       end;
@@ -1936,9 +1952,13 @@ begin
   end;
 
   TAccessibilityDiagnostics.RecordAgentBridgeScreenRectProbe;
-  if (aControl is TCustomForm) or ((aControl is TWinControl) and TWinControl(aControl).HandleAllocated) then
+  if (aControl is TWinControl) and TWinControl(aControl).HandleAllocated then
   begin
     Exit(aControl.ClientToScreen(Rect(0, 0, aControl.Width, aControl.Height)));
+  end;
+  if aControl is TCustomForm then
+  begin
+    Exit(aControl.BoundsRect);
   end;
 
   lForm := GetParentForm(aControl, False);
@@ -3135,7 +3155,7 @@ begin
   AddBool(Result, 'visible', aForm.Visible);
   AddBool(Result, 'enabled', aForm.Enabled);
   AddBool(Result, 'active', Screen.ActiveCustomForm = aForm);
-  AddUInt(Result, 'handle', UInt64(NativeUInt(aForm.Handle)));
+  AddUInt(Result, 'handle', UInt64(NativeUInt(TAccessibilityScanner.AllocatedControlHandle(aForm))));
   Result.AddPair('screenRect', RectJson(ControlScreenRect(aForm)));
 end;
 
@@ -3654,8 +3674,13 @@ begin
   AddInt(Result, 'pixelsPerInch', aForm.PixelsPerInch);
   Result.AddPair('windowState', GetEnumName(TypeInfo(TWindowState), Ord(aForm.WindowState)));
 
-  lClientRect := Rect(0, 0, aForm.ClientWidth, aForm.ClientHeight);
-  lClientScreenRect := aForm.ClientToScreen(lClientRect);
+  lClientRect := Default(TRect);
+  lClientScreenRect := Default(TRect);
+  if aForm.HandleAllocated then
+  begin
+    lClientRect := Rect(0, 0, aForm.ClientWidth, aForm.ClientHeight);
+    lClientScreenRect := aForm.ClientToScreen(lClientRect);
+  end;
   Result.AddPair('clientRect', RectJson(lClientRect));
   Result.AddPair('clientScreenRect', RectJson(lClientScreenRect));
 end;

@@ -13,6 +13,8 @@
 
 ### Fixed
 - Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.
+- An ordinary idle clears stale list protection so it cannot suppress a later nested idle.
+- Accessibility installation and diagnostic maps leave uncreated VCL windows lazy. Framework providers and native label names bind when the VCL creates or recreates the window. UI Automation and MSAA hit tests also leave uncreated windows lazy.
 - Hosted VCL and TMS string grids publish one UI Automation focus event when the mouse wheel moves the current row. Scrolling the viewport alone does not announce a focus change.
 - Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
 - TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.

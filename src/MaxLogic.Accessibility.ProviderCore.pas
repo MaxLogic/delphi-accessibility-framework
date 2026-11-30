@@ -134,6 +134,7 @@ type
     fItemTypeProperty: string;
     fMsaaChildrenAreVirtual: Boolean;
     fNameProperty: string;
+    fNativeWindowOwner: TComponent;
     fOwnerLink: TComponent;
     fOverrideNativeProvider: Boolean;
     fParent: TAccessibilityProviderNode;
@@ -205,6 +206,8 @@ type
     procedure SetOverrideNativeProvider(aValue: Boolean);
     procedure SetPublishNativeWindowHandle(aValue: Boolean);
     procedure SetUseHostRawElementProvider(aValue: Boolean);
+    // Built-in window-backed fragments opt in before an HWND exists. The manager binds it on WM_NCCREATE.
+    property NativeWindowOwner: TComponent read fNativeWindowOwner write fNativeWindowOwner;
   public
     destructor Destroy; override;
     procedure AddChild(const aChild: IAccessibilityProviderNode);
@@ -1642,6 +1645,7 @@ begin
   end;
 
   fDisconnected := True;
+  fNativeWindowOwner := nil;
   fDisconnectNotificationPending := fApi <> nil;
   fFragmentRootNode := nil;
   fChildrenPreparedForNavigation := False;

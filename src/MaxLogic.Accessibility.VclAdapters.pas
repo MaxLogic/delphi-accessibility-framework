@@ -645,15 +645,6 @@ type
     function TryGetFocusedItem(out aProvider: IRawElementProviderSimple; out aName: string): Boolean;
   end;
 
-function NativeWindowHandleForControl(aControl: TControl): HWND;
-begin
-  Result := 0;
-  if aControl is TWinControl then
-  begin
-    Result := TWinControl(aControl).Handle;
-  end;
-end;
-
 function CellKey(aCol: Integer; aRow: Integer): Int64;
 begin
   Result := (Int64(aRow) shl 32) or Cardinal(aCol); //PALOFF WARN63 explicit row/column key packing
@@ -800,15 +791,9 @@ end;
 
 constructor TAccessibilityGridTableProvider.CreateDrawGridRoot(aGrid: TDrawGrid; aRuntimeId: Integer;
   const aApi: IAccessibilityUiaApi);
-var
-  lHwnd: HWND;
 begin
-  lHwnd := 0;
-  if aGrid.HandleAllocated then
-  begin
-    lHwnd := aGrid.Handle;
-  end;
-  inherited CreateNode([aRuntimeId], lHwnd, aApi, aGrid);
+  inherited CreateNode([aRuntimeId], TAccessibilityScanner.AllocatedControlHandle(aGrid), aApi, aGrid);
+  NativeWindowOwner := aGrid;
   SetMsaaChildrenAreVirtual;
   if aGrid is TStringGrid then
   begin
@@ -1301,7 +1286,7 @@ end;
 function MemoLineExists(aMemo: TCustomMemo; aLine: Integer): Boolean;
 begin
   Result := False;
-  if (aMemo = nil) or (aLine < 0) then
+  if (aMemo = nil) or not aMemo.HandleAllocated or (aLine < 0) then
   begin
     Exit;
   end;
@@ -1314,7 +1299,7 @@ var
   lLineCountResult: LRESULT;
 begin
   Result := 0;
-  if aMemo = nil then
+  if (aMemo = nil) or not aMemo.HandleAllocated then
   begin
     Exit;
   end;
@@ -1336,7 +1321,7 @@ var
   lLineLength: LRESULT;
 begin
   Result := '';
-  if (aMemo = nil) or (aLine < 0) then
+  if (aMemo = nil) or not aMemo.HandleAllocated or (aLine < 0) then
   begin
     Exit;
   end;
@@ -1513,7 +1498,7 @@ var
 begin
   aItemRect := TRect.Empty;
   Result := False;
-  if not ListBoxItemIndexExists(aListBox, aIndex) then
+  if (aListBox = nil) or not aListBox.HandleAllocated or not ListBoxItemIndexExists(aListBox, aIndex) then
   begin
     Exit;
   end;
@@ -2368,8 +2353,8 @@ var
   lTabRect: TRect;
 begin
   Result := False;
-  if (aTabSheet = nil) or (aTabSheet.PageControl = nil) or (aTabSheet.TabIndex < 0) or
-    not ControlIsInActiveVisibleTree(aTabSheet.PageControl) then
+  if (aTabSheet = nil) or (aTabSheet.PageControl = nil) or not aTabSheet.PageControl.HandleAllocated or
+    (aTabSheet.TabIndex < 0) or not ControlIsInActiveVisibleTree(aTabSheet.PageControl) then
   begin
     Exit;
   end;
@@ -2389,7 +2374,7 @@ begin
     Exit;
   end;
 
-  lControl := TWinControl(aControl); //PALOFF STWA6 guarded by is TWinControl
+  lControl := aControl as TWinControl;
   if not lControl.HandleAllocated or not IsWindowVisible(lControl.Handle) then
   begin
     Exit;
@@ -2483,32 +2468,6 @@ begin
     if (lChild is TWinControl) and HasAccessibleDescendant(TWinControl(lChild)) then
     begin
       Exit(True);
-    end;
-  end;
-end;
-
-procedure EnsureRadioGroupButtonControls(aControl: TControl);
-var
-  i: Integer;
-  lParent: TWinControl;
-  lRadioGroup: TRadioGroup;
-begin
-  if aControl is TRadioGroup then
-  begin
-    lRadioGroup := TRadioGroup(aControl);
-    lRadioGroup.HandleNeeded;
-    for i := 0 to Pred(lRadioGroup.Items.Count) do
-    begin
-      lRadioGroup.Buttons[i].HandleNeeded;
-    end;
-  end;
-
-  if aControl is TWinControl then
-  begin
-    lParent := TWinControl(aControl);
-    for i := 0 to Pred(lParent.ControlCount) do
-    begin
-      EnsureRadioGroupButtonControls(lParent.Controls[i]);
     end;
   end;
 end;
@@ -2767,7 +2726,9 @@ function TMemoAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibi
   TAccessibilityControlInfo;
 begin
   if (aControl is TCustomMemo) and ((aFallback.Name <> '') or (aFallback.HelpText <> '') or
-    TAccessibilityEditProtection.IsMasked(aControl) or (TCustomMemo(aControl).Lines.Count > 0)) then
+    TAccessibilityEditProtection.IsMasked(aControl) or
+    (TCustomMemo(aControl).HandleAllocated and (TCustomMemo(aControl).Lines.Count > 0)) or
+    (not TCustomMemo(aControl).HandleAllocated and (aControl.GetTextLen > 0))) then
   begin
     Result := TAccessibilityControlInfo.Include(aControl, aFallback.Name, aFallback.HelpText);
   end else begin
@@ -2786,7 +2747,7 @@ function TListBoxAdapter.CreateInfo(aControl: TControl; const aFallback: TAccess
   TAccessibilityControlInfo;
 begin
   if (aControl is TCustomListBox) and ((aFallback.Name <> '') or (aFallback.HelpText <> '') or
-    (TCustomListBox(aControl).Items.Count > 0)) then
+    (TCustomListBox(aControl).HandleAllocated and (TCustomListBox(aControl).Items.Count > 0))) then
   begin
     Result := TAccessibilityControlInfo.Include(aControl, aFallback.Name, aFallback.HelpText);
   end else begin
@@ -2918,6 +2879,7 @@ var
   lPoint: TPoint;
   lTabRect: TRect;
   lTabSheet: TTabSheet;
+  lWindowControl: TControl;
 begin
   aValue := Default(UiaRect);
   Result := False;
@@ -2949,8 +2911,16 @@ begin
     Exit(True);
   end;
 
-  if ((aControl is TCustomGrid) and not TCustomGrid(aControl).HandleAllocated) or
-    not ControlIsInActiveVisibleTree(aControl) then
+  if not ControlIsInActiveVisibleTree(aControl) then
+  begin
+    Exit;
+  end;
+  lWindowControl := aControl;
+  if aControl is TGraphicControl then
+  begin
+    lWindowControl := aControl.Parent;
+  end;
+  if TAccessibilityScanner.AllocatedControlHandle(lWindowControl) = 0 then
   begin
     Exit;
   end;
@@ -3221,7 +3191,8 @@ end;
 constructor TAccessibilityVclFormProviderRoot.Create(aForm: TCustomForm;
   const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi);
 begin
-  inherited CreateNode([1], aForm.Handle, aApi, aForm);
+  inherited CreateNode([1], TAccessibilityScanner.AllocatedControlHandle(aForm), aApi, aForm);
+  SetOverrideNativeProvider(True);
   fForm := aForm;
   fRegistry := aRegistry;
   fRuntimeApi := aApi;
@@ -3442,29 +3413,39 @@ var
   i: Integer;
   lChild: TControl;
   lPoint: TPoint;
+  lWindow: TWinControl;
 begin
   // Controls lists graphic children first, then windowed children, in VCL z-order.
   for i := Pred(aParent.ControlCount) downto 0 do
   begin
     lChild := aParent.Controls[i];
-    if (lChild is TCustomGrid) and not TCustomGrid(lChild).HandleAllocated then
+    if not lChild.Visible then
     begin
-      // TWinControl.ClientRect would allocate this grid's HWND.
       Continue;
     end;
 
     lPoint := Point(aClientPoint.X - lChild.Left, aClientPoint.Y - lChild.Top);
     if lChild is TWinControl then
     begin
-      Result := VclChildFromPoint(TWinControl(lChild), lPoint);
+      lWindow := TWinControl(lChild);
+      // ClientRect needs an HWND. An unrealized control and its subtree cannot be hit.
+      if not lWindow.HandleAllocated then
+      begin
+        Continue;
+      end;
+      if (lWindow is TTabSheet) and (TTabSheet(lWindow).PageControl <> nil) and
+        (TTabSheet(lWindow).PageControl.ActivePage <> lWindow) then
+      begin
+        Continue;
+      end;
+      Result := VclChildFromPoint(lWindow, lPoint);
       if Result <> nil then
       begin
         Exit;
       end;
     end;
 
-    if lChild.ClientRect.Contains(lPoint) and lChild.Visible and
-      (lChild.Perform(CM_HITTEST, 0, PointToLParam(lPoint)) <> 0) then
+    if lChild.ClientRect.Contains(lPoint) and (lChild.Perform(CM_HITTEST, 0, PointToLParam(lPoint)) <> 0) then
     begin
       Exit(lChild);
     end;
@@ -3477,7 +3458,7 @@ function TAccessibilityVclFormProviderRoot.ControlFromPoint(const aScreenPoint: 
 var
   lClientPoint: TPoint;
 begin
-  if fForm <> nil then
+  if (fForm <> nil) and fForm.HandleAllocated then
   begin
     lClientPoint := fForm.ScreenToClient(aScreenPoint);
     if PtInRect(fForm.ClientRect, lClientPoint) then
@@ -3575,6 +3556,11 @@ var
   lTarget: TControl;
 begin
   aProvider := nil;
+  if (fForm <> nil) and not fForm.HandleAllocated then
+  begin
+    Exit(S_OK);
+  end;
+
   lScreenPoint := Point(Integer(Round(aX)), Integer(Round(aY)));
   if TryFindTabHeaderProviderFromPoint(lScreenPoint, aProvider) then
   begin
@@ -3668,7 +3654,8 @@ var
   lPublishNativeWindowHandle: Boolean;
   lTextInfo: TAccessibilityTextInfo;
 begin
-  inherited CreateNode(aRuntimeId, NativeWindowHandleForControl(aControl), aApi, aControl);
+  inherited CreateNode(aRuntimeId, TAccessibilityScanner.AllocatedControlHandle(aControl), aApi, aControl);
+  NativeWindowOwner := aControl;
   fControl := aControl;
   fName := aName;
   fHelpText := aHelpText;
@@ -5015,7 +5002,7 @@ var
   lStopwatch: TStopwatch;
 begin
   inherited PrepareChildrenForNavigation;
-  if (fMemo = nil) or not ControlIsInActiveVisibleTree(fMemo) then
+  if (fMemo = nil) or not fMemo.HandleAllocated or not ControlIsInActiveVisibleTree(fMemo) then
   begin
     Exit;
   end;
@@ -5083,7 +5070,7 @@ var
   lRawText: string;
 begin
   Result := '';
-  if not ListBoxItemIndexExists(fListBox, fIndex) then
+  if (fListBox = nil) or not fListBox.HandleAllocated or not ListBoxItemIndexExists(fListBox, fIndex) then
   begin
     Exit;
   end;
@@ -5146,7 +5133,8 @@ begin
     UIA_NamePropertyId:
       aValue := CurrentText;
     UIA_HasKeyboardFocusPropertyId:
-      aValue := (fListBox <> nil) and (fListBox.ItemIndex = fIndex) and ListBoxOwnsKeyboardFocus(fListBox);
+      aValue := (fListBox <> nil) and fListBox.HandleAllocated and (fListBox.ItemIndex = fIndex) and
+        ListBoxOwnsKeyboardFocus(fListBox);
     UIA_IsOffscreenPropertyId:
       aValue := not IsVisibleItem;
   else
@@ -5300,7 +5288,8 @@ begin
   try
     TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelected');
     aRetVal := False;
-    if IsDisconnected or not ListBoxItemIndexExists(fListBox, fIndex) then
+    if IsDisconnected or (fListBox = nil) or not fListBox.HandleAllocated or
+      not ListBoxItemIndexExists(fListBox, fIndex) then
     begin
       Exit(UIA_E_ELEMENTNOTAVAILABLE);
     end;
@@ -5535,7 +5524,7 @@ end;
 function TAccessibilityListBoxProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := fPreparedValid and (fPreparedCheckListRevision = fCheckListRevision) and
-    (fListBox <> nil) and (fPreparedHandle = fListBox.Handle) and
+    (fListBox <> nil) and fListBox.HandleAllocated and (fPreparedHandle = fListBox.Handle) and
     (fPreparedItemCount = fListBox.Items.Count) and (fPreparedTopIndex = fListBox.TopIndex) and
     (fPreparedClientWidth = fListBox.ClientWidth) and (fPreparedClientHeight = fListBox.ClientHeight);
   if Result and not ListBoxUsesUniformItemHeight(fListBox) then
@@ -5935,7 +5924,12 @@ begin
       lStopwatch := TStopwatch.StartNew;
     end;
 
-    if fListBox.MultiSelect then
+    if not fListBox.HandleAllocated then
+    begin
+      lItemProbeCount := 0;
+      lProviderCount := 0;
+      aRetVal := SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+    end else if fListBox.MultiSelect then
     begin
       aRetVal := CreateMultiSelection(lItemProbeCount, lProviderCount);
     end else begin
@@ -6328,7 +6322,7 @@ var
   lVisibleLastIndex: Integer;
 begin
   inherited PrepareChildrenForNavigation;
-  if (fListBox = nil) or not ControlIsInActiveVisibleTree(fListBox) then
+  if (fListBox = nil) or not fListBox.HandleAllocated or not ControlIsInActiveVisibleTree(fListBox) then
   begin
     Exit;
   end;
@@ -6373,7 +6367,8 @@ end;
 constructor TAccessibilityStatusBarProvider.Create(aStatusBar: TCustomStatusBar; const aRuntimeId: array of Integer;
   const aHelpText: string; const aApi: IAccessibilityUiaApi);
 begin
-  inherited CreateNode(aRuntimeId, NativeWindowHandleForControl(aStatusBar), aApi, aStatusBar);
+  inherited CreateNode(aRuntimeId, TAccessibilityScanner.AllocatedControlHandle(aStatusBar), aApi, aStatusBar);
+  NativeWindowOwner := aStatusBar;
   SetPublishNativeWindowHandle(True);
   fStatusBar := aStatusBar;
   fHelpText := aHelpText;
@@ -6391,7 +6386,8 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if IsDisconnected or (fStatusBar = nil) or not ControlIsInActiveVisibleTree(fStatusBar) then
+  if IsDisconnected or (fStatusBar = nil) or not fStatusBar.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fStatusBar) then
   begin
     Exit;
   end;
@@ -8156,7 +8152,6 @@ begin
     lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
   end;
 
-  EnsureRadioGroupButtonControls(aForm);
   lTree := TAccessibilityScanner.ScanForm(aForm, lRegistry);
   lFormRoot := TAccessibilityVclFormProviderRoot.Create(aForm, lRegistry, aApi);
   lFormRoot.RememberInitiallyMaterializedTabSheets(lTree.Root);

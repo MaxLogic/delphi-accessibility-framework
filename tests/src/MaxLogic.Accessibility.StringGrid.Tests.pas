@@ -57,6 +57,9 @@ type
     [Category('DrawGridDescription')]
     procedure DrawGridDescriptionRegistrationKeepsTheWindowLazy;
     [Test]
+    [Category('DrawGridDescription,A11Y196')]
+    procedure DrawGridDescriptionQueriesKeepTheWindowLazy;
+    [Test]
     [Category('DrawGridDescription,AdvStringGridAccessibility')]
     procedure TmsDescriptionUsesDisplayCoordinatesAndMergeRepresentative;
     [Category('GridPruningOrder,Msaa')]
@@ -103,6 +106,10 @@ type
     [TestCase('TMS', 'True')]
     [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures,GridDetachReview')]
     procedure RetainedGridCanBeQueriedAfterDetachingAndReparenting(aUseTms: Boolean);
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    [Category('A11Y196GridHeaders,GridDetachReview')]
+    procedure DeclaredGridHeadersStayLazyUntilVclCreatesWindow(aUseTms: Boolean);
     [TestCase('Detached VCL', 'False,True')]
     [TestCase('Detached TMS', 'True,True')]
     [TestCase('Handle-less VCL', 'False,False')]
@@ -1565,7 +1572,7 @@ begin
     lGrid.HandleNeeded;
     Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
     Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider), 'Look up the grid after VCL creates its HWND.');
     Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue));
     Assert.AreEqual<HWND>(lGrid.Handle, HWND(Cardinal(lValue)), 'The provider must bind the first real grid HWND.');
     lApi.fWatchHwnd := lGrid.Handle;
@@ -1583,6 +1590,58 @@ begin
     lForm.Free;
     lProbe.Free;
     TFile.Delete(lLogPath);
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionQueriesKeepTheWindowLazy;
+var
+  lAccessible: IAccessible;
+  lChildCount: Integer;
+  lForm: TForm;
+  lFragment, lTarget: IRawElementProviderFragment;
+  lGrid: TDrawGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lGridRoot: IRawElementProviderFragmentRoot;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TGridCellDescriptionProbe;
+  lRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Installation must leave the registered grid lazy.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider), 'Look up the visible grid without an HWND.');
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragment, lFragment));
+    Assert.AreEqual<HRESULT>(S_OK, lFragment.Navigate(NavigateDirection_FirstChild, lTarget));
+    Assert.IsTrue(lTarget = nil);
+    Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragmentRoot, lGridRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lGridRoot.ElementProviderFromPoint(0, 0, lTarget));
+    Assert.IsTrue(lTarget = nil);
+
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lGridProvider);
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accChildCount(lChildCount),
+      'The windowless grid is unavailable for MSAA child enumeration.');
+    Assert.AreEqual(0, lChildCount);
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.accNavigate(NAVDIR_FIRSTCHILD, CHILDID_SELF, lValue),
+      'MSAA navigation must find no child on the windowless grid.');
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.accHitTest(0, 0, lValue), 'MSAA point lookup must complete.');
+    Assert.AreEqual(CHILDID_SELF, Integer(lValue), 'A miss resolves to the grid itself.');
+    Assert.IsFalse(lGrid.HandleAllocated, 'Navigation, property reads and point lookups must leave the grid lazy.');
+    Assert.IsFalse(lForm.HandleAllocated, 'The form window must remain lazy as well.');
+    Assert.AreEqual(0, lProbe.Calls);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+    lProbe.Free;
   end;
 end;
 
@@ -2280,6 +2339,64 @@ begin
     end;
     Assert.IsFalse(lGrid.HandleAllocated);
   finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DeclaredGridHeadersStayLazyUntilVclCreatesWindow(aUseTms: Boolean);
+var
+  lBounds: UiaRect;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lGrid: TStringGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lHit: IRawElementProviderFragment;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPoint: TPoint;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IRawElementProviderSimple;
+  lRootFragment: IRawElementProviderFragmentRoot;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.HandleNeeded;
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Name := 'LazyHeaderGrid';
+    lGrid.Parent := lForm;
+    lGrid.Cells[1, 0] := 'Column heading';
+    Assert.IsTrue(lGrid.Visible);
+    Assert.IsFalse(lGrid.HandleAllocated, 'The fixture must start with a windowless grid.');
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Installation must leave the grid windowless.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    lFragment := FragmentFromSimple(lGridProvider);
+
+    Assert.IsNull(ProviderPattern(lFragment, UIA_TablePatternId));
+    Assert.AreEqual<HRESULT>(S_OK, lFragment.Get_BoundingRectangle(lBounds));
+    Assert.AreEqual<Double>(0, lBounds.Width);
+    Assert.AreEqual<Double>(0, lBounds.Height);
+    Assert.IsTrue(Supports(lRoot, IRawElementProviderFragmentRoot, lRootFragment));
+    lPoint := lForm.ClientToScreen(Point(lGrid.Left + 1, lGrid.Top + 1));
+    Assert.AreEqual<HRESULT>(S_OK, lRootFragment.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+    Assert.IsTrue(lHit <> lFragment, 'A windowless grid cannot be a point-lookup target.');
+    Assert.IsFalse(lGrid.HandleAllocated, 'Provider queries must leave the grid windowless.');
+
+    lGrid.HandleNeeded;
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsNotNull(ProviderPattern(FragmentFromSimple(lGridProvider), UIA_TablePatternId));
+  finally
+    TAccessibilityManager.Uninstall;
     lForm.Free;
   end;
 end;

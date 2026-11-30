@@ -759,6 +759,7 @@ begin
     lApi.SetClientsAreListening(True);
 
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
     Application.Hint := 'Manager short|Manager long';
     Assert.AreEqual(0, lApi.NotificationCalls, 'VCL status text alone is not a shown hint.');
 
@@ -803,6 +804,7 @@ begin
 
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
     InvokeApplicationShowHint(lLabel, 'Short review', True);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
@@ -836,6 +838,7 @@ begin
 
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     TAccessibilityManager.Install(Application);
+    lPanel.HandleNeeded;
     InvokeApplicationShowHint(lPanel, lPanel.Hint, False);
     Assert.AreEqual(0, lApi.NotificationCalls, 'A rejected show must stay silent.');
     InvokeApplicationShowHint(lPanel, lPanel.Hint, True);
@@ -883,6 +886,7 @@ begin
     lBounds := lHintWindow.CalcHintRect(300, cHint, nil);
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
 
     InvokeApplicationShowHint(lLabel, cHint, True);
     lHintWindow.ActivateHint(lBounds, cHint);
@@ -927,6 +931,7 @@ begin
 
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     TAccessibilityManager.Install(Application);
+    lPanel.HandleNeeded;
     InvokeApplicationShowHint(lLabel, 'Inherited short', True);
 
     Assert.AreEqual(1, lApi.NotificationCalls);
@@ -1124,6 +1129,7 @@ begin
     gWatchedBalloon := lBalloon;
     gBalloonShowForwarded := False;
     TAccessibilityManager.Install(lForm);
+    lForm.HandleNeeded;
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
     Assert.AreEqual(1, lApi.NotificationCalls, 'The failed notification must be attempted.');
@@ -1209,6 +1215,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
@@ -1257,6 +1264,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(Application);
+    lPanel.HandleNeeded;
 
     lPanel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
@@ -1326,6 +1334,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(lForm);
+    lForm.HandleNeeded;
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
@@ -1375,6 +1384,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(lForm);
+    lPanel.HandleNeeded;
 
     lPanel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
@@ -1461,6 +1471,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);
@@ -1508,6 +1519,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
 
@@ -1553,6 +1565,7 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(lApi);
     lApi.SetClientsAreListening(True);
     TAccessibilityManager.Install(Application);
+    lForm.HandleNeeded;
 
     lLabel.Perform(CM_MOUSEENTER, 0, 0);
     WaitForBalloonNotification(lApi, 1);

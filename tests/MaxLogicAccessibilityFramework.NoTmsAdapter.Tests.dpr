@@ -4,7 +4,7 @@ program MaxLogicAccessibilityFramework.NoTmsAdapter.Tests;
 {$APPTYPE CONSOLE}
 
 uses
-  System.SysUtils, System.Variants,
+  System.JSON, System.SysUtils, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.Grids,
   AdvGrid, AdvObj,
@@ -90,6 +90,9 @@ var
   lReadbackEnabled: Boolean;
   lRoot: IAccessibilityProviderNode;
   lGridPattern: IGridProvider;
+  lControl: TJSONValue;
+  lJson: TJSONValue;
+  lTarget: string;
   lText: WideString;
   lUnknown: IUnknown;
   lValue: IValueProvider;
@@ -101,6 +104,7 @@ begin
   try
     lGrid := TAdvStringGridAccess.Create(lForm);
     lGrid.Parent := lForm;
+    lGrid.Name := 'BridgeGrid';
     lGrid.Align := alClient;
     lGrid.ColCount := 3;
     lGrid.RowCount := 3;
@@ -129,10 +133,30 @@ begin
     lRoot := nil;
 
     lGrid.Options := lGrid.Options - [goRowSelect];
-    lMap := TAccessibilityAgentBridge.Execute('{"cmd":"provider.map","target":"handle","handle":' +
-      UIntToStr(NativeUInt(lForm.Handle)) + '}');
+    Check(TAccessibilityGridText.IsTmsGrid(lGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lGrid),
+      'The compatibility project must exercise a TMS grid without the TMS cell policy.');
+    lTarget := '","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle)) + '}';
+    lMap := TAccessibilityAgentBridge.Execute('{"cmd":"provider.map' + lTarget);
     Check(lMap.Contains('"ok":true') and lMap.Contains('Alice') and lMap.Contains('Notes text'),
       'provider.map omitted the grid cell text.');
+    lJson := TJSONObject.ParseJSONValue(TAccessibilityAgentBridge.Execute('{"cmd":"form.map' + lTarget));
+    try
+      Check((lJson <> nil) and lJson.GetValue<Boolean>('ok'), 'form.map failed.');
+      lControl := nil;
+      for var lItem in lJson.GetValue<TJSONArray>('controls') do
+      begin
+        if lItem.GetValue<string>('name') = lGrid.Name then
+        begin
+          lControl := lItem;
+          Break;
+        end;
+      end;
+      Check(lControl <> nil, 'form.map omitted the grid.');
+      Check(not lControl.GetValue<Boolean>('isPassword', False), 'form.map masked the grid root.');
+      Check(lControl.GetValue<string>('value', '') = '', 'form.map published a grid cell as the grid root value.');
+    finally
+      lJson.Free;
+    end;
 
     if aEditor = edNormal then
     begin

@@ -47,6 +47,19 @@ type
     procedure UiaRawSiblingWalkPreservesHostedGridNeighbors;
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
+    [TestCase('VCL grid with a glyph', 'False,False,Default')]
+    [TestCase('TMS grid with VCL adapter', 'True,False,Default')]
+    [TestCase('TMS grid with TMS adapter', 'True,True,Default')]
+    [Category('A11y190Matrix,A11y190Grid,FinalFollowups')]
+    [TestCase('TAdvColumnGrid', 'True,True,TAdvColumnGrid')]
+    [TestCase('TDBAdvGrid', 'True,True,TDBAdvGrid')]
+    procedure GridPasswordGlyphDoesNotMaskOrdinaryCells(aUseTms, aUseTmsAdapter: Boolean; const aGridType: string);
+    [Test]
+    [Category('NameAudit,FinalFollowups')]
+    procedure NameAuditSkipsInternalTmsGridChildren;
+    [Test]
+    [Category('GridFocusClient,FinalFollowups,LateChildProbe')]
+    procedure ChildProbeAllowsLateReadiness;
     [TestCase('Before installation', 'True')]
     [TestCase('After installation', 'False')]
     [Category('DrawGridDescription,AdapterRegistrars,WindowRoots')]
@@ -211,18 +224,30 @@ type
 implementation
 
 uses
-  System.Classes, System.Generics.Collections, System.Hash, System.IOUtils, System.StrUtils, System.SysUtils, System.Types,
-  System.Variants,
+  System.Classes, System.Generics.Collections, System.Hash, System.IOUtils, System.JSON, System.StrUtils,
+  System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
-  AdvGrid, AdvObj, DUnitX.Assert,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
+  AdvCGrid, AdvGrid, AdvObj, DBAdvGrid, DUnitX.Assert,
+  MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
   MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
+const
+  cLateProbeReady = '--include:LateChildProbe';
+
 type
+  TGridWithPasswordGlyph = class(TStringGrid)
+  private
+    fPasswordChar: Char;
+  published
+    property PasswordChar: Char read fPasswordChar write fPasswordChar;
+    property Text;
+  end;
+
   TWinControlAccess = class(TWinControl);
 
   THitTestWalkProbe = class(TAccessibilityProviderNode)
@@ -475,16 +500,16 @@ begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
 
-  if aUseTms then
+  if aGridClass = nil then
   begin
-    aGrid := TAdvStringGrid.Create(aForm);
-  end else begin
-    if aGridClass = nil then
+    if aUseTms then
     begin
+      aGridClass := TAdvStringGrid;
+    end else begin
       aGridClass := TStringGrid;
     end;
-    aGrid := aGridClass.Create(aForm);
   end;
+  aGrid := aGridClass.Create(aForm);
   aGrid.Name := 'OrdersGrid';
   aGrid.Parent := aForm;
   aGrid.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(250), ScaleValue(115));
@@ -1921,6 +1946,192 @@ begin
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
     lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.ChildProbeAllowsLateReadiness;
+var
+  lStarted: UInt64;
+begin
+  if ParamStr(1) = cLateProbeReady then
+  begin
+    // Cross the former five-second readiness limit inside the overall probe budget.
+    lStarted := GetTickCount64;
+    Sleep(5500);
+    Assert.IsTrue(GetTickCount64 - lStarted > 5000);
+    SignalUiaChildProbeReady;
+    Exit;
+  end;
+  Assert.AreEqual<DWORD>(0, RunUiaChildProbe(cLateProbeReady, 'late readiness probe'));
+end;
+
+procedure TStringGridAccessibilityTests.GridPasswordGlyphDoesNotMaskOrdinaryCells(aUseTms, aUseTmsAdapter: Boolean;
+  const aGridType: string);
+const
+  cCellText = 'ordinary grid cell text';
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lControl: TJSONValue;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridClass: TStringGridFixtureClass;
+  lGridFragment: IRawElementProviderFragment;
+  lGridPattern: IGridProvider;
+  lItems: TJSONArray;
+  lJson: TJSONValue;
+  lMap: string;
+  lRef: string;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IAccessibilityProviderNode;
+  lState: OleVariant;
+  lTarget: string;
+  lText: WideString;
+
+  procedure AssertOrdinaryMap(const aMap: string);
+  begin
+    Assert.Contains(aMap, '"ok":true');
+    Assert.IsFalse(aMap.Contains('"isPassword":true'), 'Bridge reports an ordinary grid as protected.');
+    Assert.Contains(aMap, cCellText);
+  end;
+
+begin
+  lGridClass := TGridWithPasswordGlyph;
+  if aGridType = 'TAdvColumnGrid' then
+  begin
+    lGridClass := TAdvColumnGrid;
+  end else if aGridType = 'TDBAdvGrid' then
+  begin
+    lGridClass := TDBAdvGrid;
+  end else if aUseTms then
+  begin
+    lGridClass := TAdvStringGrid;
+  end;
+  CreateGridFixture(lForm, lGrid, aUseTms, lGridClass);
+  try
+    if aUseTms then
+    begin
+      (lGrid as TAdvStringGrid).PasswordChar := '*';
+    end else begin
+      (lGrid as TGridWithPasswordGlyph).PasswordChar := '*';
+    end;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lGrid));
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cCellText;
+    lRegistry := nil;
+    if aUseTmsAdapter then
+    begin
+      lRegistry := TAccessibilityAdapterRegistry.Create;
+      TAccessibilityVclAdapters.RegisterDefaultAdapters(lRegistry);
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lGridFragment).GetPropertyValue(UIA_IsPasswordPropertyId, lState));
+    Assert.AreEqual<Integer>(varBoolean, VarType(lState), 'The grid reports UIA IsPassword as a Boolean.');
+    Assert.IsFalse(Boolean(lState), 'Grid UIA IsPassword');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(SimpleProvider(lGridFragment));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lState));
+    Assert.AreEqual(0, Integer(lState) and STATE_SYSTEM_PROTECTED, 'Grid MSAA state');
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(lGrid.Row, lGrid.Col, lCell));
+    Assert.AreEqual(0, ProviderIntProperty(FragmentFromSimple(lCell), UIA_IsPasswordPropertyId),
+      'Cell UIA IsPassword');
+    Assert.AreEqual(cCellText, ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lText));
+    Assert.AreEqual(cCellText, string(lText));
+
+    TAccessibilityManager.Install(lForm, lRegistry);
+    try
+      lTarget := '","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle)) + '}';
+      lMap := TAccessibilityAgentBridge.Execute('{"cmd":"form.map' + lTarget);
+      AssertOrdinaryMap(lMap);
+      lJson := TJSONObject.ParseJSONValue(lMap);
+      try
+        Assert.IsNotNull(lJson);
+        lItems := lJson.GetValue<TJSONArray>('controls');
+        lRef := '';
+        for lControl in lItems do
+        begin
+          if lControl.GetValue<string>('name') = lGrid.Name then
+          begin
+            lRef := lControl.GetValue<string>('ref');
+            Break;
+          end;
+        end;
+        Assert.AreNotEqual('', lRef, 'Bridge grid reference');
+      finally
+        lJson.Free;
+      end;
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"control.info","ref":"' + lRef + '"}'));
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"controls.info","refs":["' + lRef + '"]}'));
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"provider.map' + lTarget));
+    finally
+      TAccessibilityManager.Uninstall;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.NameAuditSkipsInternalTmsGridChildren;
+var
+  lApplicationEdit: TEdit;
+  lApplicationScrollBar: TScrollBar;
+  lForeignEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridOwnedEdit: TEdit;
+  lIssue: TAccessibilityNameAuditIssue;
+  lOwnerlessEdit: TEdit;
+  lReport: TAccessibilityNameAuditReport;
+  lSeen: TStringList;
+begin
+  CreateGridFixture(lForm, lGrid, True);
+  lOwnerlessEdit := TEdit.Create(nil);
+  lSeen := TStringList.Create;
+  try
+    Assert.IsTrue(lGrid.ControlCount > 0, 'The TMS grid must have internal children.');
+    lApplicationEdit := TEdit.Create(lForm);
+    lApplicationEdit.Name := 'ApplicationOwnedEdit';
+    lApplicationEdit.Parent := lGrid;
+    lApplicationEdit.Visible := False;
+    lOwnerlessEdit.Name := 'OwnerlessEdit';
+    lOwnerlessEdit.Parent := lGrid;
+    lOwnerlessEdit.Visible := False;
+    lForeignEdit := TEdit.Create(TComponent.Create(lForm));
+    lForeignEdit.Name := 'ForeignOwnedEdit';
+    lForeignEdit.Parent := lGrid;
+    lForeignEdit.Visible := False;
+    lGridOwnedEdit := TEdit.Create(lGrid);
+    lGridOwnedEdit.Name := 'GridOwnedApplicationEdit';
+    lGridOwnedEdit.Parent := lGrid;
+    lGridOwnedEdit.Visible := False;
+    lApplicationScrollBar := TScrollBar.Create(lGrid);
+    lApplicationScrollBar.Parent := lGrid;
+    lApplicationScrollBar.TabStop := False;
+    lApplicationScrollBar.Ctl3D := False;
+    lApplicationScrollBar.Kind := sbVertical;
+    lApplicationScrollBar.Visible := False;
+    lReport := TAccessibilityScanner.AuditFormNames(lForm, 6);
+    Assert.AreEqual(6, lReport.ControlsExamined, 'Only the grid and application controls use the audit budget.');
+    Assert.IsFalse(lReport.Truncated, 'Grid internals must not exhaust the budget.');
+    for lIssue in lReport.Issues do
+    begin
+      if lIssue.ControlName = lGrid.Name then
+      begin
+        Assert.AreNotEqual(nakProtected, lIssue.Kind);
+        Continue;
+      end;
+      Assert.AreEqual(nakFallbackName, lIssue.Kind);
+      lSeen.Add(lIssue.ControlName);
+    end;
+    lSeen.Sort;
+    Assert.AreEqual('ApplicationOwnedEdit,ForeignOwnedEdit,GridOwnedApplicationEdit,OwnerlessEdit', lSeen.CommaText);
+  finally
+    lSeen.Free;
+    lOwnerlessEdit.Free;
+    lForm.Free;
   end;
 end;
 

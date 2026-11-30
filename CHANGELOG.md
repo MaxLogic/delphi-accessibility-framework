@@ -18,6 +18,7 @@
 - Native list and checklist arrow-key navigation and the immediately following idle skip provider queries, framework event batches, and form walks. Deferred maintenance uses a 100 ms timer for silent changes. If the timer runs first, the next ordinary idle can walk the forms again to catch writes made in the application's idle callback.
 
 ### Fixed
+- Apply password properties only to single text-entry controls. Grid cell text follows its own policy, and the accessible-name audit skips internal grid editors.
 - Diagnostics flush completes when the last logging call leaves the writer idle.
 - Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.
 - An ordinary idle clears stale list protection so it cannot suppress a later nested idle.

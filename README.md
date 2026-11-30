@@ -372,13 +372,19 @@ This project is available under the [MIT License](LICENSE).
 - Screen-reader speech varies by reader and settings. The UIA probe is automated proof of provider behavior; the NVDA checklist is the manual acceptance pass for spoken output.
 - For HWND-backed controls whose native accessibility is intentionally preserved, an external `AutomationElement.FocusedElement` query can resolve the native Win32 proxy rather than the framework fragment. Validate framework-specific properties such as inferred `LabeledBy` through the framework provider tree or the external `AutomationFocusChanged` event sender; the native proxy's independent label heuristic is outside the framework's control.
 
-## Documentation pending integration
+## Masked text, announcements, and diagnostics
 
 ### Masked text protection and its two opt-ins
 
-The framework recognizes a native password edit style or character, a nonzero `PasswordChar`, or a true Boolean `Password`, `IsPassword`, or `PasswordMode` property exposed through RTTI. It hides masked values and names that echo the protected text by default. The same policy applies to framework UIA and MSAA reads, change-event text, framework hints, and agent bridge output. Safe labels and instructions can still identify a password field. Framework shortcuts and mnemonics for masked sources or their linked targets, and framework item names for masked checklists, are suppressed. Native HWND providers have their own behavior.
+A single-text candidate is a `TCustomEdit` descendant or a control with a readable string or variant RTTI property named `Text`, `EditText`, `EditValue`, or `Value`. The RTTI route excludes descendants of `TCustomGrid`, `TCustomListBox`, `TCustomTreeView`, `TCustomListView`, and the corresponding TMS controls that display multiple items. Combo boxes qualify. Accepting child controls does not affect eligibility.
 
-A composite can inherit masking from an inner edit if it has a readable RTTI `Text`, `EditText`, `EditValue`, or `Value` property, already hosts a child HWND, and does not set `csAcceptsControls`. The framework checks up to two levels and 16 child controls or HWNDs in total on the owning thread. A composite that accepts child controls or falls outside those limits must expose its own supported mask property if it forwards password text. Ordinary containers keep their own captions when they contain a masked edit.
+The framework protects a single-text candidate when its character or string `PasswordChar` contains a nonzero character or one of its Boolean `Password`, `IsPassword`, or `PasswordMode` properties is true. An existing HWND on the owning thread also qualifies if the window is an edit with the native `ES_PASSWORD` style or the window returns a nonzero answer to `EM_GETPASSWORDCHAR`. Stock forms, panels, group boxes, tab sheets, and page controls lack the qualifying text property and receive no password-character query.
+
+A windowed composite with a readable text property that omits `csAcceptsControls` inherits protection from a masked child in its window subtree. When a single-text candidate accepts child controls, it inherits protection only if its own text property is nonempty and exactly equals the text of a protected child edit window. A caption that happens to equal the password is therefore protected too. A container that delays or changes the forwarded text can expose partial text while the user types and stale text after the edit is cleared. Such a container must publish its own `PasswordChar` or `Password` property so the framework can detect masking directly.
+
+Both searches use existing child windows on the owning thread and cover up to two levels and 16 child controls or HWNDs in total. Native edit and rich edit windows count. For a custom composite that forwards a masked edit deeper than two levels or beyond 16 children, publish `PasswordChar` or `Password` on the composite itself. Grid roots never inherit masking or qualify as single-text candidates. The [TMS grid adapter](#tms-password-cells) applies the vendor rules to individual cells and their editors.
+
+The framework hides masked values and names that echo protected text by default. The same policy applies to framework UIA and MSAA reads, change-event text, framework hints, and agent bridge output. Safe labels and instructions can still identify a password field. Framework shortcuts and mnemonics follow the masking rules for their sources and linked targets. Native HWND providers have their own behavior.
 
 - For process-wide readback, set `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT` to `1` or `true` before the framework initializes. This allows masked readback through framework accessibility and bridge channels.
 - For one bridge response, send the JSON Boolean `"includeMaskedText":true` with a full `form.map`, `provider.map`, `control.info`, or `controls.info` request. It allows readback in that response's `value` fields. Other fields such as `state.selectedText` and framework UIA and MSAA reads still follow the process policy. Geometry responses omit masked text and its metadata.
@@ -403,18 +409,6 @@ Each JSON request may use up to 1 MiB (1,048,576 UTF-8 bytes) before its LF deli
 
 The server allows five seconds for a complete request line, including the first line and subsequent lines on the same connection. Partial writes by the client do not renew the deadline. A pending response write also has a five-second deadline. Either timeout disconnects the stalled client and frees its slot. These deadlines apply to pipe I/O. [Agent bridge protocol](docs/agent-bridge.md)
 
-### Label naming for native edits, memos, lists and trees
-
-added when merged
-
-### Native memo routing
-
-added when merged
-
-### Window re-creation behaviour
-
-added when merged
-
 ### Programmatic announcements
 
 Add `MaxLogic.Accessibility.Manager` to your uses list. From a form method on the VCL thread, call `TryAnnounce` with application-supplied status text after installing the form and after VCL has created its HWND.
@@ -430,6 +424,20 @@ The call returns `True` when UI Automation accepts the event. It returns `False`
 
 ### Name audit
 
-Call `TAccessibilityScanner.AuditFormNames(MyForm)` on the VCL thread using `MaxLogic.Accessibility.Scanner`. This explicit call reviews text inputs, tab stops, and speed buttons. It visits hidden controls and inactive pages within the same budget. The default is 512 child controls. Pass a limit from 1 to 512 as the second argument. Read `ControlsExamined` and `Truncated` to see how much the audit covered, and allow for missing label candidates if the audit was truncated.
+Call `TAccessibilityScanner.AuditFormNames(MyForm)` on the VCL thread using `MaxLogic.Accessibility.Scanner`. This explicit call reviews text inputs, tab stops, and speed buttons. It visits hidden controls and inactive pages within the same budget. Inside a grid, the audit skips its in-place editor and the unnamed TMS editor pool and supporting controls owned by the grid. The audit identifies them by vendor class and a component owner chain that reaches the grid. Where the vendor fields have RTTI, the audit compares the stock scrollbars against the actual instances created by TMS. Application controls still count toward the audit, including ownerless controls and VCL edits and scrollbars owned by the grid. The default is 512 child controls. Pass a limit from 1 to 512 as the second argument. Read `ControlsExamined` and `Truncated` to see how much the audit covered, and allow for missing label candidates if the audit was truncated.
 
 Each entry in `Issues` contains `ControlName`, `ControlClass`, and a `Kind` of `nakMissingName`, `nakFallbackName`, `nakAmbiguousLabel`, or `nakProtected`. The audit checks declared naming sources and, for text inputs, looks for an unambiguous linked or adjacent label under the same parent. It records protected controls even when process-wide masked readback is enabled. The report contains identifiers and reason codes only. The audit creates no HWNDs and reads no editable value as a name. It cannot verify what a native UIA or MSAA client reads.
+
+## Topics pending documentation
+
+### Label naming for native edits, memos, lists and trees
+
+added when merged
+
+### Native memo routing
+
+added when merged
+
+### Window re-creation behaviour
+
+added when merged

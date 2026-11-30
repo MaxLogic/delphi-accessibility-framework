@@ -55,6 +55,7 @@ const
   cIidUiAutomationGridPattern: TGUID = '{414C3CDC-856B-4F5B-8538-3131C6302550}';
   cTreeScopeSubtree = 7;
   cJoinTimeoutMs = 15000;
+  cChildProbeTimeoutMs = 30000;
   cMwmoInputAvailable = $0004;
   // Windows SDK processthreadsapi.h. The Delphi 12 RTL exposes the attribute functions only.
   cProcThreadAttributeHandleList = $00020002;
@@ -345,7 +346,7 @@ var
   lName: string;
   lProcess: THandle;
   lReady: THandle;
-  lStarted: UInt64;
+  lDeadline: UInt64;
 begin
   OleCheck(CreateGUID(lId));
   lName := 'Local\MaxLogic.Accessibility.ChildProbe.' + GUIDToString(lId);
@@ -357,9 +358,9 @@ begin
   try
     lProcess := StartUiaChild(aArguments + ' --probe-ready:' + lName, aDescription);
     try
-      lStarted := GetTickCount64;
-      RequireUiaChildReady(lProcess, lReady, lStarted + 5000, aDescription);
-      Result := WaitForUiaChildExit(lProcess, lStarted + 30000, 'The ' + aDescription + ' exit wait');
+      lDeadline := GetTickCount64 + cChildProbeTimeoutMs;
+      RequireUiaChildReady(lProcess, lReady, lDeadline, aDescription);
+      Result := WaitForUiaChildExit(lProcess, lDeadline, 'The ' + aDescription + ' exit wait');
     finally
       StopUiaChild(lProcess, aDescription);
     end;

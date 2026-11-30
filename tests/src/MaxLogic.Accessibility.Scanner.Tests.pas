@@ -60,6 +60,9 @@ type
     [Category('Scanner,A11y190')]
     procedure NativeEditStyleMasksARetainedWrapperName;
     [Test]
+    [Category('Scanner,FinalFollowups')]
+    procedure ContainerWindowIsNotQueriedForPasswordChar;
+    [Test]
     [Category('Scanner,A11Y209')]
     procedure NameAuditReportsMissingAmbiguousFallbackAndProtectedControls;
     [Test]
@@ -106,6 +109,13 @@ type
   end;
 
   TDerivedButton = class(TButton);
+
+  TPanelAnsweringEditMessage = class(TPanel)
+  private
+    fPasswordQueries: Integer;
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
+  end;
 
   TReusedPanel = class(TPanel)
   private
@@ -1069,6 +1079,40 @@ begin
 
     Assert.AreEqual('Reference number', lText.Name);
     Assert.AreEqual('Reference long help', lText.HelpText);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TPanelAnsweringEditMessage.WndProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = EM_GETPASSWORDCHAR then
+  begin
+    Inc(fPasswordQueries);
+    aMessage.Result := Ord('*');
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TAccessibilityScannerTests.ContainerWindowIsNotQueriedForPasswordChar;
+var
+  lForm: TForm;
+  lPanel: TPanelAnsweringEditMessage;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lPanel := TPanelAnsweringEditMessage.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Caption := 'Panel caption';
+    lPanel.HandleNeeded;
+    Assert.IsTrue(csAcceptsControls in lPanel.ControlStyle);
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel));
+    Assert.AreEqual('Panel caption', TAccessibilityTextExtractor.Extract(lPanel).Name);
+    lPanel.ControlStyle := lPanel.ControlStyle - [csAcceptsControls];
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel));
+    Assert.AreEqual('Panel caption', TAccessibilityTextExtractor.Extract(lPanel).Name);
+    Assert.AreEqual(0, lPanel.fPasswordQueries);
   finally
     lForm.Free;
   end;

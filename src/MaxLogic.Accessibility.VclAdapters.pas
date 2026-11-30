@@ -122,6 +122,7 @@ type
     constructor CreateDrawGridRoot(aGrid: TDrawGrid; aRuntimeId: Integer; const aApi: IAccessibilityUiaApi);
     constructor CreateTableRoot(aGrid: TStringGrid; aRuntimeId: Integer; const aApi: IAccessibilityUiaApi);
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
+    function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function HeaderDisplayIndex(aAxis: TGridHeaderAxis; aIndex: Integer): Integer; virtual;
     function HeaderLogicalCell(aCol, aRow: Integer): TPoint; virtual;
     function HeaderRepresentative(aCol, aRow: Integer): TPoint; virtual;
@@ -961,6 +962,17 @@ begin
     Exit(Self as ITableProvider);
   end;
   Result := inherited DoGetPatternProvider(aPatternId);
+end;
+
+function TAccessibilityGridTableProvider.DoGetPropertyValue(aPropertyId: PROPERTYID;
+  out aValue: OleVariant): Boolean;
+begin
+  if aPropertyId = UIA_IsPasswordPropertyId then
+  begin
+    aValue := False;
+    Exit(True);
+  end;
+  Result := inherited DoGetPropertyValue(aPropertyId, aValue);
 end;
 
 function TAccessibilityGridTableProvider.ReadHeaders(aAxis: TGridHeaderAxis; aFirst, aCount: Integer;

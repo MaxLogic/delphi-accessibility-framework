@@ -3,6 +3,7 @@ unit MaxLogic.Accessibility.Manager.Tests;
 interface
 
 uses
+  Vcl.StdCtrls,
   DUnitX.TestFramework;
 
 type
@@ -362,10 +363,69 @@ type
     [TestCase('Native child window', 'childwindow')]
     [TestCase('Native child window password style', 'childstyle')]
     procedure MaskedTextChannelMatrix(const aShape: string);
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    [TestCase('TCurvyEdit', 'curvy')]
+    [TestCase('TComboBoxEx', 'comboex')]
+    [TestCase('Text and Items composite', 'itemschild')]
+    [TestCase('Native rich edit composite', 'richchild')]
+    procedure MaskedControlSurvey(const aShape: string);
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    [TestCase('Panel with forwarded text', 'False')]
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+    [TestCase('TTMSFNCEditButton', 'True')]
+{$ENDIF}
+    procedure CompositeWithForwardedMaskedText(aFnc: Boolean);
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    [TestCase('TCustomEdit', 'TCustomEdit,true')]
+    [TestCase('TEdit', 'TEdit,true')]
+    [TestCase('TMaskEdit', 'TMaskEdit,true')]
+    [TestCase('TLabeledEdit', 'TLabeledEdit,true')]
+    [TestCase('TButtonedEdit', 'TButtonedEdit,true')]
+    [TestCase('TDBEdit', 'TDBEdit,true')]
+    [TestCase('TAdvEdit', 'TAdvEdit,true')]
+    [TestCase('TAdvMaskEdit', 'TAdvMaskEdit,true')]
+    [TestCase('TAdvEditBtn', 'TAdvEditBtn,true')]
+    [TestCase('TAdvIPEdit', 'TAdvIPEdit,true')]
+    [TestCase('TAdvSmoothEdit', 'TAdvSmoothEdit,true')]
+    [TestCase('TAdvSmoothEditBtn', 'TAdvSmoothEditBtn,true')]
+    [TestCase('TAdvDirectoryEdit', 'TAdvDirectoryEdit,true')]
+    [TestCase('TAdvFileNameEdit', 'TAdvFileNameEdit,true')]
+    [TestCase('TAdvCustomPDFViewer', 'TAdvCustomPDFViewer,false')]
+    [TestCase('TAdvPDFViewer', 'TAdvPDFViewer,false')]
+    [TestCase('TAdvListBox', 'TAdvListBox,false')]
+    [TestCase('TAdvSmoothListBox', 'TAdvSmoothListBox,false')]
+    [TestCase('TAdvSmoothComboBox', 'TAdvSmoothComboBox,false')]
+    [TestCase('TAdvTreeView', 'TAdvTreeView,false')]
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+    [TestCase('TAdvChartEdit', 'TAdvChartEdit,true')]
+    [TestCase('TAdvCloudLookupEdit', 'TAdvCloudLookupEdit,true')]
+    [TestCase('TVTEdit', 'TVTEdit,true')]
+    [TestCase('TVrStrEdit', 'TVrStrEdit,true')]
+    [TestCase('TVrNumEdit', 'TVrNumEdit,true')]
+    [TestCase('TTMSFNCEdit', 'TTMSFNCEdit,true')]
+    [TestCase('TTMSFNCListBox', 'TTMSFNCListBox,false')]
+    [TestCase('TTMSFNCWXCustomPDFViewer', 'TTMSFNCWXCustomPDFViewer,false')]
+    [TestCase('TTMSFNCWXPDFViewer', 'TTMSFNCWXPDFViewer,false')]
+    [TestCase('TAbCustomZipOutline', 'TAbCustomZipOutline,false')]
+    [TestCase('TAbZipOutline', 'TAbZipOutline,false')]
+{$ENDIF}
+    procedure InstalledMaskPropertySurvey(const aClassName: string; aMasked: Boolean);
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    [TestCase('Drop-down list', 'csDropDownList')]
+    [TestCase('Owner-draw fixed', 'csOwnerDrawFixed')]
+    [TestCase('Owner-draw variable', 'csOwnerDrawVariable')]
+    procedure UnmaskedComboListStyle(aStyle: TComboBoxStyle);
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    procedure AcceptingContainerProtectsOnlyExactNonEmptyMatch;
+    [Test]
+    [Category('AccessibilityManager,A11y190Matrix,MaskedControlSurvey')]
+    procedure AcceptingContainerKeepsTextMatchingOnlyUnmaskedEdit;
     [Category('AccessibilityManager,A11y190Matrix')]
     [TestCase('VCL containers', 'vcl')]
     [TestCase('Custom text container', 'custom')]
     [TestCase('TMS Office page', 'office')]
+    [TestCase('TMS panel', 'advpanel')]
     procedure MaskedDescendantsPreserveContainerAndSiblingText(const aShape: string);
     [Test]
     [Category('AccessibilityManager,A11y190Matrix')]
@@ -871,10 +931,16 @@ uses
   System.Math,
   System.Rtti, System.SysUtils, System.Types, System.TypInfo, System.Variants,
   System.Win.ComObj,
-  Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
+  Winapi.ActiveX, Winapi.CommCtrl, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, Vcl.StdStyleActnCtrls,
-  AdvGrid, AdvObj, AdvOfficePager,
+  Vcl.DBCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Mask, Vcl.StdStyleActnCtrls,
+  AdvDirectoryEdit, AdvEdBtn, AdvEdit, AdvFileNameEdit, AdvGrid, AdvIPEdit, AdvListBox, AdvObj, AdvOfficePager,
+  AdvPanel, AdvPDFViewer, AdvSmoothComboBox, AdvSmoothEdit, AdvSmoothEditButton, AdvSmoothListBox, AdvTreeView,
+  CurvyControls,
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+  AbZipOut, AdvChartEdit, CloudLookupEdit, VCL.TMSFNCEdit, VCL.TMSFNCListBox, VCL.TMSFNCWXPDFViewer,
+  VirtualTrees, VirtualTrees.EditLink, VirtualTrees.Types, VrEdit,
+{$ENDIF}
   AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
@@ -1091,6 +1157,12 @@ type
     procedure SetClientsAreListening(aValue: Boolean);
   end;
 
+  TMaskSurveyPdfAccess = class(TAdvCustomPDFViewer);
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+  TMaskSurveyWxPdfAccess = class(TTMSFNCWXCustomPDFViewer);
+  TMaskSurveyZipAccess = class(TAbCustomZipOutline);
+{$ENDIF}
+
   TMatrixEdit = class(TEdit)
   private
     fReply: Boolean;
@@ -1129,6 +1201,27 @@ type
     procedure WriteText(const aValue: string);
   published
     property Text: string read ReadText write WriteText;
+  end;
+
+  TMatrixPanel = class(TCustomPanel)
+  private
+    fEdit: TEdit;
+    function ReadText: string;
+    procedure WriteText(const aValue: string);
+  public
+    constructor Create(aOwner: TComponent); override;
+  published
+    property Text: string read ReadText write WriteText;
+  end;
+
+  TMatrixItems = class(TMatrixWrapper)
+  private
+    fItems: TStringList;
+  public
+    constructor Create(aOwner: TComponent); override;
+    destructor Destroy; override;
+  published
+    property Items: TStringList read fItems;
   end;
 
   TMatrixThrowingText = class(TCustomControl)
@@ -9157,6 +9250,18 @@ end;
 const
   cMatrixGetterExceptionMarker = 'MatrixMaskedGetterFailure26X';
 
+constructor TMatrixItems.Create(aOwner: TComponent);
+begin
+  inherited;
+  fItems := TStringList.Create;
+end;
+
+destructor TMatrixItems.Destroy;
+begin
+  fItems.Free;
+  inherited;
+end;
+
 function TMatrixThrowingText.ReadText: string;
 begin
   raise EInvalidOperation.Create(cMatrixGetterExceptionMarker);
@@ -9181,6 +9286,24 @@ begin
     fText := aValue;
   end;
   Perform(CM_TEXTCHANGED, 0, 0);
+end;
+
+constructor TMatrixPanel.Create(aOwner: TComponent);
+begin
+  inherited;
+  ControlStyle := ControlStyle - [csAcceptsControls];
+  fEdit := TEdit.Create(Self);
+  fEdit.Parent := Self;
+end;
+
+function TMatrixPanel.ReadText: string;
+begin
+  Result := fEdit.Text;
+end;
+
+procedure TMatrixPanel.WriteText(const aValue: string);
+begin
+  fEdit.Text := aValue;
 end;
 
 function TMatrixComposite.ReadPassword: Boolean;
@@ -9222,6 +9345,13 @@ begin
   end else if aShape = 'combonative' then
   begin
     Result := TComboBox.Create(aForm);
+  end else if aShape = 'comboex' then
+  begin
+    Result := TComboBoxEx.Create(aForm);
+    Result.TabStop := False;
+  end else if aShape = 'curvy' then
+  begin
+    Result := TCurvyEdit.Create(aForm);
   end else if (aShape = 'combotext') or (aShape = 'comboitem') then
   begin
     Result := TMatrixCombo.Create(aForm);
@@ -9237,6 +9367,7 @@ begin
     if aShape = 'char' then
     begin
       lWrapper := TMatrixChar.Create(aForm);
+      lWrapper.ControlStyle := lWrapper.ControlStyle + [csAcceptsControls];
     end else if aShape = 'wide' then
     begin
       lWrapper := TMatrixWide.Create(aForm);
@@ -9261,10 +9392,14 @@ begin
     end else if aShape = 'public' then
     begin
       lWrapper := TMatrixPublicChar.Create(aForm);
+    end else if aShape = 'itemschild' then
+    begin
+      lWrapper := TMatrixItems.Create(aForm);
     end else begin
       lWrapper := TMatrixWrapper.Create(aForm);
     end;
-    if (aShape = 'char') or (aShape = 'composite') or (aShape = 'public') or (aShape = 'nested') then
+    if (aShape = 'char') or (aShape = 'composite') or (aShape = 'public') or (aShape = 'nested') or
+      (aShape = 'itemschild') then
     begin
       lContainer := lWrapper;
       if aShape = 'nested' then
@@ -9287,7 +9422,14 @@ procedure SetMatrixText(aControl: TWinControl; const aShape, aText: string);
 var
   lCombo: TComboBox;
 begin
-  if aControl is TComboBox then
+  if aControl is TCurvyEdit then
+  begin
+    (aControl as TCurvyEdit).Text := aText;
+  end else if aControl is TComboBoxEx then
+  begin
+    aControl.HandleNeeded;
+    (aControl as TComboBoxEx).Text := aText;
+  end else if aControl is TComboBox then
   begin
     lCombo := aControl as TComboBox;
     if aShape = 'comboitem' then
@@ -9349,6 +9491,26 @@ begin
     lStyle := GetWindowLongPtr(aControl.Handle, GWL_STYLE) and not ES_PASSWORD;
     SetWindowLongPtr(aControl.Handle, GWL_STYLE, lStyle);
     Assert.AreEqual<NativeInt>(Ord(ch), SendMessage(aControl.Handle, EM_GETPASSWORDCHAR, 0, 0));
+  end else if aShape = 'curvy' then
+  begin
+    (aControl as TCurvyEdit).PasswordChar := ch;
+  end else if aShape = 'comboex' then
+  begin
+    lNative := HWND(SendMessage(aControl.Handle, CBEM_GETEDITCONTROL, 0, 0));
+    Assert.AreNotEqual<HWND>(0, lNative);
+    SendMessage(lNative, EM_SETPASSWORDCHAR, Ord(ch), 0);
+    Assert.AreEqual<LRESULT>(Ord(ch), SendMessage(lNative, EM_GETPASSWORDCHAR, 0, 0));
+  end else if aShape = 'richchild' then
+  begin
+    lNative := GetWindow(aControl.Handle, GW_CHILD);
+    if lNative = 0 then
+    begin
+      lNative := CreateWindowEx(0, 'RICHEDIT50W', PChar(TMatrixWrapper(aControl).Text), WS_CHILD,
+        0, 0, 100, 24, aControl.Handle, 0, HInstance, nil);
+    end;
+    Assert.AreNotEqual<HWND>(0, lNative);
+    SendMessage(lNative, EM_SETPASSWORDCHAR, Ord(ch), 0);
+    Assert.AreEqual<LRESULT>(Ord(ch), SendMessage(lNative, EM_GETPASSWORDCHAR, 0, 0));
   end else if aShape = 'combonative' then
   begin
     lComboInfo := Default(TComboBoxInfo);
@@ -9386,9 +9548,10 @@ begin
     TMatrixPublicChar(aControl).PasswordChar := ch;
     // PasswordChar can recreate a hidden edit's HWND. Exercise the allocated composite route.
     TMatrixPublicChar(aControl).fEdit.HandleNeeded;
-  end else if aShape = 'nested' then
+  end else if (aShape = 'nested') or (aShape = 'itemschild') then
   begin
     TMatrixWrapper(aControl).fEdit.PasswordChar := ch;
+    TMatrixWrapper(aControl).fEdit.HandleNeeded;
   end else if (aShape = 'childwindow') or (aShape = 'childstyle') then
   begin
     lNative := GetWindow(aControl.Handle, GW_CHILD);
@@ -9483,7 +9646,7 @@ begin
 end;
 
 procedure CheckMatrixProvider(const aProvider: IRawElementProviderSimple; aProblems: TStrings;
-  const aMarker: string; aExpect, aMasked, aHasValue: Boolean);
+  const aMarker: string; aExpect, aMasked, aHasValue: Boolean; aEchoHint: Boolean = False);
 var
   lAcc: IAccessible;
   lPattern: IUnknown;
@@ -9499,7 +9662,7 @@ begin
     aProblems.Add('UIA IsPassword');
   end;
   Assert.AreEqual(S_OK, aProvider.GetPropertyValue(UIA_HelpTextPropertyId, lValue));
-  CheckMatrixChannel(aProblems, 'UIA HelpText', VarToStr(lValue), aMarker, False);
+  CheckMatrixChannel(aProblems, 'UIA HelpText', VarToStr(lValue), aMarker, aEchoHint);
   aProvider.GetPropertyValue(UIA_ValueValuePropertyId, lValue);
   CheckMatrixChannel(aProblems, 'UIA ValueValue', VarToStr(lValue), aMarker, aExpect and aHasValue);
   aProvider.GetPatternProvider(UIA_ValuePatternId, lPattern);
@@ -9520,7 +9683,7 @@ begin
   lAcc.Get_accValue(CHILDID_SELF, lWide);
   CheckMatrixChannel(aProblems, 'MSAA Value', lWide, aMarker, aExpect and aHasValue);
   lAcc.Get_accDescription(CHILDID_SELF, lWide);
-  CheckMatrixChannel(aProblems, 'MSAA description', lWide, aMarker, False);
+  CheckMatrixChannel(aProblems, 'MSAA description', lWide, aMarker, aEchoHint);
 end;
 
 procedure RunMaskedTextMatrix(const aShape: string; aMaskStage: Integer; aProblems: TStrings);
@@ -9549,6 +9712,7 @@ var
   lNotifications: TList<string>;
   lValue: OleVariant;
   lEchoNode: IAccessibilityScanNode;
+  lRichEditModule: HMODULE;
 begin
   ResetManager;
   lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
@@ -9559,7 +9723,13 @@ begin
   lNotifications := TList<string>.Create;
   lForm := TForm.Create(nil);
   lLogFile := TPath.GetTempFileName;
+  lRichEditModule := 0;
   try
+    if aShape = 'richchild' then
+    begin
+      lRichEditModule := LoadLibrary('Msftedit.dll');
+      Assert.AreNotEqual<HMODULE>(0, lRichEditModule);
+    end;
     TAccessibilityDiagnostics.Configure(lLogFile);
     lControl := CreateMatrixControl(lForm, aShape);
     lHasValue := (lControl is TCustomEdit) or (lControl is TCustomComboBox);
@@ -9686,6 +9856,10 @@ begin
     lNotifications.Free;
     lPayloads.Free;
     TFile.Delete(lLogFile);
+    if lRichEditModule <> 0 then
+    begin
+      FreeLibrary(lRichEditModule);
+    end;
   end;
 end;
 
@@ -9703,6 +9877,344 @@ begin
     Assert.AreEqual('', lProblems.CommaText, 'Incorrect disclosure for ' + aShape);
   finally
     lProblems.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MaskedControlSurvey(const aShape: string);
+begin
+  MaskedTextChannelMatrix(aShape);
+end;
+
+procedure TAccessibilityManagerTests.CompositeWithForwardedMaskedText(aFnc: Boolean);
+const
+  cMarker = 'CompositePasswordMarker26X';
+var
+  lCommand: string;
+  lControl: TWinControl;
+  lExposed: Boolean;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMasked: Boolean;
+  lNode: IAccessibilityScanNode;
+  lProblems: TStringList;
+  lProvider: IRawElementProviderSimple;
+  lRequest: string;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lForm := TForm.CreateNew(nil);
+  lProblems := TStringList.Create;
+  try
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+    if aFnc then
+    begin
+      var lFnc := TTMSFNCEditButton.Create(lForm);
+      lFnc.Parent := lForm;
+      lFnc.Text := cMarker;
+      lFnc.Edit.PasswordChar := '*';
+      lFnc.Edit.HandleNeeded;
+      lControl := lFnc;
+    end else
+{$ENDIF}
+    begin
+      var lPanel := TMatrixPanel.Create(lForm);
+      lPanel.Parent := lForm;
+      lPanel.Text := cMarker;
+      lPanel.fEdit.PasswordChar := '*';
+      lPanel.fEdit.HandleNeeded;
+      lControl := lPanel;
+    end;
+    lControl.Name := 'MatrixInput';
+    lControl.TabStop := False;
+    lControl.Hint := 'Echo: ' + cMarker;
+    lControl.HandleNeeded;
+    Assert.AreEqual(aFnc, csAcceptsControls in lControl.ControlStyle);
+    lMasked := TAccessibilityEditProtection.IsMasked(lControl);
+    if not lMasked then
+    begin
+      lProblems.Add('scanner IsMasked');
+    end;
+    lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lControl);
+    Assert.IsNotNull(lNode, 'Expected a retained scanner node for ' + lControl.ClassName);
+    if not lExposed then
+    begin
+      CheckMatrixChannel(lProblems, 'scanner Name', lNode.Name, cMarker, False);
+    end;
+    CheckMatrixChannel(lProblems, 'scanner HelpText', lNode.HelpText, cMarker, lExposed);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot.RawElementProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lProvider));
+    CheckMatrixProvider(lProvider, lProblems, cMarker, lExposed and aFnc, True, False, lExposed);
+    for lCommand in TArray<string>.Create('form.map', 'provider.map') do
+    begin
+      lRequest := '"cmd":"' + lCommand + '","target":"handle","handle":' +
+        UIntToStr(NativeUInt(lForm.Handle));
+      CheckMatrixChannel(lProblems, lCommand, MatrixBridgeRequest(lRequest), cMarker, lExposed);
+      CheckMatrixChannel(lProblems, lCommand + ' request opt-in',
+        MatrixBridgeRequest(lRequest + ',"includeMaskedText":true'), cMarker, True);
+    end;
+    Assert.AreEqual('', lProblems.CommaText, 'Incorrect disclosure for ' + lControl.ClassName);
+  finally
+    lProblems.Free;
+    lForm.Free;
+  end;
+end;
+
+function CreateSurveyControl(aOwner: TComponent; const aClassName: string): TWinControl;
+var
+  lClass: TWinControlClass;
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+  lEditLink: IVTEditLink;
+  lStringLink: TStringEditLink;
+  lTree: TVirtualStringTree;
+{$ENDIF}
+begin
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+  if aClassName = 'TVTEdit' then
+  begin
+    lTree := TVirtualStringTree.Create(aOwner);
+    lTree.Parent := aOwner as TWinControl;
+    lTree.RootNodeCount := 1;
+    lStringLink := TStringEditLink.Create;
+    lEditLink := lStringLink;
+    // PrepareEdit replaces the initial editor, which holds a reference to the link.
+    Assert.IsTrue(lEditLink.PrepareEdit(lTree, lTree.GetFirst, VirtualTrees.Types.NoColumn));
+    Result := lStringLink.Edit;
+    aOwner.InsertComponent(Result);
+    Result.Visible := True;
+    Exit;
+  end;
+{$ENDIF}
+  for lClass in TArray<TWinControlClass>.Create(
+    TCustomEdit, TEdit, TMaskEdit, TLabeledEdit, TButtonedEdit, TDBEdit,
+    TAdvEdit, TAdvMaskEdit, TAdvEditBtn, TAdvIPEdit, TAdvSmoothEdit, TAdvSmoothEditBtn,
+    TAdvDirectoryEdit, TAdvFileNameEdit, TAdvCustomPDFViewer, TAdvPDFViewer, TAdvListBox,
+    TAdvSmoothListBox, TAdvSmoothComboBox, TAdvTreeView
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+    , TAdvChartEdit, TAdvCloudLookupEdit,
+    TVrStrEdit, TVrNumEdit, TTMSFNCEdit, TTMSFNCListBox,
+    TTMSFNCWXCustomPDFViewer, TTMSFNCWXPDFViewer, TAbCustomZipOutline, TAbZipOutline
+{$ENDIF}
+  ) do
+  begin
+    if lClass.ClassNameIs(aClassName) then
+    begin
+      Exit(lClass.Create(aOwner));
+    end;
+  end;
+  raise EArgumentException.Create('Unknown mask survey class ' + aClassName);
+end;
+
+procedure TAccessibilityManagerTests.InstalledMaskPropertySurvey(const aClassName: string; aMasked: Boolean);
+var
+  lControl: TWinControl;
+  lEdit: TCustomEdit;
+  lExposed: Boolean;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMarker: string;
+  lNode: IAccessibilityScanNode;
+  lPasswordChar: PPropInfo;
+  lProblems: TStringList;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lForm := TForm.CreateNew(nil);
+  lProblems := TStringList.Create;
+  try
+    lControl := CreateSurveyControl(lForm, aClassName);
+    lControl.Parent := lForm;
+    lControl.Name := 'MatrixInput';
+    lControl.HandleNeeded;
+    lMarker := 'SurveyMaskMarker48X';
+    if aMasked then
+    begin
+      lEdit := lControl as TCustomEdit;
+      if lControl is TAdvIPEdit then
+      begin
+        lMarker := '127.0.0.1';
+      end;
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+      if lControl is TVrNumEdit then
+      begin
+        lMarker := '4839';
+      end;
+{$ENDIF}
+      lEdit.Text := lMarker;
+      Assert.AreNotEqual('', lEdit.Text, aClassName + ' must have real edit text.');
+      lMarker := lEdit.Text;
+      if (lControl is TAdvDirectoryEdit) or (lControl is TAdvFileNameEdit) then
+      begin
+        Assert.AreEqual<NativeInt>(0, GetOrdProp(lControl, 'PasswordChar'), 'The Byte property is read-only.');
+        Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lControl), 'The Byte property is a placeholder.');
+      end;
+      lPasswordChar := GetPropInfo(lEdit, 'PasswordChar', [tkChar, tkWChar]);
+      if lPasswordChar = nil then
+      begin
+        // TEdit publishes the TCustomEdit property. Use that inherited setter
+        // when a descendant does not publish it or hides it behind a dummy Byte.
+        lPasswordChar := GetPropInfo(TEdit, 'PasswordChar');
+      end;
+      Assert.IsTrue(lPasswordChar <> nil, 'The edit must have a password character setter.');
+      SetOrdProp(lEdit, lPasswordChar, Ord('*'));
+      Assert.AreEqual<NativeInt>(Ord('*'), GetOrdProp(lEdit, lPasswordChar));
+    end else begin
+      // These controls have a document/archive password. Their visible text is independent of it.
+      if lControl is TAdvCustomPDFViewer then
+      begin
+        TMaskSurveyPdfAccess(lControl).Password := 'SurveyDocumentPassword';
+      end else if lControl is TAdvListBox then
+      begin
+        (lControl as TAdvListBox).Items.Add.Text := lMarker;
+        (lControl as TAdvListBox).ItemIndex := 0;
+      end else if lControl is TAdvSmoothListBox then
+      begin
+        (lControl as TAdvSmoothListBox).Items.Add.Caption := lMarker;
+        (lControl as TAdvSmoothListBox).SelectedItemIndex := 0;
+        if lControl is TAdvSmoothComboBox then
+        begin
+          Assert.IsFalse(TAccessibilityEditProtection.MustCheckStoredName(lControl),
+            'The smooth combo follows its multi-item list ancestor.');
+        end;
+      end else if lControl is TAdvTreeView then
+      begin
+        (lControl as TAdvTreeView).AddNode.Text[0] := lMarker;
+{$IFDEF A11Y_EXTENDED_MASK_SURVEY}
+      end else if lControl is TTMSFNCListBox then
+      begin
+        (lControl as TTMSFNCListBox).Items.Add.Text := lMarker;
+        (lControl as TTMSFNCListBox).ItemIndex := 0;
+      end else if lControl is TTMSFNCWXCustomPDFViewer then
+      begin
+        TMaskSurveyWxPdfAccess(lControl).Password := 'SurveyDocumentPassword';
+      end else if lControl is TAbCustomZipOutline then
+      begin
+        TMaskSurveyZipAccess(lControl).Password := 'SurveyArchivePassword';
+{$ENDIF}
+      end;
+      lControl.TabStop := False;
+      lControl.Hint := lMarker + '|Ordinary survey help';
+    end;
+    Assert.AreEqual(aMasked, TAccessibilityEditProtection.IsMasked(lControl), aClassName);
+    lExposed := not aMasked or TAccessibilityEditProtection.ProcessAllowsReadback;
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lControl);
+    Assert.IsNotNull(lNode, aClassName + ' scanner node');
+    CheckMatrixChannel(lProblems, 'retained scanner Name', lNode.Name, lMarker, lExposed);
+    CheckMatrixChannel(lProblems, 'fresh scanner Name',
+      TAccessibilityTextExtractor.Extract(lControl).Name, lMarker, lExposed);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot.RawElementProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lControl, lProvider), aClassName + ' provider');
+    CheckMatrixProvider(lProvider, lProblems, lMarker, lExposed, aMasked, aMasked);
+    CheckMatrixBridge(lForm, lProblems, lMarker, lExposed);
+    Assert.AreEqual('', lProblems.CommaText, 'Incorrect disclosure for ' + aClassName);
+  finally
+    lRoot := nil;
+    lLookup := nil;
+    lProvider := nil;
+    lNode := nil;
+    lProblems.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.UnmaskedComboListStyle(aStyle: TComboBoxStyle);
+const
+  cMarker = 'ComboListSelection38X';
+var
+  lCombo: TComboBox;
+  lForm: TForm;
+  lLookup: IAccessibilityVclProviderLookup;
+  lNode: IAccessibilityScanNode;
+  lProblems: TStringList;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lForm := TForm.CreateNew(nil);
+  lProblems := TStringList.Create;
+  try
+    lCombo := TComboBox.Create(lForm);
+    lCombo.Parent := lForm;
+    lCombo.Name := 'MatrixInput';
+    lCombo.Style := aStyle;
+    lCombo.Items.Add(cMarker);
+    lCombo.ItemIndex := 0;
+    lCombo.HandleNeeded;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lCombo));
+    lNode := TAccessibilityScanner.ScanForm(lForm).FindNode(lCombo);
+    Assert.IsNotNull(lNode);
+    CheckMatrixChannel(lProblems, 'retained scanner Name', lNode.Name, cMarker, True);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot.RawElementProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lCombo, lProvider));
+    CheckMatrixProvider(lProvider, lProblems, cMarker, True, False, True);
+    CheckMatrixBridge(lForm, lProblems, cMarker, True);
+    Assert.AreEqual('', lProblems.CommaText, 'The selected item must remain readable.');
+  finally
+    lProblems.Free;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.AcceptingContainerProtectsOnlyExactNonEmptyMatch;
+const
+  cMarker = 'ContainerEqualityMarker29X';
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lPanel: TAdvPanel;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lPanel := TAdvPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    Assert.IsTrue(csAcceptsControls in lPanel.ControlStyle);
+    lEdit := TEdit.Create(lPanel);
+    lEdit.Parent := lPanel;
+    lEdit.PasswordChar := '*';
+    lEdit.Text := cMarker;
+    lEdit.HandleNeeded;
+    for var lText in TArray<string>.Create('', LowerCase(cMarker), Copy(cMarker, 1, Length(cMarker) - 1), cMarker) do
+    begin
+      lPanel.Text := lText;
+      Assert.AreEqual(lText = cMarker, TAccessibilityEditProtection.IsMasked(lPanel), lText);
+    end;
+    lEdit.Text := '';
+    lPanel.Text := '';
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel), 'Empty text must not mask the container.');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.AcceptingContainerKeepsTextMatchingOnlyUnmaskedEdit;
+const
+  cCaption = 'ReadableContainerText29X';
+var
+  lForm: TForm;
+  lMaskedEdit: TEdit;
+  lPanel: TAdvPanel;
+  lPlainEdit: TEdit;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lPanel := TAdvPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Text := cCaption;
+    lMaskedEdit := TEdit.Create(lPanel);
+    lMaskedEdit.Parent := lPanel;
+    lMaskedEdit.PasswordChar := '*';
+    lMaskedEdit.Text := 'DifferentMaskedText27X';
+    lMaskedEdit.HandleNeeded;
+    lPlainEdit := TEdit.Create(lPanel);
+    lPlainEdit.Parent := lPanel;
+    lPlainEdit.Text := cCaption;
+    lPlainEdit.HandleNeeded;
+
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel), 'Only the unmasked edit matches.');
+    Assert.AreEqual(cCaption, TAccessibilityTextExtractor.Extract(lPanel).Name);
+  finally
+    lForm.Free;
   end;
 end;
 
@@ -9812,8 +10324,15 @@ begin
       lOfficePage := TAdvOfficePage.Create(lForm);
       lOfficePage.AdvOfficePager := lOfficePager;
       lOfficePage.Caption := cContainer;
+      lOfficePage.Text := 'Independent office page text';
       lOfficePager.ActivePage := lOfficePage;
       lContainer := lOfficePage;
+    end else if aShape = 'advpanel' then
+    begin
+      var lAdvPanel := TAdvPanel.Create(lForm);
+      lAdvPanel.Parent := lPanel;
+      lAdvPanel.Text := cContainer;
+      lContainer := lAdvPanel;
     end;
     lSibling := TEdit.Create(lForm);
     lSibling.Parent := lContainer;

@@ -7,6 +7,7 @@ uses
   Winapi.Windows,
   MaxLogic.Accessibility.UIAutomationCore;
 
+function HintSubscriptionError(aError: Exception): HRESULT;
 procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; const aShowHint: TProc);
 procedure RequireAnnouncementEvent(aWindow: HWND; const aText, aActivityId: string;
   aProcessing: NotificationProcessing; aLiveSetting: Integer; const aPublish: TProc);
@@ -136,6 +137,23 @@ begin
   end;
 end;
 
+function HintSubscriptionError(aError: Exception): HRESULT;
+begin
+  if aError is EOleSysError then
+  begin
+    Result := EOleSysError(aError).ErrorCode;
+  end else if aError is EOSError then
+  begin
+    Result := HResultFromWin32(EOSError(aError).ErrorCode);
+  end else begin
+    Result := E_UNEXPECTED;
+  end;
+  if Result = S_OK then
+  begin
+    Result := E_FAIL;
+  end;
+end;
+
 procedure RequireHintNotification(aWindow: HWND; const aExpectedText: string; const aShowHint: TProc);
 begin
   RequireAnnouncementEvent(aWindow, aExpectedText, 'vcl-hint', NotificationProcessing_MostRecent, 0, aShowHint);
@@ -176,19 +194,7 @@ begin
             begin
               lStage := aThreadStage;
             end;
-            if aError is EOleSysError then
-            begin
-              lSubscribe := EOleSysError(aError).ErrorCode;
-            end else if aError is EOSError then
-            begin
-              lSubscribe := HResultFromWin32(EOSError(aError).ErrorCode);
-              if lSubscribe = S_OK then
-              begin
-                lSubscribe := E_FAIL;
-              end;
-            end else begin
-              lSubscribe := E_UNEXPECTED;
-            end;
+            lSubscribe := HintSubscriptionError(aError);
             lErrorMessage := aError.Message;
             lReady.SetEvent;
           end);

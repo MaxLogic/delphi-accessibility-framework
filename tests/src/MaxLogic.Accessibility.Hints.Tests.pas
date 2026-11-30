@@ -25,6 +25,9 @@ type
     [Test]
     [Category('HintNotificationDelivery,ProviderThreading')]
     procedure ManagerVisibleHintUsesWindowBackedSender;
+    [Test]
+    [Category('HintAccessibility,FinalFollowups')]
+    procedure ZeroCodeOleExceptionFailsHintSubscription;
     [TestCase('Normal notification', 'False,False')]
     [TestCase('Urgent notification', 'True,False')]
     [TestCase('Polite fallback', 'False,True')]
@@ -123,7 +126,7 @@ implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SysUtils,
-  System.Types, System.Variants,
+  System.Types, System.Variants, System.Win.ComObj,
   Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
   AdvGrid, AdvObj, DUnitX.Assert,
@@ -1400,6 +1403,18 @@ end;
 function TMissingNotificationApi.ClientsAreListening: Boolean;
 begin
   Result := UiaClientsAreListening <> BOOL(False);
+end;
+
+procedure TAccessibilityHintTests.ZeroCodeOleExceptionFailsHintSubscription;
+var
+  lError: EOleSysError;
+begin
+  lError := EOleSysError.Create('Subscription exception', S_OK, 0);
+  try
+    Assert.AreEqual<HRESULT>(E_FAIL, HintSubscriptionError(lError));
+  finally
+    lError.Free;
+  end;
 end;
 
 function TMissingNotificationApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;

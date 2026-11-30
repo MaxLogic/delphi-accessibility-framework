@@ -101,7 +101,7 @@ type
     procedure MaskedShortcutTextUsesTheProcessPolicy;
     [Test]
     [Category('A11y190Integration')]
-    procedure MaskedChecklistItemNamesUseTheProcessPolicy;
+    procedure ChecklistBooleanFlagDoesNotMaskItemNames;
     [Test]
     procedure MsaaFocusUsesDirectFocusedItemProvider;
     [Test]
@@ -182,14 +182,7 @@ const
   cQueueModalInvoke = WM_APP + $42;
 
 type
-  TMaskedSpeedButton = class(TSpeedButton)
-  private
-    fPasswordMode: Boolean;
-  published
-    property PasswordMode: Boolean read fPasswordMode write fPasswordMode;
-  end;
-
-  TMaskedCheckList = class(TCheckListBox)
+  TCheckListWithPasswordFlag = class(TCheckListBox)
   private
     fPasswordMode: Boolean;
   published
@@ -2020,61 +2013,60 @@ end;
 procedure TAccessibilityMsaaTests.MaskedShortcutTextUsesTheProcessPolicy;
 var
   lAccessible: IAccessible;
-  lAction: TAction;
-  lActions: TActionList;
-  lButton: TMaskedSpeedButton;
+  lEdit: TEdit;
   lForm: TForm;
   lKey: WideString;
+  lLabel: TLabel;
   lLookup: IAccessibilityVclProviderLookup;
+  lMnemonic: string;
   lProvider: IRawElementProviderSimple;
   lRoot: IAccessibilityProviderNode;
   lValue: OleVariant;
 begin
   lForm := TForm.Create(nil);
   try
-    lActions := TActionList.Create(lForm);
-    lAction := TAction.Create(lActions);
-    lAction.ActionList := lActions;
-    lAction.Caption := '&Secret';
-    lAction.ShortCut := ShortCut(VK_F6, [ssCtrl]);
-    lAction.OnExecute := RecordDefaultAction;
-    lButton := TMaskedSpeedButton.Create(lForm);
-    lButton.Parent := lForm;
-    lButton.Action := lAction;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := '&Secret';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := lLabel.Height;
+    lLabel.FocusControl := lEdit;
     lForm.Show;
     lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
-    Assert.IsTrue(lLookup.TryFindProviderForControl(lButton, lProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lLabel, lProvider));
     lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    lMnemonic := ShortCutToText(ShortCut(Ord('S'), [ssAlt]));
     Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+    Assert.AreEqual(lMnemonic, string(lKey));
 
-    lButton.PasswordMode := True;
+    lEdit.PasswordChar := '*';
+    Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AccessKeyPropertyId, lValue));
     if not TAccessibilityEditProtection.ProcessAllowsReadback then
     begin
-      Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AcceleratorKeyPropertyId, lValue));
-      Assert.AreEqual('', VarToStr(lValue));
-      Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AccessKeyPropertyId, lValue));
       Assert.AreEqual('', VarToStr(lValue));
       Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
       Assert.AreEqual('', string(lKey));
     end else begin
+      Assert.AreEqual(lMnemonic, VarToStr(lValue));
       Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
-      Assert.AreEqual(ShortCutToText(lAction.ShortCut), string(lKey));
+      Assert.AreEqual(lMnemonic, string(lKey));
     end;
   finally
     lForm.Free;
   end;
 end;
 
-procedure TAccessibilityMsaaTests.MaskedChecklistItemNamesUseTheProcessPolicy;
+procedure TAccessibilityMsaaTests.ChecklistBooleanFlagDoesNotMaskItemNames;
 const
-  cSecret = 'Protected checklist text';
+  cItemText = 'Ordinary checklist text';
 var
   lAccessible: IAccessible;
   lChildAccess: IAccessibilityProviderChildAccess;
   lForm: TForm;
   lItem: IRawElementProviderSimple;
-  lList: TMaskedCheckList;
+  lList: TCheckListWithPasswordFlag;
   lLookup: IAccessibilityVclProviderLookup;
   lName: WideString;
   lProvider: IRawElementProviderSimple;
@@ -2083,9 +2075,9 @@ var
 begin
   lForm := TForm.Create(nil);
   try
-    lList := TMaskedCheckList.Create(lForm);
+    lList := TCheckListWithPasswordFlag.Create(lForm);
     lList.Parent := lForm;
-    lList.Items.Add(cSecret);
+    lList.Items.Add(cItemText);
     lForm.Show;
     lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
@@ -2094,27 +2086,18 @@ begin
     Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
     lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
     Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
-    Assert.AreEqual(cSecret, string(lName));
+    Assert.AreEqual(cItemText, string(lName));
 
     lList.PasswordMode := True;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList));
     Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_NamePropertyId, lValue));
-    if not TAccessibilityEditProtection.ProcessAllowsReadback then
-    begin
-      Assert.AreEqual('', VarToStr(lValue));
-      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accName(CHILDID_SELF, lName));
-      Assert.AreEqual('', string(lName));
-    end else begin
-      Assert.AreEqual(cSecret, VarToStr(lValue));
-      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
-      Assert.AreEqual(cSecret, string(lName));
-    end;
+    Assert.AreEqual(cItemText, VarToStr(lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cItemText, string(lName));
     Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
     lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
-    if not TAccessibilityEditProtection.ProcessAllowsReadback then
-    begin
-      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accName(CHILDID_SELF, lName));
-      Assert.AreEqual('', string(lName));
-    end;
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cItemText, string(lName));
   finally
     lForm.Free;
   end;

@@ -1921,9 +1921,9 @@ begin
     end;
     Assert.AreEqual(lMasked and lDisclose, string(lText).Contains(cSecret), 'MSAA Value disclosure');
 
-    CheckMap('form.map', lMasked and lDisclose, False);
-    CheckMap('form.map', lMasked, True);
-    CheckMap('form.map', lMasked and lDisclose, False);
+    CheckMap('form.map', lDisclose, False);
+    CheckMap('form.map', True, True);
+    CheckMap('form.map', lDisclose, False);
     CheckMap('provider.map', lDisclose, False);
     CheckMap('provider.map', True, True);
     CheckMap('provider.map', lDisclose, False);

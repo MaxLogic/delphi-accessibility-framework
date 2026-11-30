@@ -150,7 +150,7 @@ type
 implementation
 
 uses
-  System.Actions, System.Generics.Defaults, System.Rtti, System.SysUtils, System.Types,
+  System.Actions, System.Generics.Defaults, System.Rtti, System.StrUtils, System.SysUtils, System.Types,
   System.TypInfo, System.Variants,
   Winapi.Messages,
   Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
@@ -184,6 +184,7 @@ type
 
   TScannerControlAccess = class(TControl);
   TScannerEditAccess = class(TCustomEdit);
+  TScannerGridAccess = class(TCustomGrid);
   TScannerWinControlAccess = class(TWinControl);
 
   TScanEditNameNotifications = class(TComponent)
@@ -1006,12 +1007,15 @@ type
     PasswordMode: TRttiProperty;
     TextValue: TRttiProperty;
     HasMaskProperty: Boolean;
+    SingleText: Boolean;
   end;
 
 var
   gExposeMaskedText: Boolean;
   gMaskProperties: TDictionary<TClass, TMaskProperties>;
   gMaskRtti: TRttiContext;
+  gStandardEditAtom: NativeUInt;
+  gUser32Module: HMODULE;
 
 function ReadMaskedTextOption: Boolean;
 var
@@ -1048,6 +1052,35 @@ begin
   Result := nil;
 end;
 
+function IsMultiItemControl(aControl: TControl): Boolean;
+var
+  lClass: TClass;
+begin
+  if (aControl is TCustomGrid) or (aControl is TCustomListBox) or
+    (aControl is TCustomTreeView) or (aControl is TCustomListView) then
+  begin
+    Exit(True);
+  end;
+
+  // Keep vendor packages optional. Match the declaring unit and base class so
+  // a text wrapper with an unrelated Items property can still be protected.
+  lClass := aControl.ClassType;
+  while lClass <> TControl do
+  begin
+    if MatchText(lClass.QualifiedClassName, [
+      'AdvListBox.TAdvCustomListBox', 'AdvRatingGrid.TAdvCustomRatingGrid',
+      'AdvSmoothImageListBox.TAdvSmoothImageListBox', 'AdvSmoothListBox.TAdvSmoothListBox',
+      'AdvTreeViewBase.TAdvTreeViewBase', 'VCL.TMSFNCCustomGrid.TTMSFNCCustomGrid',
+      'VCL.TMSFNCDataGridBase.TTMSFNCDataGridBase', 'VCL.TMSFNCListBox.TTMSFNCCustomListBox',
+      'VCL.TMSFNCTreeViewBase.TTMSFNCTreeViewBase']) then
+    begin
+      Exit(True);
+    end;
+    lClass := lClass.ClassParent;
+  end;
+  Result := False;
+end;
+
 function MaskProperties(aControl: TControl): TMaskProperties;
 var
   lClass: TClass;
@@ -1063,21 +1096,22 @@ begin
   lType := gMaskRtti.GetType(lClass);
   if lType <> nil then
   begin
-    if (lClass <> TEdit) and (lClass <> TMemo) then
+    Result.TextValue := FindTextProperty(lType);
+    Result.SingleText := (aControl is TCustomEdit) or ((Result.TextValue <> nil) and not IsMultiItemControl(aControl));
+    if Result.SingleText and (lClass <> TEdit) and (lClass <> TMemo) then
     begin
       Result.PasswordChar := lType.GetProperty('PasswordChar');
+      if (Result.PasswordChar <> nil) and ((Result.PasswordChar.PropertyType = nil) or
+        not (Result.PasswordChar.PropertyType.TypeKind in [tkChar, tkWChar, tkString, tkLString, tkWString, tkUString])) then
+      begin
+        Result.PasswordChar := nil;
+      end;
+      Result.Password := FindBooleanMaskProperty(lType, 'Password');
+      Result.IsPassword := FindBooleanMaskProperty(lType, 'IsPassword');
+      Result.PasswordMode := FindBooleanMaskProperty(lType, 'PasswordMode');
+      Result.HasMaskProperty := (Result.PasswordChar <> nil) or (Result.Password <> nil) or
+        (Result.IsPassword <> nil) or (Result.PasswordMode <> nil);
     end;
-    if (Result.PasswordChar <> nil) and ((Result.PasswordChar.PropertyType = nil) or
-      not (Result.PasswordChar.PropertyType.TypeKind in [tkChar, tkWChar, tkString, tkLString, tkWString, tkUString])) then
-    begin
-      Result.PasswordChar := nil;
-    end;
-    Result.Password := FindBooleanMaskProperty(lType, 'Password');
-    Result.IsPassword := FindBooleanMaskProperty(lType, 'IsPassword');
-    Result.PasswordMode := FindBooleanMaskProperty(lType, 'PasswordMode');
-    Result.TextValue := FindTextProperty(lType);
-    Result.HasMaskProperty := (Result.PasswordChar <> nil) or (Result.Password <> nil) or
-      (Result.IsPassword <> nil) or (Result.PasswordMode <> nil);
   end;
 
   gMaskProperties.Add(lClass, Result);
@@ -1137,10 +1171,35 @@ end;
 
 function IsNativeEdit(aHwnd: HWND): Boolean;
 var
+  lAtom: NativeUInt;
   lClassName: array[0..31] of Char;
+  lLength: UINT;
 begin
-  Result := (RealGetWindowClass(aHwnd, lClassName, Length(lClassName)) = 4) and
-    (CompareStringOrdinal(lClassName, 4, 'Edit', 4, Ord(True)) = CSTR_EQUAL);
+  lAtom := GetClassLongPtr(aHwnd, GCW_ATOM);
+  if (lAtom <> 0) and (lAtom = gStandardEditAtom) and
+    (GetClassLongPtr(aHwnd, GCL_HMODULE) = gUser32Module) then
+  begin
+    Exit(True);
+  end;
+
+  lLength := RealGetWindowClass(aHwnd, lClassName, Length(lClassName));
+  if lLength = 4 then
+  begin
+    Result := CompareStringOrdinal(lClassName, 4, 'Edit', 4, Ord(True)) = CSTR_EQUAL;
+    // The system Edit class stays registered with User32. Custom and rich
+    // edit classes can be unloaded, so check their class names each time.
+    if Result and (lAtom <> 0) and (GetClassLongPtr(aHwnd, GCL_HMODULE) = gUser32Module) then
+    begin
+      gStandardEditAtom := lAtom;
+    end;
+    Exit;
+  end;
+  case lLength of
+    8: Result := CompareStringOrdinal(lClassName, 8, 'RichEdit', 8, Ord(True)) = CSTR_EQUAL;
+    11: Result := MatchText(lClassName, ['RichEdit20A', 'RichEdit20W', 'RichEdit50W', 'RichEdit60W']);
+  else
+    Result := False;
+  end;
 end;
 
 function WindowReportsPasswordChar(aHwnd: HWND): Boolean;
@@ -1152,28 +1211,6 @@ begin
   Result := (lWindowProc = nil) or (CallWindowProc(lWindowProc, aHwnd, EM_GETPASSWORDCHAR, 0, 0) <> 0);
 end;
 
-function ChildWindowIsMasked(aHwnd: HWND): Boolean;
-var
-  lSelectionEnd: DWORD;
-  lSelectionStart: DWORD;
-  lWindowProc: Pointer;
-begin
-  lWindowProc := Pointer(GetWindowLongPtr(aHwnd, GWLP_WNDPROC));
-  if (lWindowProc = nil) or (CallWindowProc(lWindowProc, aHwnd, EM_GETPASSWORDCHAR, 0, 0) <> 0) then
-  begin
-    Exit(True);
-  end;
-  if (GetWindowLongPtr(aHwnd, GWL_STYLE) and ES_PASSWORD) = 0 then
-  begin
-    Exit(False);
-  end;
-  // Other windows reuse the ES_PASSWORD bit. An edit supplies both selection indices.
-  lSelectionStart := High(DWORD);
-  lSelectionEnd := High(DWORD);
-  CallWindowProc(lWindowProc, aHwnd, EM_GETSEL, WPARAM(@lSelectionStart), LPARAM(@lSelectionEnd));
-  Result := (lSelectionStart <> High(DWORD)) and (lSelectionEnd <> High(DWORD));
-end;
-
 function ControlWindowIsMasked(aHwnd: HWND; aControl: TControl): Boolean;
 begin
   Result := (GetWindowThreadProcessId(aHwnd, nil) = GetCurrentThreadId) and
@@ -1183,11 +1220,33 @@ end;
 
 function CanInspectComposite(aControl: TControl; const aProperties: TMaskProperties): Boolean;
 begin
-  Result := (aControl is TWinControl) and (aProperties.TextValue <> nil) and
-    not (csAcceptsControls in aControl.ControlStyle);
+  Result := (aProperties.TextValue <> nil) and (aControl is TWinControl) and not (aControl is TCustomGrid) and
+    (aProperties.SingleText or not (csAcceptsControls in aControl.ControlStyle));
 end;
 
-function HasMaskedCompositeChild(aParent: TWinControl; aHandle: HWND): Boolean;
+function ReadMaskTextProperty(aControl: TControl; aProperty: TRttiProperty): string;
+var
+  lValue: TValue;
+  lVariant: Variant;
+begin
+  Result := '';
+  if aProperty = nil then
+  begin
+    Exit;
+  end;
+  lValue := aProperty.GetValue(aControl);
+  if lValue.Kind <> tkVariant then
+  begin
+    Exit(lValue.AsString);
+  end;
+  lVariant := lValue.AsVariant;
+  if VarIsStr(lVariant) then
+  begin
+    Result := VarToStr(lVariant);
+  end;
+end;
+
+function HasMaskedCompositeChild(aParent: TWinControl; aHandle: HWND; aTextProperty: TRttiProperty): Boolean;
 const
   cMaxCompositeChildren = 16;
   cMaxCompositeDepth = 2;
@@ -1196,6 +1255,27 @@ var
   lMasked: Boolean;
   lThreadId: DWORD;
   lFirstChild: HWND;
+  lCompareText: Boolean;
+  lParentText: string;
+  lParentLength: Integer;
+
+  function MaskedChildMatchesText(aChildHandle: HWND): Boolean;
+  var
+    lChildText: string;
+  begin
+    if GetWindowTextLength(aChildHandle) <> lParentLength then
+    begin
+      Exit(False);
+    end;
+    // Keep room to reject a longer value if the text changes between messages.
+    SetLength(lChildText, lParentLength + 1);
+    if GetWindowText(aChildHandle, PChar(lChildText), lParentLength + 2) <> lParentLength then
+    begin
+      Exit(False);
+    end;
+    SetLength(lChildText, lParentLength);
+    Result := lChildText = lParentText;
+  end;
 
   function InspectChildren(aParentControl: TWinControl; aChildHandle: HWND; aDepth: Integer): Boolean;
   var
@@ -1235,28 +1315,16 @@ var
             end;
           end;
         end;
-        if not lMasked then
+        // After the first match, only the combined child count still matters.
+        if not lMasked and (not lCompareText or
+          ((lKnownHandle <> 0) and ((lChild is TCustomEdit) or IsNativeEdit(lKnownHandle)))) then
         begin
-          if (lChild.ClassType <> TEdit) and (lChild.ClassType <> TMemo) then
-          begin
-            lProperties := MaskProperties(lChild);
-            lMasked := lProperties.HasMaskProperty and HasMaskedProperty(lChild, lProperties);
-          end;
-          if not lMasked and (lChild is TCustomEdit) then
-          begin
-            lMasked := (TScannerEditAccess(lChild).PasswordChar <> #0) or
-              ((lKnownHandle <> 0) and ((GetWindowLongPtr(lKnownHandle, GWL_STYLE) and ES_PASSWORD) <> 0));
-          end;
-          if not lMasked and (lKnownHandle <> 0) then
-          begin
-            if lChild is TCustomEdit then
-            begin
-              lMasked := WindowReportsPasswordChar(lKnownHandle);
-            end else if not (lChild is TCustomListBox) then
-            begin
-              lMasked := ChildWindowIsMasked(lKnownHandle);
-            end;
-          end;
+          lProperties := MaskProperties(lChild);
+          lMasked := ((lProperties.HasMaskProperty and HasMaskedProperty(lChild, lProperties)) or
+            ((lChild is TCustomEdit) and (TScannerEditAccess(lChild).PasswordChar <> #0)) or
+            ((lKnownHandle <> 0) and (lProperties.SingleText or lCompareText) and
+              ControlWindowIsMasked(lKnownHandle, lChild))) and
+            (not lCompareText or MaskedChildMatchesText(lKnownHandle));
         end;
         if (aDepth < cMaxCompositeDepth) and (lChildWinControl <> nil) then
         begin
@@ -1290,7 +1358,13 @@ var
         end;
         if GetWindowThreadProcessId(aChildHandle, nil) = lThreadId then
         begin
-          lMasked := lMasked or ChildWindowIsMasked(aChildHandle);
+          if not lMasked then
+          begin
+            lMasked := IsNativeEdit(aChildHandle) and
+              (((GetWindowLongPtr(aChildHandle, GWL_STYLE) and ES_PASSWORD) <> 0) or
+              WindowReportsPasswordChar(aChildHandle)) and
+              (not lCompareText or MaskedChildMatchesText(aChildHandle));
+          end;
           if aDepth < cMaxCompositeDepth then
           begin
             lFirstGrandchild := GetWindow(aChildHandle, GW_CHILD);
@@ -1317,6 +1391,23 @@ begin
   begin
     Exit(False);
   end;
+  lCompareText := csAcceptsControls in aParent.ControlStyle;
+  lParentLength := 0;
+  if lCompareText then
+  begin
+    try
+      lParentText := ReadMaskTextProperty(aParent, aTextProperty);
+    except
+      // A failing getter cannot establish a match.
+      Exit(False);
+    end;
+    lParentLength := Length(lParentText);
+    if lParentLength = 0 then
+    begin
+      Exit(False);
+    end;
+  end;
+
   lCount := 0;
   lMasked := False;
   Result := InspectChildren(aParent, lFirstChild, 1) and lMasked;
@@ -1351,7 +1442,8 @@ begin
     Exit(True);
   end;
   lProperties := MaskProperties(aControl);
-  Result := lProperties.HasMaskProperty or CanInspectComposite(aControl, lProperties);
+  Result := lProperties.HasMaskProperty or (lProperties.SingleText and (aControl is TWinControl)) or
+    CanInspectComposite(aControl, lProperties);
 end;
 
 var
@@ -1411,7 +1503,6 @@ begin
   end;
   if (aControl.ClassType = TButton) or (aControl.ClassType = TPageControl) then
   begin
-    // These stock windows cannot host password text themselves or act as text composites.
     Exit(False);
   end;
   if (aControl.ClassType = TEdit) or (aControl.ClassType = TMemo) then
@@ -1426,34 +1517,31 @@ begin
   begin
     Exit(True);
   end;
+  if not lProperties.SingleText and (lProperties.TextValue = nil) then
+  begin
+    Exit(False);
+  end;
   lHandle := TAccessibilityScanner.AllocatedControlHandle(aControl);
   if lHandle = 0 then
   begin
     Exit(False);
   end;
-  if (aControl.ClassType <> TComboBox) and not (aControl is TCustomListBox) and
-    ControlWindowIsMasked(lHandle, aControl) then
+  if (aControl is TCustomCombo) and CanInspectComposite(aControl, lProperties) then
+  begin
+    // Most masked combos carry the password state on their native edit.
+    Exit(HasMaskedCompositeChild(aControl as TWinControl, lHandle, lProperties.TextValue) or
+      (lProperties.SingleText and ControlWindowIsMasked(lHandle, aControl)));
+  end;
+  if lProperties.SingleText and ControlWindowIsMasked(lHandle, aControl) then
   begin
     Exit(True);
   end;
-  Result := CanInspectComposite(aControl, lProperties) and HasMaskedCompositeChild(aControl as TWinControl, lHandle);
+  Result := CanInspectComposite(aControl, lProperties) and HasMaskedCompositeChild(aControl as TWinControl, lHandle, lProperties.TextValue);
 end;
 
 class function TAccessibilityEditProtection.MustCheckStoredName(aControl: TControl): Boolean;
-var
-  lProperties: TMaskProperties;
 begin
-  if gExposeMaskedText or (aControl = nil) then
-  begin
-    Exit(False);
-  end;
-  if aControl is TCustomEdit then
-  begin
-    Exit(True);
-  end;
-  lProperties := MaskProperties(aControl);
-  Result := lProperties.HasMaskProperty or
-    ((aControl is TWinControl) and not (aControl is TCustomListBox));
+  Result := not gExposeMaskedText and CanMask(aControl);
 end;
 
 class function TAccessibilityEditProtection.ReadEditText(aControl: TControl): string;
@@ -1476,36 +1564,16 @@ begin
 end;
 
 class function TAccessibilityEditProtection.ReadMaskedEditText(aControl: TControl): string;
-var
-  lProperty: TRttiProperty;
-  lValue: TValue;
-  lVariant: Variant;
 begin
-  Result := '';
   if (aControl = nil) or InplaceEditorTextIsUnavailable(aControl) then
   begin
-    Exit;
+    Exit('');
   end;
   if (aControl is TCustomEdit) or (aControl is TCustomComboBox) then
   begin
     Exit(ReadEditText(aControl));
   end;
-
-  lProperty := MaskProperties(aControl).TextValue;
-  if lProperty = nil then
-  begin
-    Exit;
-  end;
-  lValue := lProperty.GetValue(aControl);
-  if lValue.Kind <> tkVariant then
-  begin
-    Exit(lValue.AsString);
-  end;
-  lVariant := lValue.AsVariant;
-  if VarIsStr(lVariant) then
-  begin
-    Result := VarToStr(lVariant);
-  end;
+  Result := ReadMaskTextProperty(aControl, MaskProperties(aControl).TextValue);
 end;
 
 class function TAccessibilityEditProtection.ReadMaskAndName(aControl: TControl;
@@ -2498,35 +2566,121 @@ begin
   Result := True;
 end;
 
-procedure AuditChildNames(aParent: TWinControl; aMaxControls: Integer; aCache: TRttiPropertyCache;
-  aIssues: TList<TAccessibilityNameAuditIssue>; var aReport: TAccessibilityNameAuditReport);
+type
+  TNameAuditGrid = record
+    Grid: TCustomGrid;
+    Editor: TInplaceEdit;
+    ScrollBar: TObject;
+    PaintScrollBar: TObject;
+  end;
+
+function ReadGridObjectField(aGrid: TCustomGrid; aType: TRttiType; const aName: string): TObject;
+var
+  lField: TRttiField;
+begin
+  lField := aType.GetField(aName);
+  if (lField = nil) or (lField.FieldType = nil) or (lField.FieldType.TypeKind <> tkClass) then
+  begin
+    Exit(nil);
+  end;
+  Result := lField.GetValue(aGrid).AsObject;
+end;
+
+function NameAuditGrid(aGrid: TCustomGrid): TNameAuditGrid;
+var
+  lClass: TClass;
+  lType: TRttiType;
+begin
+  Result := Default(TNameAuditGrid);
+  Result.Grid := aGrid;
+  Result.Editor := TScannerGridAccess(aGrid).InplaceEditor; //PALOFF STWA6 access class exposes the existing editor
+  lClass := aGrid.ClassType;
+  while lClass <> TCustomGrid do
+  begin
+    if lClass.ClassNameIs('TAdvStringGrid') and SameText(lClass.UnitName, 'AdvGrid') then
+    begin
+      // TMS creates these as stock TScrollBars. Use the actual instances
+      // when the vendor unit has field RTTI.
+      lType := gMaskRtti.GetType(lClass);
+      if lType <> nil then
+      begin
+        Result.ScrollBar := ReadGridObjectField(aGrid, lType, 'FScrollBar');
+        Result.PaintScrollBar := ReadGridObjectField(aGrid, lType, 'FPaintScrollBar');
+      end;
+      Exit;
+    end;
+    lClass := lClass.ClassParent;
+  end;
+end;
+
+function IsGridInternalControl(aControl: TControl; const aGrid: TNameAuditGrid): Boolean;
+var
+  lComponent: TComponent;
+  lVendorOwned: Boolean;
+begin
+  if (aControl = aGrid.Editor) or (aControl = aGrid.ScrollBar) or (aControl = aGrid.PaintScrollBar) then
+  begin
+    Exit(True);
+  end;
+
+  // TMS owns these unnamed editor and navigation controls. Applications
+  // can also give the grid ownership of their own VCL controls.
+  lVendorOwned := False;
+  lComponent := aControl;
+  while (lComponent <> nil) and (lComponent <> aGrid.Grid) and (lComponent.Name = '') do
+  begin
+    lVendorOwned := lVendorOwned or SameText(lComponent.UnitName, 'AdvGrid') or
+      MatchText(lComponent.QualifiedClassName, ['AdvObj.TArrowWindow', 'AsgSpin.TAdvTimerSpeedButton']);
+    lComponent := lComponent.Owner;
+  end;
+  Result := lVendorOwned and (lComponent = aGrid.Grid);
+end;
+
+procedure AuditChildNames(aParent: TWinControl; const aGrid: TNameAuditGrid; aMaxControls: Integer;
+  aCache: TRttiPropertyCache; aIssues: TList<TAccessibilityNameAuditIssue>; var aReport: TAccessibilityNameAuditReport);
 var
   i: Integer;
   lChild: TControl;
   lChildren: TArray<TControl>;
-  lChildCount: Integer;
   lCount: Integer;
   lFocusLabels: TDictionary<TControl, TScannerLabelCandidate>;
+  lGrid: TNameAuditGrid;
   lIssue: TAccessibilityNameAuditIssue;
   lLabels: TArray<TScannerLabelCandidate>;
+  lLimit: Integer;
 begin
-  lChildCount := aParent.ControlCount;
-  lCount := lChildCount;
-  if lCount > aMaxControls - aReport.ControlsExamined then
+  lGrid := aGrid;
+  if aParent is TCustomGrid then
   begin
-    lCount := aMaxControls - aReport.ControlsExamined;
-    aReport.Truncated := True;
+    lGrid := NameAuditGrid(aParent as TCustomGrid);
+  end;
+  lLimit := aMaxControls - aReport.ControlsExamined;
+  if aParent.ControlCount < lLimit then
+  begin
+    lLimit := aParent.ControlCount;
+  end;
+  SetLength(lChildren, lLimit);
+  lCount := 0;
+  for i := 0 to Pred(aParent.ControlCount) do
+  begin
+    lChild := aParent.Controls[i];
+    if (lGrid.Grid <> nil) and IsGridInternalControl(lChild, lGrid) then
+    begin
+      Continue;
+    end;
+    if lCount = lLimit then
+    begin
+      aReport.Truncated := True;
+      Break;
+    end;
+    lChildren[lCount] := lChild;
+    Inc(lCount);
   end;
   if lCount = 0 then
   begin
     Exit;
   end;
-
   SetLength(lChildren, lCount);
-  for i := 0 to Pred(lCount) do
-  begin
-    lChildren[i] := aParent.Controls[i];
-  end;
   Inc(aReport.ControlsExamined, lCount);
   lFocusLabels := nil;
   try
@@ -2548,7 +2702,7 @@ begin
   begin
     if lChild is TWinControl then
     begin
-      AuditChildNames(TWinControl(lChild), aMaxControls, aCache, aIssues, aReport);
+      AuditChildNames(lChild as TWinControl, lGrid, aMaxControls, aCache, aIssues, aReport);
     end;
   end;
 end;
@@ -2577,7 +2731,7 @@ begin
   try
     lIssues := TList<TAccessibilityNameAuditIssue>.Create;
     try
-      AuditChildNames(aForm, aMaxControls, lCache, lIssues, Result);
+      AuditChildNames(aForm, Default(TNameAuditGrid), aMaxControls, lCache, lIssues, Result);
       Result.Issues := lIssues.ToArray;
     finally
       lIssues.Free;
@@ -2638,6 +2792,7 @@ end;
 
 initialization
   gExposeMaskedText := ReadMaskedTextOption;
+  gUser32Module := GetModuleHandle('user32.dll');
   gMaskRtti := TRttiContext.Create;
   gMaskProperties := TDictionary<TClass, TMaskProperties>.Create;
 

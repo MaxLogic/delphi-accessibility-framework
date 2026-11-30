@@ -1567,6 +1567,7 @@ var
   lCaption: string;
   lCellIsPassword: Boolean;
   lGrid: TStringGrid;
+  lGridRow: Integer;
   lIsPassword: Boolean;
   lNode: IAccessibilityScanNode;
   lStoredCol: Integer;
@@ -1579,23 +1580,24 @@ begin
   end;
   lIsPassword := TAccessibilityEditProtection.ReadMaskAndName(aControl, lNode, lAccessibleName);
   lCellIsPassword := False;
+  lGrid := nil;
+  lGridRow := 0;
   lStoredCol := 0;
   if aControl is TStringGrid then
   begin
     lGrid := aControl as TStringGrid;
-    if TAccessibilityGridText.UsesTmsMaskPolicy(lGrid) then
+    if TAccessibilityGridText.IsTmsGrid(lGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lGrid) then
     begin
+      lGrid := nil;
+    end else begin
+      lGridRow := lGrid.Row;
       lStoredCol := TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col);
-      lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGrid.Row);
+      lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGridRow);
       if not fRefsByControl.ContainsKey(aControl) then
       begin
         Exit;
       end;
-    end else begin
-      lGrid := nil;
     end;
-  end else begin
-    lGrid := nil;
   end;
   if lIsPassword or lCellIsPassword or (aControl is TCustomEdit) then
   begin
@@ -1606,11 +1608,12 @@ begin
     lCaption := ReadStringProperty(aControl, 'Caption', aRttiCache);
   end;
   AddBridgeControlText(aJson, 'caption', lCaption, aControl, lIsPassword);
-  if lCellIsPassword then
+  if lGrid <> nil then
   begin
-    if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
+    if (not lCellIsPassword or TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText)) and
+      (lStoredCol >= 0) and (lStoredCol < lGrid.ColCount) and (lGridRow >= 0) and (lGridRow < lGrid.RowCount) then
     begin
-      lValue := TAccessibilityGridText.ReadCellText(lGrid, lStoredCol, lGrid.Row, aIncludeMaskedText);
+      lValue := lGrid.Cells[lStoredCol, lGridRow];
     end;
   end else if not lIsPassword then
   begin

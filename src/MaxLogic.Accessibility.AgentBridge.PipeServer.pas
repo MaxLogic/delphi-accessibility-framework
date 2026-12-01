@@ -14,11 +14,23 @@ type
   end;
 
 {$IFDEF DEBUG}
-  TAgentBridgePipeTestPoint = (ptAfterDisconnect, ptBeforeFirstConnect, ptBeforeRead, ptBeforeWrite, ptStopRequested);
+  TAgentBridgePipeTestPoint = (ptAfterDisconnect, ptBeforeFirstConnect, ptBeforeRead, ptBeforeWrite,
+    ptStopRequested, ptConnectPending, ptReadPending, ptWritePending);
   TAgentBridgePipeTestHook = reference to procedure(aPoint: TAgentBridgePipeTestPoint);
+  TAgentBridgePipeTestElapsed = reference to function: Int64;
+  TAgentBridgePipeTestWait = reference to function(aIoEvent: NativeUInt; aTimeoutMs: Cardinal;
+    out aWaitResult: Cardinal): Boolean;
+  TAgentBridgePipeResourceCounts = record
+    PipeInstances: Integer;
+    Events: Integer;
+    WorkerThreads: Integer;
+  end;
 
   TAccessibilityAgentBridgePipeServerInternals = record
+    class function ResourceCounts: TAgentBridgePipeResourceCounts; static;
     class procedure SetTestHook(const aHook: TAgentBridgePipeTestHook); static;
+    class procedure SetTestDeadlines(const aElapsed: TAgentBridgePipeTestElapsed;
+      const aWait: TAgentBridgePipeTestWait); static;
   end;
 {$ENDIF}
 
@@ -33,44 +45,103 @@ const
   cPipeBufferSize = 65536;
   cPipePrefix = '\\.\pipe\';
   cPipeRejectRemoteClients = $00000008;
-  cReadyTimeoutMs = 5000;
+  cPipeInstanceCount = 8;
   cRequestReadInitialCapacity = 1024;
+  cMaximumRequestBytes = 1048576;
+  cConnectedIoDeadlineMs = 5000;
+
+resourcestring
+  SRequestTooLarge = 'Request line exceeds the limit of %d UTF-8 bytes.';
 
 type
+  TPipeReadResult = (rrDisconnected, rrRequest, rrTooLarge);
+
+  TPipeReadBuffer = record
+    Bytes: array[0..511] of Byte;
+    Count: DWORD;
+    Offset: DWORD;
+  end;
+
   TAccessibilityAgentBridgePipeServerThread = class(TThread)
   private
     fIoEvent: TEvent;
+    fPipe: THandle;
     fPipeName: string;
-    fPipePath: string;
-    fReadyError: string;
-    fReadyEvent: TEvent;
+    fResumed: Boolean;
     fStopEvent: TEvent;
-    function CompletePendingIo(aPipe: THandle; var aOverlapped: TOverlapped; out aTransferred: DWORD): Boolean;
+    function CompletePendingIo(aPipe: THandle; var aOverlapped: TOverlapped; out aTransferred: DWORD;
+      aTimeoutMs: DWORD): Boolean;
     function ConnectClient(aPipe: THandle): Boolean;
-    function ReadRequest(aPipe: THandle; out aRequest: string): Boolean;
+    function ReadChunk(aPipe: THandle; var aBuffer: TPipeReadBuffer; aTimeoutMs: DWORD): Boolean;
+    function ReadRequest(aPipe: THandle; var aBuffer: TPipeReadBuffer; out aRequest: string): TPipeReadResult;
+    procedure AwaitRejectedClientClose(aPipe: THandle);
     procedure DisconnectClient(aPipe: THandle);
     procedure HandleClient(aPipe: THandle);
-    procedure MarkReady(const aError: string);
     procedure ReportClientException(aException: Exception);
     procedure PrepareOverlapped(out aOverlapped: TOverlapped);
-    procedure WriteResponse(aPipe: THandle; const aResponse: string);
+    function WriteResponse(aPipe: THandle; const aResponse: string): Boolean;
   protected
     procedure Execute; override;
   public
-    constructor Create(const aPipeName: string);
+    constructor Create(const aPipeName, aPipePath: string; aStopEvent: TEvent; aFirstInstance: Boolean);
     destructor Destroy; override;
-    function WaitUntilReady(aTimeoutMs: Cardinal): Boolean;
-    procedure StopAndWait;
-    property PipeName: string read fPipeName;
-    property PipePath: string read fPipePath;
-    property ReadyError: string read fReadyError;
+    procedure StartWorker;
+  end;
+
+  TAgentBridgePipeInstances = class
+  private
+    fName: string;
+{$IFDEF DEBUG}
+    fReady: Boolean;
+{$ENDIF}
+    fStopEvent: TEvent;
+    fWorkers: array[0..cPipeInstanceCount - 1] of TAccessibilityAgentBridgePipeServerThread;
+  public
+    constructor Create(const aName: string);
+    destructor Destroy; override;
+    function Running: Boolean;
+    function AllWorkersRunning: Boolean;
+    property Name: string read fName;
   end;
 
 var
   gPipeServerLock: TObject;
-  gPipeServerThread: TAccessibilityAgentBridgePipeServerThread;
+  gPipeInstances: TAgentBridgePipeInstances;
 {$IFDEF DEBUG}
   gPipeTestHook: TAgentBridgePipeTestHook;
+  gPipeTestElapsed: TAgentBridgePipeTestElapsed;
+  gPipeTestWait: TAgentBridgePipeTestWait;
+
+class function TAccessibilityAgentBridgePipeServerInternals.ResourceCounts: TAgentBridgePipeResourceCounts;
+var
+  lFlags: DWORD;
+  lWorker: TAccessibilityAgentBridgePipeServerThread;
+begin
+  Result := Default(TAgentBridgePipeResourceCounts);
+  System.TMonitor.Enter(gPipeServerLock);
+  try
+    if gPipeInstances = nil then
+    begin
+      Exit;
+    end;
+    Result.Events := Ord(GetHandleInformation(gPipeInstances.fStopEvent.Handle, lFlags));
+    for lWorker in gPipeInstances.fWorkers do
+    begin
+      Inc(Result.PipeInstances, Ord(GetHandleInformation(lWorker.fPipe, lFlags)));
+      Inc(Result.Events, Ord(GetHandleInformation(lWorker.fIoEvent.Handle, lFlags)));
+      Inc(Result.WorkerThreads, Ord(WaitForSingleObject(lWorker.Handle, 0) = WAIT_TIMEOUT));
+    end;
+  finally
+    System.TMonitor.Exit(gPipeServerLock);
+  end;
+end;
+
+class procedure TAccessibilityAgentBridgePipeServerInternals.SetTestDeadlines(
+  const aElapsed: TAgentBridgePipeTestElapsed; const aWait: TAgentBridgePipeTestWait);
+begin
+  gPipeTestElapsed := aElapsed;
+  gPipeTestWait := aWait;
+end;
 
 class procedure TAccessibilityAgentBridgePipeServerInternals.SetTestHook(const aHook: TAgentBridgePipeTestHook);
 begin
@@ -86,6 +157,26 @@ begin
 end;
 {$ENDIF}
 
+function ReadElapsedMilliseconds(const aStopwatch: TStopwatch): Int64;
+begin
+{$IFDEF DEBUG}
+  if Assigned(gPipeTestElapsed) then
+  begin
+    Exit(gPipeTestElapsed());
+  end;
+{$ENDIF}
+  Result := aStopwatch.ElapsedMilliseconds;
+end;
+
+function RemainingConnectedIoTime(aElapsedMs: Int64): DWORD;
+begin
+  Result := 0;
+  if (aElapsedMs >= 0) and (aElapsedMs < cConnectedIoDeadlineMs) then
+  begin
+    Result := cConnectedIoDeadlineMs - aElapsedMs;
+  end;
+end;
+
 function NormalizePipeName(const aPipeName: string): string;
 begin
   Result := aPipeName.Trim;
@@ -95,27 +186,143 @@ begin
   end;
 end;
 
-constructor TAccessibilityAgentBridgePipeServerThread.Create(const aPipeName: string);
+constructor TAccessibilityAgentBridgePipeServerThread.Create(const aPipeName, aPipePath: string;
+  aStopEvent: TEvent; aFirstInstance: Boolean);
+var
+  lError: DWORD;
+  lFlags: DWORD;
 begin
   inherited Create(True);
-  FreeOnTerminate := False;
-  fIoEvent := TEvent.Create(nil, True, False, '');
-  fReadyEvent := TEvent.Create(nil, True, False, '');
-  fStopEvent := TEvent.Create(nil, True, False, '');
   fPipeName := aPipeName;
-  fPipePath := TAccessibilityAgentBridgePipeServer.PipePath(aPipeName);
+  fStopEvent := aStopEvent;
+  fIoEvent := TEvent.Create(nil, True, False, '');
+  lFlags := PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED;
+  if aFirstInstance then
+  begin
+    lFlags := lFlags or FILE_FLAG_FIRST_PIPE_INSTANCE;
+  end;
+  fPipe := CreateNamedPipe(PChar(aPipePath), lFlags,
+    PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or cPipeRejectRemoteClients,
+    cPipeInstanceCount, cPipeBufferSize, cPipeBufferSize, 0, nil);
+  if fPipe = INVALID_HANDLE_VALUE then
+  begin
+    lError := GetLastError;
+    if aFirstInstance and ((lError = ERROR_ACCESS_DENIED) or (lError = ERROR_PIPE_BUSY)) then
+    begin
+      raise EInvalidOperation.CreateFmt('Could not start agent bridge pipe server: Pipe name already in use: "%s".',
+        [aPipeName]);
+    end;
+    RaiseLastOSError(lError, 'Could not start agent bridge pipe server');
+  end;
 end;
 
 destructor TAccessibilityAgentBridgePipeServerThread.Destroy;
 begin
+  if Handle <> 0 then
+  begin
+    if not fResumed then
+    begin
+      Terminate;
+      // RTL destruction would resume a suspended thread and pump CheckSynchronize while joining it.
+      StartWorker;
+    end;
+    if WaitForSingleObject(Handle, INFINITE) = WAIT_FAILED then
+    begin
+      RaiseLastOSError;
+    end;
+  end;
   inherited Destroy;
-  fStopEvent.Free;
-  fReadyEvent.Free;
+  // Execute can be skipped during stop or partial startup.
+  if (fPipe <> 0) and (fPipe <> INVALID_HANDLE_VALUE) then
+  begin
+    CloseHandle(fPipe);
+  end;
   fIoEvent.Free;
 end;
 
+constructor TAgentBridgePipeInstances.Create(const aName: string);
+var
+  i: Integer;
+  lPipePath: string;
+  lWorker: TAccessibilityAgentBridgePipeServerThread;
+begin
+  inherited Create;
+  fName := aName;
+  fStopEvent := TEvent.Create(nil, True, False, '');
+  lPipePath := TAccessibilityAgentBridgePipeServer.PipePath(aName);
+  for i := Low(fWorkers) to High(fWorkers) do
+  begin
+    fWorkers[i] := TAccessibilityAgentBridgePipeServerThread.Create(aName, lPipePath, fStopEvent, i = Low(fWorkers));
+  end;
+  for lWorker in fWorkers do
+  begin
+    lWorker.StartWorker;
+  end;
+{$IFDEF DEBUG}
+  fReady := True;
+{$ENDIF}
+end;
+
+destructor TAgentBridgePipeInstances.Destroy;
+var
+  lWorker: TAccessibilityAgentBridgePipeServerThread;
+begin
+  for lWorker in fWorkers do
+  begin
+    if lWorker <> nil then
+    begin
+      lWorker.Terminate;
+    end;
+  end;
+  if fStopEvent <> nil then
+  begin
+    fStopEvent.SetEvent;
+  end;
+{$IFDEF DEBUG}
+  if fReady then
+  begin
+    NotifyTestHook(ptStopRequested);
+  end;
+{$ENDIF}
+  for lWorker in fWorkers do
+  begin
+    lWorker.Free;
+  end;
+  fStopEvent.Free;
+  inherited Destroy;
+end;
+
+function TAgentBridgePipeInstances.Running: Boolean;
+var
+  lWorker: TAccessibilityAgentBridgePipeServerThread;
+begin
+  Result := False;
+  for lWorker in fWorkers do
+  begin
+    if not lWorker.Finished then
+    begin
+      Exit(True);
+    end;
+  end;
+end;
+
+function TAgentBridgePipeInstances.AllWorkersRunning: Boolean;
+var
+  lWorker: TAccessibilityAgentBridgePipeServerThread;
+begin
+  for lWorker in fWorkers do
+  begin
+    if lWorker.Finished then
+    begin
+      Exit(False);
+    end;
+  end;
+  Result := True;
+end;
+
 function TAccessibilityAgentBridgePipeServerThread.CompletePendingIo(aPipe: THandle;
-  var aOverlapped: TOverlapped; out aTransferred: DWORD): Boolean;
+  var aOverlapped: TOverlapped; out aTransferred: DWORD;
+  aTimeoutMs: DWORD): Boolean;
 var
   lError: DWORD;
   lHandles: array[0..1] of THandle;
@@ -128,7 +335,12 @@ begin
 
   lHandles[0] := fStopEvent.Handle;
   lHandles[1] := aOverlapped.hEvent;
-  lWait := WaitForMultipleObjects(Length(lHandles), @lHandles, False, INFINITE);
+{$IFDEF DEBUG}
+  if (aTimeoutMs = INFINITE) or not Assigned(gPipeTestWait) or not gPipeTestWait(aOverlapped.hEvent, aTimeoutMs, lWait) then
+{$ENDIF}
+  begin
+    lWait := WaitForMultipleObjects(Length(lHandles), @lHandles, False, aTimeoutMs);
+  end;
   if lWait = WAIT_OBJECT_0 + 1 then
   begin
     Exit(GetOverlappedResult(aPipe, aOverlapped, aTransferred, False));
@@ -138,6 +350,9 @@ begin
   if lWait = WAIT_FAILED then
   begin
     lError := GetLastError;
+  end else if lWait = WAIT_TIMEOUT then
+  begin
+    lError := ERROR_TIMEOUT;
   end;
   // Cancellation can race with completion. Drain the operation before releasing its buffer or OVERLAPPED.
   CancelIoEx(aPipe, @aOverlapped);
@@ -154,7 +369,18 @@ var
 begin
   Result := False;
   PrepareOverlapped(lOverlapped);
-  if ConnectNamedPipe(aPipe, @lOverlapped) or CompletePendingIo(aPipe, lOverlapped, lTransferred) then
+  if ConnectNamedPipe(aPipe, @lOverlapped) then
+  begin
+    Exit(True);
+  end;
+{$IFDEF DEBUG}
+  if GetLastError = ERROR_IO_PENDING then
+  begin
+    NotifyTestHook(ptConnectPending);
+    SetLastError(ERROR_IO_PENDING);
+  end;
+{$ENDIF}
+  if CompletePendingIo(aPipe, lOverlapped, lTransferred, INFINITE) then
   begin
     Exit(True);
   end;
@@ -189,37 +415,19 @@ end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.Execute;
 var
-  lError: DWORD;
   lMessage: string;
-  lPipe: THandle;
 begin
-  lPipe := CreateNamedPipe(PChar(fPipePath), PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED or
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or cPipeRejectRemoteClients,
-    1, cPipeBufferSize, cPipeBufferSize, 0, nil);
-  if lPipe = INVALID_HANDLE_VALUE then
-  begin
-    lError := GetLastError;
-    if (lError = ERROR_ACCESS_DENIED) or (lError = ERROR_PIPE_BUSY) then
-    begin
-      MarkReady(Format('Pipe name already in use: "%s".', [fPipeName]));
-    end else begin
-      MarkReady(SysErrorMessage(lError));
-    end;
-    Exit;
-  end;
-
   try
     try
-      MarkReady('');
 {$IFDEF DEBUG}
       NotifyTestHook(ptBeforeFirstConnect);
 {$ENDIF}
       while not Terminated do
       begin
-        if ConnectClient(lPipe) and not Terminated then
+        if ConnectClient(fPipe) and not Terminated then
         begin
           try
-            HandleClient(lPipe);
+            HandleClient(fPipe);
           except
             on lException: Exception do
             begin
@@ -228,24 +436,24 @@ begin
           end;
         end;
 
-        // Re-arm this instance so its name stays registered between clients.
-        DisconnectClient(lPipe);
+        DisconnectClient(fPipe);
 {$IFDEF DEBUG}
         NotifyTestHook(ptAfterDisconnect);
 {$ENDIF}
       end;
     finally
-      // The first instance can already have a client even if Stop skipped the accept loop.
+      // A client may connect as soon as the instance is created, before the accept loop runs.
       try
-        DisconnectClient(lPipe);
+        DisconnectClient(fPipe);
       finally
-        CloseHandle(lPipe);
+        CloseHandle(fPipe);
+        fPipe := INVALID_HANDLE_VALUE;
       end;
     end;
   except
     on lException: Exception do
     begin
-      lMessage := Format('MaxLogic accessibility agent bridge pipe server "%s" stopped: %s',
+      lMessage := Format('MaxLogic accessibility agent bridge pipe server "%s" worker stopped: %s',
         [fPipeName, lException.Message]);
       OutputDebugString(PChar(lMessage));
       TAccessibilityDiagnostics.Log(lMessage);
@@ -253,25 +461,59 @@ begin
   end;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerThread.HandleClient(aPipe: THandle);
+procedure TAccessibilityAgentBridgePipeServerThread.AwaitRejectedClientClose(aPipe: THandle);
 var
-  lRequest: string;
-  lResponse: string;
+  lBuffer: TPipeReadBuffer;
+  lTimeoutMs: DWORD;
+  lStopwatch: TStopwatch;
 begin
-  while not Terminated and ReadRequest(aPipe, lRequest) do
+  // DisconnectNamedPipe discards unread output. Let the client read the error and close its handle.
+  // Drain the remaining input without buffering it, using one deadline for a client that stays open.
+  lBuffer := Default(TPipeReadBuffer);
+  lStopwatch := TStopwatch.StartNew;
+  while not Terminated do
   begin
-    lResponse := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(lRequest, fStopEvent.Handle);
-    if not Terminated then
+    lTimeoutMs := RemainingConnectedIoTime(lStopwatch.ElapsedMilliseconds);
+    if (lTimeoutMs = 0) or not ReadChunk(aPipe, lBuffer, lTimeoutMs) then
     begin
-      WriteResponse(aPipe, lResponse);
+      Exit;
     end;
   end;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerThread.MarkReady(const aError: string);
+procedure TAccessibilityAgentBridgePipeServerThread.HandleClient(aPipe: THandle);
+var
+  lBuffer: TPipeReadBuffer;
+  lRequest: string;
+  lResponse: string;
 begin
-  fReadyError := aError;
-  fReadyEvent.SetEvent;
+  lBuffer.Count := 0;
+  lBuffer.Offset := 0;
+  while not Terminated do
+  begin
+    case ReadRequest(aPipe, lBuffer, lRequest) of
+      rrDisconnected:
+        Exit;
+      rrTooLarge:
+        begin
+          lResponse := TAccessibilityAgentBridgeInternals.TransportErrorResponse('request_too_large',
+            Format(SRequestTooLarge, [cMaximumRequestBytes]));
+          if not Terminated and WriteResponse(aPipe, lResponse) then
+          begin
+            AwaitRejectedClientClose(aPipe);
+          end;
+          Exit;
+        end;
+      rrRequest:
+        begin
+          lResponse := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(lRequest, fStopEvent.Handle, aPipe);
+          if Terminated or (lResponse = '') or not WriteResponse(aPipe, lResponse) then
+          begin
+            Exit;
+          end;
+        end;
+    end;
+  end;
 end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.PrepareOverlapped(out aOverlapped: TOverlapped);
@@ -292,120 +534,121 @@ begin
   OutputDebugString(PChar('MaxLogic accessibility agent bridge pipe request failed: ' + aException.ClassName));
 end;
 
-function TAccessibilityAgentBridgePipeServerThread.ReadRequest(aPipe: THandle; out aRequest: string): Boolean;
+function TAccessibilityAgentBridgePipeServerThread.ReadChunk(aPipe: THandle; var aBuffer: TPipeReadBuffer;
+  aTimeoutMs: DWORD): Boolean;
 var
-  i: Integer;
-  lBuffer: array[0..511] of Byte;
-  lBytes: TBytes;
-  lBytesRead: DWORD;
-  lByteCount: Integer;
-  lCapacity: Integer;
   lError: DWORD;
+  lOverlapped: TOverlapped;
+begin
+  aBuffer.Offset := 0;
+  PrepareOverlapped(lOverlapped);
+  if not ReadFile(aPipe, aBuffer.Bytes, SizeOf(aBuffer.Bytes), aBuffer.Count, @lOverlapped) then
+  begin
+{$IFDEF DEBUG}
+    if GetLastError = ERROR_IO_PENDING then
+    begin
+      NotifyTestHook(ptReadPending);
+      SetLastError(ERROR_IO_PENDING);
+    end;
+{$ENDIF}
+    if not CompletePendingIo(aPipe, lOverlapped, aBuffer.Count, aTimeoutMs) then
+    begin
+      lError := GetLastError;
+      if (lError = ERROR_BROKEN_PIPE) or (lError = ERROR_NO_DATA) or (lError = ERROR_OPERATION_ABORTED) or
+        (lError = ERROR_TIMEOUT) then
+      begin
+        Exit(False);
+      end;
+      RaiseLastOSError(lError);
+    end;
+  end;
+  Result := aBuffer.Count > 0;
+end;
+
+function TAccessibilityAgentBridgePipeServerThread.ReadRequest(aPipe: THandle; var aBuffer: TPipeReadBuffer;
+  out aRequest: string): TPipeReadResult;
+var
+  lByte: Byte;
+  lByteCount: Integer;
+  lBytes: TBytes;
+  lCapacity: Integer;
+  lTimeoutMs: DWORD;
   lLength: Integer;
   lMetricsEnabled: Boolean;
-  lNewCapacity: Integer;
-  lOverlapped: TOverlapped;
   lResizeCount: Integer;
   lStopwatch: TStopwatch;
 begin
+  aRequest := '';
   lByteCount := 0;
   lCapacity := 0;
   lLength := 0;
   lResizeCount := 0;
   lMetricsEnabled := TAccessibilityDiagnostics.AgentBridgePipeMetricsEnabled;
-  if lMetricsEnabled then
-  begin
-    lStopwatch := TStopwatch.StartNew;
-  end;
+  lStopwatch := TStopwatch.StartNew;
   while not Terminated do
   begin
+    if aBuffer.Offset = aBuffer.Count then
+    begin
 {$IFDEF DEBUG}
-    NotifyTestHook(ptBeforeRead);
+      NotifyTestHook(ptBeforeRead);
 {$ENDIF}
-    PrepareOverlapped(lOverlapped);
-    if not ReadFile(aPipe, lBuffer, SizeOf(lBuffer), lBytesRead, @lOverlapped) and
-      not CompletePendingIo(aPipe, lOverlapped, lBytesRead) then
-    begin
-      lError := GetLastError;
-      if (lError = ERROR_BROKEN_PIPE) or (lError = ERROR_OPERATION_ABORTED) then
+      lTimeoutMs := RemainingConnectedIoTime(ReadElapsedMilliseconds(lStopwatch));
+      if (lTimeoutMs = 0) or not ReadChunk(aPipe, aBuffer, lTimeoutMs) or
+        (ReadElapsedMilliseconds(lStopwatch) >= cConnectedIoDeadlineMs) then
       begin
-        aRequest := '';
-        Exit(False);
-      end;
-      RaiseLastOSError(lError);
-    end;
-
-    if lBytesRead = 0 then
-    begin
-      aRequest := '';
-      Exit(False);
-    end;
-
-    for i := 0 to Pred(lBytesRead) do
-    begin
-      if lBuffer[i] = 10 then
-      begin
-        aRequest := TEncoding.UTF8.GetString(lBytes, 0, lLength);
-        if lMetricsEnabled then
-        begin
-          TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount,
-            lStopwatch.ElapsedTicks);
-        end;
-        Exit(True);
-      end;
-
-      if lBuffer[i] <> 13 then
-      begin
-        if lLength >= lCapacity then
-        begin
-          if lCapacity = 0 then
-          begin
-            lNewCapacity := cRequestReadInitialCapacity;
-          end else begin
-            lNewCapacity := lCapacity * 2;
-          end;
-          while lNewCapacity <= lLength do
-          begin
-            lNewCapacity := lNewCapacity * 2;
-          end;
-          SetLength(lBytes, lNewCapacity);
-          lCapacity := lNewCapacity;
-          Inc(lResizeCount);
-        end;
-        lBytes[lLength] := lBuffer[i];
-        Inc(lLength);
-        Inc(lByteCount);
+        Exit(rrDisconnected);
       end;
     end;
+
+    lByte := aBuffer.Bytes[aBuffer.Offset];
+    Inc(aBuffer.Offset);
+    if lByte = 10 then
+    begin
+      aRequest := TEncoding.UTF8.GetString(lBytes, 0, lLength);
+      if lMetricsEnabled then
+      begin
+        TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount, lStopwatch.ElapsedTicks);
+      end;
+      Exit(rrRequest);
+    end;
+
+    if lByteCount = cMaximumRequestBytes then
+    begin
+      Exit(rrTooLarge);
+    end;
+    Inc(lByteCount);
+    if lByte = 13 then
+    begin
+      Continue;
+    end;
+    if lLength >= lCapacity then
+    begin
+      if lCapacity = 0 then
+      begin
+        lCapacity := cRequestReadInitialCapacity;
+      end else begin
+        lCapacity := lCapacity * 2;
+      end;
+      SetLength(lBytes, lCapacity);
+      Inc(lResizeCount);
+    end;
+    lBytes[lLength] := lByte;
+    Inc(lLength);
   end;
-
-  aRequest := '';
-  Result := False;
+  Result := rrDisconnected;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerThread.StopAndWait;
+procedure TAccessibilityAgentBridgePipeServerThread.StartWorker;
 begin
-  Terminate;
-  fStopEvent.SetEvent;
-{$IFDEF DEBUG}
-  NotifyTestHook(ptStopRequested);
-{$ENDIF}
-  // On the VCL thread TThread.WaitFor dispatches queued callbacks, including bridge commands.
-  if WaitForSingleObject(Handle, INFINITE) = WAIT_FAILED then
-  begin
-    RaiseLastOSError;
-  end;
+  Start;
+  fResumed := True;
 end;
 
-function TAccessibilityAgentBridgePipeServerThread.WaitUntilReady(aTimeoutMs: Cardinal): Boolean;
-begin
-  Result := fReadyEvent.WaitFor(aTimeoutMs) = TWaitResult.wrSignaled;
-end;
-
-procedure TAccessibilityAgentBridgePipeServerThread.WriteResponse(aPipe: THandle; const aResponse: string);
+function TAccessibilityAgentBridgePipeServerThread.WriteResponse(aPipe: THandle; const aResponse: string): Boolean;
 var
   lBytes: TBytes;
   lBytesWritten: DWORD;
+  lError: DWORD;
   lOverlapped: TOverlapped;
 begin
   lBytes := TEncoding.UTF8.GetBytes(aResponse + #10);
@@ -413,11 +656,27 @@ begin
   NotifyTestHook(ptBeforeWrite);
 {$ENDIF}
   PrepareOverlapped(lOverlapped);
-  if not WriteFile(aPipe, lBytes[0], DWORD(Length(lBytes)), lBytesWritten, @lOverlapped) and
-    not CompletePendingIo(aPipe, lOverlapped, lBytesWritten) then
+  if not WriteFile(aPipe, lBytes[0], DWORD(Length(lBytes)), lBytesWritten, @lOverlapped) then
   begin
-    RaiseLastOSError;
+{$IFDEF DEBUG}
+    if GetLastError = ERROR_IO_PENDING then
+    begin
+      NotifyTestHook(ptWritePending);
+      SetLastError(ERROR_IO_PENDING);
+    end;
+{$ENDIF}
+    if not CompletePendingIo(aPipe, lOverlapped, lBytesWritten, cConnectedIoDeadlineMs) then
+    begin
+      lError := GetLastError;
+      if (lError = ERROR_BROKEN_PIPE) or (lError = ERROR_NO_DATA) or (lError = ERROR_OPERATION_ABORTED) or
+        (lError = ERROR_TIMEOUT) then
+      begin
+        Exit(False);
+      end;
+      RaiseLastOSError(lError);
+    end;
   end;
+  Result := lBytesWritten = DWORD(Length(lBytes));
 end;
 
 class function TAccessibilityAgentBridgePipeServer.DefaultPipeName: string;
@@ -429,11 +688,11 @@ class function TAccessibilityAgentBridgePipeServer.PipeName: string;
 begin
   TMonitor.Enter(gPipeServerLock);
   try
-    if gPipeServerThread = nil then
+    if gPipeInstances = nil then
     begin
       Exit('');
     end;
-    Result := gPipeServerThread.PipeName;
+    Result := gPipeInstances.Name;
   finally
     TMonitor.Exit(gPipeServerLock);
   end;
@@ -461,7 +720,7 @@ class function TAccessibilityAgentBridgePipeServer.Running: Boolean;
 begin
   TMonitor.Enter(gPipeServerLock);
   try
-    Result := (gPipeServerThread <> nil) and not gPipeServerThread.Finished;
+    Result := (gPipeInstances <> nil) and gPipeInstances.Running;
   finally
     TMonitor.Exit(gPipeServerLock);
   end;
@@ -470,71 +729,39 @@ end;
 class procedure TAccessibilityAgentBridgePipeServer.Start(const aPipeName: string);
 var
   lPipeName: string;
-  lThread: TAccessibilityAgentBridgePipeServerThread;
 begin
   lPipeName := NormalizePipeName(aPipeName);
   TMonitor.Enter(gPipeServerLock);
   try
-    if (gPipeServerThread <> nil) and not gPipeServerThread.Finished then
+    if (gPipeInstances <> nil) and gPipeInstances.Running then
     begin
-      if SameText(gPipeServerThread.PipeName, lPipeName) then
+      if not SameText(gPipeInstances.Name, lPipeName) then
+      begin
+        raise EInvalidOperation.CreateFmt('Agent bridge pipe server is already running as "%s".',
+          [gPipeInstances.Name]);
+      end;
+      if gPipeInstances.AllWorkersRunning then
       begin
         Exit;
       end;
-      raise Exception.CreateFmt('Agent bridge pipe server is already running as "%s".',
-        [gPipeServerThread.PipeName]);
+      // Reclaim the name with first-instance protection when rebuilding a degraded pool.
     end;
-
-    FreeAndNil(gPipeServerThread);
-    lThread := TAccessibilityAgentBridgePipeServerThread.Create(lPipeName);
-    try
-      gPipeServerThread := lThread;
-      lThread.Start;
-      if not lThread.WaitUntilReady(cReadyTimeoutMs) then
-      begin
-        gPipeServerThread := nil;
-        lThread.StopAndWait;
-        raise Exception.Create('Timed out while starting agent bridge pipe server.');
-      end;
-
-      if lThread.ReadyError <> '' then
-      begin
-        gPipeServerThread := nil;
-        lThread.StopAndWait;
-        raise Exception.Create('Could not start agent bridge pipe server: ' + lThread.ReadyError);
-      end;
-    except
-      if gPipeServerThread = lThread then
-      begin
-        gPipeServerThread := nil;
-      end;
-      lThread.Free;
-      raise;
-    end;
+    FreeAndNil(gPipeInstances);
+    gPipeInstances := TAgentBridgePipeInstances.Create(lPipeName);
   finally
     TMonitor.Exit(gPipeServerLock);
   end;
 end;
 
 class procedure TAccessibilityAgentBridgePipeServer.Stop;
-var
-  lThread: TAccessibilityAgentBridgePipeServerThread;
 begin
   TMonitor.Enter(gPipeServerLock);
   try
-    lThread := gPipeServerThread;
-    gPipeServerThread := nil;
+    // Keep Start serialized until every instance has closed the old name.
+    FreeAndNil(gPipeInstances);
   finally
     TMonitor.Exit(gPipeServerLock);
   end;
-
-  if lThread = nil then
-  begin
-    Exit;
-  end;
-
-  lThread.StopAndWait;
-  lThread.Free;
 end;
 
 initialization

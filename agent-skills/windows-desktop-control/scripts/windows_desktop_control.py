@@ -10,10 +10,8 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import json
-import msvcrt
 import os
 from pathlib import Path
-import queue
 import struct
 import subprocess
 import sys
@@ -28,6 +26,7 @@ PIPE_PREFIX = "\\\\.\\pipe\\"
 ERROR_PIPE_BUSY = 231
 PIPE_SHARE_READ_WRITE = 3
 AUTO_BRIDGE_PROBE_TIMEOUT_MS = 5
+AUTO_BRIDGE_RESPONSE_TIMEOUT_MS = 250
 AUTO_SEMANTIC_BRIDGE_PROBE_TIMEOUT_MS = 75
 BRIDGE_PROTOCOL_VERSION = 2
 BRIDGE_OPERATION_POLL_SECONDS = 0.05
@@ -625,62 +624,98 @@ def wait_named_pipe_before_deadline(path: str, deadline: float) -> bool:
     return False
 
 
-def open_named_pipe_descriptor(path: str, flags: int) -> int:
-    # The native open preserves winerror. The CRT file open loses ERROR_PIPE_BUSY.
-    handle = _winapi.CreateFile(
-        path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, PIPE_SHARE_READ_WRITE,
-        0, _winapi.OPEN_EXISTING, 0, 0,
-    )
-    try:
-        return msvcrt.open_osfhandle(handle, flags)
-    except OSError:
-        _winapi.CloseHandle(handle)
-        raise
-
-
-def open_bridge_pipe(path: str, timeout_ms: int):
-    deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
+@contextmanager
+def open_bridge_pipe(path: str, deadline: float):
     while wait_named_pipe_before_deadline(path, deadline):
         try:
-            return open(path, "r+b", buffering=0, opener=open_named_pipe_descriptor)
+            pipe = _winapi.CreateFile(
+                path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, PIPE_SHARE_READ_WRITE,
+                0, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, 0,
+            )
         except OSError as exc:
-            if getattr(exc, "winerror", None) != ERROR_PIPE_BUSY:
+            if exc.winerror != ERROR_PIPE_BUSY:
                 raise
+            continue
+        try:
+            yield pipe
+        finally:
+            _winapi.CloseHandle(pipe)
+        return
     raise RuntimeError(f"Named pipe is not available: {path}")
 
 
-def read_line(handle) -> str:
-    line = handle.readline()
-    if not line:
-        raise RuntimeError("Pipe closed before a response line was received.")
-    if not line.endswith(b"\n"):
-        raise RuntimeError("Pipe closed before a complete response line was received.")
+def complete_bridge_io(operation, status: int, deadline: float) -> int:
+    if status == _winapi.ERROR_IO_PENDING:
+        try:
+            wait = _winapi.WaitForSingleObject(operation.event, bridge_remaining_timeout_ms(deadline))
+            if wait == _winapi.WAIT_TIMEOUT:
+                raise TimeoutError("Bridge request exceeded its deadline waiting for pipe I/O.")
+            if wait != _winapi.WAIT_OBJECT_0:
+                raise ctypes.WinError()
+        except BaseException:
+            # Drain cancellation before releasing the operation buffer or the pipe.
+            try:
+                operation.cancel()
+            finally:
+                operation.GetOverlappedResult(True)
+            raise
+    count, status = operation.GetOverlappedResult(False)
+    if status:
+        raise ctypes.WinError(status)
+    return count
+
+
+def read_bridge_line(pipe: int, deadline: float) -> str:
+    line = bytearray()
+    while not line.endswith(b"\n"):
+        bridge_remaining_timeout_ms(deadline)
+        try:
+            operation, status = _winapi.ReadFile(pipe, 65536, overlapped=True)
+            count = complete_bridge_io(operation, status, deadline)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != _winapi.ERROR_BROKEN_PIPE:
+                raise
+            count = 0
+        if not count:
+            if line:
+                raise RuntimeError("Pipe closed before a complete response line was received.")
+            raise RuntimeError("Pipe closed before a response line was received.")
+        line.extend(operation.getbuffer())
     return line.rstrip(b"\r\n").decode("utf-8")
 
 
-def bridge_request(pipe_name: str, request_text: str, timeout_ms: int) -> dict[str, object]:
+def bridge_request_many(
+    pipe_name: str, request_texts: list[str], timeout_ms: int, *, connect_timeout_ms: int | None = None
+) -> list[dict[str, object]]:
     path = normalize_pipe_path(pipe_name)
-    with open_bridge_pipe(path, timeout_ms) as pipe:
-        pipe.write(request_text.encode("utf-8") + b"\n")
-        response = read_line(pipe)
-    try:
-        return json.loads(response)
-    except json.JSONDecodeError:
-        return {"ok": False, "raw": response, "message": "Response was not JSON."}
-
-
-def bridge_request_many(pipe_name: str, request_texts: list[str], timeout_ms: int) -> list[dict[str, object]]:
-    path = normalize_pipe_path(pipe_name)
+    started = time.monotonic()
+    deadline = started + max(1, timeout_ms) / 1000.0
+    connect_deadline = deadline
+    if connect_timeout_ms is not None:
+        connect_deadline = min(deadline, started + max(1, connect_timeout_ms) / 1000.0)
     results: list[dict[str, object]] = []
-    with open_bridge_pipe(path, timeout_ms) as pipe:
+    with open_bridge_pipe(path, connect_deadline) as pipe:
+        if connect_timeout_ms is not None:
+            # A busy server replies immediately. An idle server needs time to capture and send the map.
+            deadline = time.monotonic() + max(1, timeout_ms) / 1000.0
         for request_text in request_texts:
-            pipe.write(request_text.encode("utf-8") + b"\n")
-            response = read_line(pipe)
+            data = request_text.encode("utf-8") + b"\n"
+            bridge_remaining_timeout_ms(deadline)
+            operation, status = _winapi.WriteFile(pipe, data, overlapped=True)
+            if complete_bridge_io(operation, status, deadline) != len(data):
+                raise RuntimeError("Pipe closed before the complete request was sent.")
+            response = read_bridge_line(pipe, deadline)
             try:
                 results.append(json.loads(response))
             except json.JSONDecodeError:
                 results.append({"ok": False, "raw": response, "message": "Response was not JSON."})
     return results
+
+
+def bridge_request(
+    pipe_name: str, request_text: str, timeout_ms: int, *, connect_timeout_ms: int | None = None
+) -> dict[str, object]:
+    return bridge_request_many(pipe_name, [request_text], timeout_ms, connect_timeout_ms=connect_timeout_ms)[0]
 
 
 def command_bridge_request(args: argparse.Namespace) -> int:
@@ -1110,25 +1145,7 @@ def filter_and_project(items: list[dict[str, object]], args: argparse.Namespace)
 
 
 def bridge_request_bounded(pipe_name: str, request_text: str, timeout_ms: int) -> dict[str, object]:
-    results: queue.Queue[tuple[dict[str, object] | None, BaseException | None]] = queue.Queue(maxsize=1)
-
-    def run_request() -> None:
-        try:
-            results.put((bridge_request(pipe_name, request_text, timeout_ms), None))
-        except BaseException as exc:  # noqa: BLE001 - passed back to the controlling CLI thread
-            results.put((None, exc))
-
-    thread = threading.Thread(target=run_request, daemon=True)
-    thread.start()
-    thread.join(max(1, timeout_ms) / 1000.0)
-    if thread.is_alive():
-        raise TimeoutError(f"Bridge request exceeded the remaining {timeout_ms} ms deadline.")
-    result, error = results.get_nowait()
-    if error is not None:
-        raise error
-    if result is None:
-        raise RuntimeError("Bridge request returned no result.")
-    return result
+    return bridge_request(pipe_name, request_text, timeout_ms)
 
 
 def build_bridge_target(args: argparse.Namespace) -> dict[str, object]:
@@ -1899,12 +1916,16 @@ def command_fast_map(args: argparse.Namespace) -> int:
 
     if bridge_pipe_name:
         try:
-            bridge_timeout_ms = (
-                min(args.timeout_ms, AUTO_BRIDGE_PROBE_TIMEOUT_MS)
-                if auto_bridge_probe
-                else args.timeout_ms
-            )
-            result = bridge_request(bridge_pipe_name, build_fast_map_bridge_request(bridge_args), bridge_timeout_ms)
+            request = build_fast_map_bridge_request(bridge_args)
+            if auto_bridge_probe:
+                response_timeout_ms = min(
+                    args.timeout_ms, getattr(args, "bridge_response_timeout_ms", AUTO_BRIDGE_RESPONSE_TIMEOUT_MS)
+                )
+                result = bridge_request(
+                    bridge_pipe_name, request, response_timeout_ms, connect_timeout_ms=AUTO_BRIDGE_PROBE_TIMEOUT_MS
+                )
+            else:
+                result = bridge_request(bridge_pipe_name, request, args.timeout_ms)
             if result.get("ok") is not False:
                 result = dict(result)
                 if "elapsedMs" in result:
@@ -3222,6 +3243,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-children", type=int, default=200)
     p.add_argument("--detail", choices=["geometry", "full"], default="geometry")
     p.add_argument("--timeout-ms", type=int, default=5000)
+    p.add_argument(
+        "--bridge-response-timeout-ms",
+        type=int,
+        default=AUTO_BRIDGE_RESPONSE_TIMEOUT_MS,
+        help="Automatic bridge request and reply budget after connecting (default: %(default)s ms)",
+    )
     p.set_defaults(func=command_fast_map)
 
     p = sub.add_parser("fast-semantic-map")

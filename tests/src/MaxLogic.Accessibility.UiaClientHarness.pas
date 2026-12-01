@@ -3,18 +3,26 @@ unit MaxLogic.Accessibility.UiaClientHarness;
 interface
 
 uses
-  System.Classes,
+  System.Classes, System.SysUtils,
   Winapi.ActiveX, Winapi.Windows,
   MaxLogic.Accessibility.UIAutomationCore;
 
 type
   TUiaClientAction = reference to procedure(const aClient: IUnknown);
+  TUiaClientFailure = reference to function(const aStage: string; aError: Exception): Boolean;
 
 function InvokeDispatchWindow: HWND;
 procedure DispatchPostedInvokes;
 function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
 procedure JoinUiaClient(aThread: TThread);
-function StartUiaClient(const aAction: TUiaClientAction): TThread;
+function StartUiaClient(const aAction: TUiaClientAction; const aOnFailure: TUiaClientFailure = nil): TThread;
+function StartUiaChild(const aArguments, aDescription: string): THandle;
+function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
+procedure SignalUiaChildProbeReady;
+procedure RequireDiagnosticsFlush(const aMessage: string = 'Diagnostics did not become idle.');
+procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
+procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
+procedure StopUiaChild(aProcess: THandle; const aDescription: string);
 function UiaElementFromHandle(const aClient: IUnknown; aWindow: HWND; out aElement: IUnknown): HRESULT;
 function UiaGetFocusedElement(const aClient: IUnknown; out aElement: IUnknown): HRESULT;
 function UiaCompareElements(const aClient, aFirst, aSecond: IUnknown; out aSame: BOOL): HRESULT;
@@ -28,15 +36,18 @@ function UiaPreviousSibling(const aWalker, aElement: IUnknown; out aSibling: IUn
 function UiaFirstChild(const aWalker, aElement: IUnknown; out aChild: IUnknown): HRESULT;
 function UiaNextSibling(const aWalker, aElement: IUnknown; out aSibling: IUnknown): HRESULT;
 function UiaCurrentGridRowCount(const aPattern: IUnknown; out aCount: Integer): HRESULT;
+function UiaAddEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+function UiaRemoveEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 
 implementation
 
 uses
-  System.SysUtils,
   System.Win.ComObj,
-  Winapi.Messages;
+  Winapi.Messages,
+  DUnitX.CommandLine.Options, DUnitX.TestFramework,
+  MaxLogic.Accessibility.Diagnostics;
 
 const
   cUiAutomation8: TGUID = '{E22AD333-B25F-460C-83D0-0581107395C9}';
@@ -44,9 +55,17 @@ const
   cIidUiAutomationGridPattern: TGUID = '{414C3CDC-856B-4F5B-8538-3131C6302550}';
   cTreeScopeSubtree = 7;
   cJoinTimeoutMs = 15000;
+  cChildProbeTimeoutMs = 30000;
   cMwmoInputAvailable = $0004;
+  // Windows SDK processthreadsapi.h. The Delphi 12 RTL exposes the attribute functions only.
+  cProcThreadAttributeHandleList = $00020002;
 
 type
+  TChildStartupInfoEx = record
+    StartupInfo: TStartupInfo;
+    AttributeList: PProcThreadAttributeList;
+  end;
+
   // Windows SDK 10.0.26100.0 UIAutomationClient.h. Reserved slots are never called.
   PAutomationClient = ^PAutomation5Vtable;
   PAutomation5Vtable = ^TAutomation5Vtable;
@@ -59,7 +78,11 @@ type
     GetFocusedElement: function(aSelf: Pointer; var aElement: IUnknown): HRESULT; stdcall;
     BeforeRawViewWalker: array[9..15] of Pointer;
     RawViewWalker: function(aSelf: Pointer; var aWalker: IUnknown): HRESULT; stdcall;
-    BeforeAddNotificationHandler: array[17..67] of Pointer;
+    BeforeAddEventHandler: array[17..31] of Pointer;
+    AddEventHandler: function(aSelf: Pointer; aId: EVENTID; aElement: Pointer; aScope: Integer;
+      aCacheRequest, aHandler: Pointer): HRESULT; stdcall;
+    RemoveEventHandler: function(aSelf: Pointer; aId: EVENTID; aElement, aHandler: Pointer): HRESULT; stdcall;
+    BeforeAddNotificationHandler: array[34..67] of Pointer;
     AddNotificationHandler: function(aSelf, aElement: Pointer; aScope: Integer;
       aCacheRequest, aHandler: Pointer): HRESULT; stdcall;
     RemoveNotificationHandler: function(aSelf, aElement, aHandler: Pointer): HRESULT; stdcall;
@@ -94,6 +117,17 @@ type
     GetCurrentRowCount: function(aSelf: Pointer; out aCount: Integer): HRESULT; stdcall;
   end;
 
+var
+  gChildProbeReadyEvent: string;
+
+procedure RequireDiagnosticsFlush(const aMessage: string);
+begin
+  if not TAccessibilityDiagnosticsInternals.FlushLog(5000) then
+  begin
+    Assert.Fail(aMessage + ' ' + TAccessibilityDiagnosticsInternals.DescribeLogWriterState);
+  end;
+end;
+
 function InvokeDispatchWindow: HWND;
 begin
   Result := 0;
@@ -114,50 +148,256 @@ begin
   end;
 end;
 
-function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
+function WaitForUiaHandles(aHandle, aOtherHandle: THandle; aDeadline: UInt64): DWORD;
 var
-  lDeadline: UInt64;
+  lHandleCount: DWORD;
+  lHandles: array[0..1] of THandle;
   lMsg: TMsg;
   lNow: UInt64;
   lQuit: Boolean;
   lQuitCode: Integer;
+  lWaitResult: DWORD;
 begin
-  lDeadline := GetTickCount64 + aTimeoutMs;
+  lHandles[0] := aHandle;
+  lHandles[1] := aOtherHandle;
+  lHandleCount := 1;
+  if aOtherHandle <> 0 then
+  begin
+    Inc(lHandleCount);
+  end;
+
   lQuit := False;
   lQuitCode := 0;
   try
-    lNow := GetTickCount64;
-    while lNow < lDeadline do
-    begin
-      case MsgWaitForMultipleObjectsEx(1, aHandle, DWORD(lDeadline - lNow), QS_ALLINPUT, cMwmoInputAvailable) of
-        WAIT_OBJECT_0:
-          Exit(True);
-        WAIT_TIMEOUT:
-          Break;
-        WAIT_OBJECT_0 + 1:
-          if PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) then
-          begin
-            if lMsg.message = WM_QUIT then
-            begin
-              lQuit := True;
-              lQuitCode := Integer(lMsg.wParam);
-            end else begin
-              TranslateMessage(lMsg);
-              DispatchMessage(lMsg);
-            end;
-          end;
-      else
-        RaiseLastOSError;
-      end;
+    repeat
       lNow := GetTickCount64;
+      if lNow >= aDeadline then
+      begin
+        // Check once more without pumping after the deadline.
+        lWaitResult := WaitForMultipleObjects(lHandleCount, @lHandles, False, 0);
+        Break;
+      end;
+
+      lWaitResult := MsgWaitForMultipleObjectsEx(lHandleCount, lHandles, DWORD(aDeadline - lNow),
+        QS_ALLINPUT, cMwmoInputAvailable);
+      if lWaitResult <> WAIT_OBJECT_0 + lHandleCount then
+      begin
+        Break;
+      end;
+      if PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) then
+      begin
+        if lMsg.message = WM_QUIT then
+        begin
+          lQuit := True;
+          lQuitCode := Integer(lMsg.wParam);
+        end else begin
+          TranslateMessage(lMsg);
+          DispatchMessage(lMsg);
+        end;
+      end;
+    until False;
+    if lWaitResult = WAIT_FAILED then
+    begin
+      RaiseLastOSError;
     end;
-    Result := False;
+    Result := lWaitResult;
   finally
     if lQuit then
     begin
       PostQuitMessage(lQuitCode);
     end;
   end;
+end;
+
+function WaitForUiaSignal(aHandle: THandle; aTimeoutMs: DWORD): Boolean;
+begin
+  Result := WaitForUiaHandles(aHandle, 0, GetTickCount64 + aTimeoutMs) = WAIT_OBJECT_0;
+end;
+
+function StartUiaChild(const aArguments, aDescription: string): THandle;
+var
+  lAttributeBytes: NativeUInt;
+  lCommandLine: string;
+  lExe: string;
+  lNull: THandle;
+  lProcess: TProcessInformation;
+  lStartup: TChildStartupInfoEx;
+begin
+  lExe := ParamStr(0);
+  lCommandLine := '"' + lExe + '" ' + aArguments;
+  UniqueString(lCommandLine);
+  lNull := CreateFile('NUL', GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE, nil,
+    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if lNull = INVALID_HANDLE_VALUE then
+  begin
+    raise EOSError.CreateFmt('Could not prepare standard handles for the %s (Win32 error %d).',
+      [aDescription, GetLastError]);
+  end;
+  try
+    // A detached console executable still needs valid handles for the DUnitX console logger.
+    if not SetHandleInformation(lNull, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) then
+    begin
+      raise EOSError.CreateFmt('Could not make standard handles inheritable for the %s (Win32 error %d).',
+        [aDescription, GetLastError]);
+    end;
+    lStartup := Default(TChildStartupInfoEx);
+    lAttributeBytes := 0;
+    InitializeProcThreadAttributeList(PProcThreadAttributeList(nil), 1, 0, lAttributeBytes);
+    if lAttributeBytes = 0 then
+    begin
+      RaiseLastOSError;
+    end;
+    GetMem(lStartup.AttributeList, lAttributeBytes);
+    try
+      if not InitializeProcThreadAttributeList(lStartup.AttributeList, 1, 0, lAttributeBytes) then
+      begin
+        RaiseLastOSError;
+      end;
+      try
+        if not UpdateProcThreadAttribute(lStartup.AttributeList, 0, cProcThreadAttributeHandleList,
+          @lNull, SizeOf(lNull), nil, PNativeUInt(nil)^) then
+        begin
+          RaiseLastOSError;
+        end;
+        lStartup.StartupInfo.cb := SizeOf(lStartup);
+        lStartup.StartupInfo.dwFlags := STARTF_USESTDHANDLES;
+        lStartup.StartupInfo.hStdInput := lNull;
+        lStartup.StartupInfo.hStdOutput := lNull;
+        lStartup.StartupInfo.hStdError := lNull;
+        if not CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, True,
+          DETACHED_PROCESS or EXTENDED_STARTUPINFO_PRESENT, nil, nil, lStartup.StartupInfo, lProcess) then
+        begin
+          raise EOSError.CreateFmt('Could not start the %s (Win32 error %d).', [aDescription, GetLastError]);
+        end;
+      finally
+        DeleteProcThreadAttributeList(lStartup.AttributeList);
+      end;
+    finally
+      FreeMem(lStartup.AttributeList);
+    end;
+  finally
+    CloseHandle(lNull);
+  end;
+  CloseHandle(lProcess.hThread);
+  Result := lProcess.hProcess;
+end;
+
+function UiaChildExitCode(aProcess: THandle): DWORD;
+begin
+  if not GetExitCodeProcess(aProcess, Result) then
+  begin
+    RaiseLastOSError;
+  end;
+end;
+
+procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
+begin
+  case WaitForUiaHandles(aReady, aProcess, aDeadline) of
+    WAIT_OBJECT_0:
+      Exit;
+    WAIT_OBJECT_0 + 1:
+      raise EInvalidOperation.CreateFmt('The %s exited before readiness (exit code 0x%.8x).',
+        [aDescription, UiaChildExitCode(aProcess)]);
+  else
+    raise EInvalidOperation.CreateFmt('The %s timed out waiting for readiness.', [aDescription]);
+  end;
+end;
+
+function WaitForUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string): DWORD;
+begin
+  if WaitForUiaHandles(aProcess, 0, aDeadline) <> WAIT_OBJECT_0 then
+  begin
+    raise EInvalidOperation.CreateFmt('%s timed out.', [aStep]);
+  end;
+  Result := UiaChildExitCode(aProcess);
+end;
+
+procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
+var
+  lExitCode: DWORD;
+begin
+  lExitCode := WaitForUiaChildExit(aProcess, aDeadline, aStep);
+  if lExitCode <> 0 then
+  begin
+    raise EInvalidOperation.CreateFmt('%s failed (exit code 0x%.8x).', [aStep, lExitCode]);
+  end;
+end;
+
+procedure StopUiaChild(aProcess: THandle; const aDescription: string);
+begin
+  try
+    if WaitForSingleObject(aProcess, 0) = WAIT_TIMEOUT then
+    begin
+      // The process can exit between the state check and the termination request.
+      TerminateProcess(aProcess, 1);
+      if not WaitForUiaSignal(aProcess, 5000) then
+      begin
+        raise EInvalidOperation.CreateFmt('The %s did not exit after termination.', [aDescription]);
+      end;
+    end;
+  finally
+    CloseHandle(aProcess);
+  end;
+end;
+
+function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
+var
+  lId: TGUID;
+  lName: string;
+  lProcess: THandle;
+  lReady: THandle;
+  lDeadline: UInt64;
+begin
+  OleCheck(CreateGUID(lId));
+  lName := 'Local\MaxLogic.Accessibility.ChildProbe.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, PChar(lName));
+  if lReady = 0 then
+  begin
+    RaiseLastOSError;
+  end;
+  try
+    lProcess := StartUiaChild(aArguments + ' --probe-ready:' + lName, aDescription);
+    try
+      lDeadline := GetTickCount64 + cChildProbeTimeoutMs;
+      RequireUiaChildReady(lProcess, lReady, lDeadline, aDescription);
+      Result := WaitForUiaChildExit(lProcess, lDeadline, 'The ' + aDescription + ' exit wait');
+    finally
+      StopUiaChild(lProcess, aDescription);
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+end;
+
+procedure SignalUiaChildProbeReady;
+var
+  lReady: THandle;
+begin
+  if gChildProbeReadyEvent <> '' then
+  begin
+    lReady := OpenEvent(EVENT_MODIFY_STATE, False, PChar(gChildProbeReadyEvent));
+    if lReady = 0 then
+    begin
+      RaiseLastOSError;
+    end;
+    try
+      if not SetEvent(lReady) then
+      begin
+        RaiseLastOSError;
+      end;
+    finally
+      CloseHandle(lReady);
+    end;
+  end;
+end;
+
+procedure RegisterProbeReadyOption;
+begin
+  TOptionsRegistry.RegisterOption<string>('probe-ready', '',
+    procedure(aName: string)
+    begin
+      gChildProbeReadyEvent := aName;
+    end);
 end;
 
 procedure JoinUiaClient(aThread: TThread);
@@ -189,20 +429,34 @@ begin
   end;
 end;
 
-function StartUiaClient(const aAction: TUiaClientAction): TThread;
+function StartUiaClient(const aAction: TUiaClientAction; const aOnFailure: TUiaClientFailure): TThread;
 begin
   Result := TThread.CreateAnonymousThread(
     procedure
     var
       lClient: IUnknown;
+      lStage: string;
     begin
-      OleCheck(CoInitializeEx(nil, COINIT_MULTITHREADED));
+      lStage := 'CoInitializeEx';
       try
-        OleCheck(CoCreateInstance(cUiAutomation8, nil, CLSCTX_INPROC_SERVER, cIidUiAutomation5, lClient));
-        aAction(lClient);
-      finally
-        lClient := nil;
-        CoUninitialize;
+        OleCheck(CoInitializeEx(nil, COINIT_MULTITHREADED));
+        try
+          lStage := 'CoCreateInstance';
+          OleCheck(CoCreateInstance(cUiAutomation8, nil, CLSCTX_INPROC_SERVER, cIidUiAutomation5, lClient));
+          lStage := 'UI Automation client action';
+          aAction(lClient);
+        finally
+          lClient := nil;
+          CoUninitialize;
+        end;
+      except
+        on lError: Exception do
+        begin
+          if not Assigned(aOnFailure) or not aOnFailure(lStage, lError) then
+          begin
+            raise;
+          end;
+        end;
       end;
     end);
   Result.FreeOnTerminate := False;
@@ -327,6 +581,22 @@ begin
   end;
 end;
 
+function UiaAddEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+var
+  lClient: PAutomationClient;
+begin
+  lClient := PAutomationClient(Pointer(aClient));
+  Result := lClient^^.AddEventHandler(lClient, aId, Pointer(aElement), cTreeScopeSubtree, nil, Pointer(aHandler));
+end;
+
+function UiaRemoveEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
+var
+  lClient: PAutomationClient;
+begin
+  lClient := PAutomationClient(Pointer(aClient));
+  Result := lClient^^.RemoveEventHandler(lClient, aId, Pointer(aElement), Pointer(aHandler));
+end;
+
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 var
   lClient: PAutomationClient;
@@ -342,5 +612,8 @@ begin
   lClient := PAutomationClient(Pointer(aClient));
   Result := lClient^^.RemoveNotificationHandler(lClient, Pointer(aElement), Pointer(aHandler));
 end;
+
+initialization
+  RegisterProbeReadyOption;
 
 end.

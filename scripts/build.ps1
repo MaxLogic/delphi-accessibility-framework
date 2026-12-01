@@ -24,6 +24,7 @@ if (-not (Test-Path -LiteralPath $lDakExe -PathType Leaf)) {
 $lProjects = @(
     Join-Path $lRepoRoot 'projects\MaxLogicAccessibilityFrameworkSmoke.dproj'
     Join-Path $lRepoRoot 'tests\MaxLogicAccessibilityFramework.Tests.dproj'
+    Join-Path $lRepoRoot 'tests\MaxLogicAccessibilityFramework.NoTmsAdapter.Tests.dproj'
 )
 
 foreach ($lProject in $lProjects) {

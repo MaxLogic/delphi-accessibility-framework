@@ -4,7 +4,7 @@ interface
 
 uses
   System.Classes, System.Generics.Collections, Winapi.Windows, Vcl.Controls, Vcl.Forms,
-  MaxLogic.Accessibility.ProviderCore;
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore;
 
 type
   TAccessibilityHintController = class(TComponent)
@@ -81,20 +81,26 @@ type
     class procedure ReleaseRetainedControlHooks; static;
   end;
 
+function CreateFormNotificationSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi): IRawElementProviderSimple;
+function CreateFormLiveRegionSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi; const aText: string;
+  aLiveSetting: Integer): IRawElementProviderSimple;
+
 implementation
 
 uses
-  System.SysUtils, System.Variants, Winapi.Messages, Vcl.StdActns,
+  System.SysUtils, System.Variants, Winapi.Messages, Vcl.Grids, Vcl.StdActns,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.UIAutomationCore;
+  MaxLogic.Accessibility.VclAdapters;
 
 type
   TAccessibilityHintNotificationProvider = class(TInterfacedObject, IRawElementProviderSimple)
   private
     fApi: IAccessibilityUiaApi;
     fHwnd: HWND;
+    fLiveSetting: Integer;
+    fText: string;
   public
-    constructor Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi);
+    constructor Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi; const aText: string; aLiveSetting: Integer);
     function Get_ProviderOptions(out aRetVal: ProviderOptions): HResult; stdcall;
     function GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult; stdcall;
     function GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult; stdcall;
@@ -289,11 +295,25 @@ begin
   end;
 end;
 
-constructor TAccessibilityHintNotificationProvider.Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi);
+function CreateFormNotificationSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi): IRawElementProviderSimple;
+begin
+  Result := TAccessibilityHintNotificationProvider.Create(aHwnd, aApi, '', 0);
+end;
+
+function CreateFormLiveRegionSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi; const aText: string;
+  aLiveSetting: Integer): IRawElementProviderSimple;
+begin
+  Result := TAccessibilityHintNotificationProvider.Create(aHwnd, aApi, aText, aLiveSetting);
+end;
+
+constructor TAccessibilityHintNotificationProvider.Create(aHwnd: HWND; const aApi: IAccessibilityUiaApi;
+  const aText: string; aLiveSetting: Integer);
 begin
   inherited Create;
   fHwnd := aHwnd;
   fApi := aApi;
+  fText := aText;
+  fLiveSetting := aLiveSetting;
 end;
 
 function TAccessibilityHintNotificationProvider.Get_ProviderOptions(out aRetVal: ProviderOptions): HResult;
@@ -331,9 +351,19 @@ begin
   try
     TAccessibilityDiagnostics.CheckProviderThread('GetPropertyValue');
     aRetVal := Unassigned;
-    if aPropertyId = UIA_NativeWindowHandlePropertyId then
-    begin
-      aRetVal := LongInt(fHwnd);
+    case aPropertyId of
+      UIA_NativeWindowHandlePropertyId:
+        aRetVal := LongInt(fHwnd);
+      UIA_NamePropertyId:
+        if fLiveSetting <> 0 then
+        begin
+          aRetVal := fText;
+        end;
+      UIA_LiveSettingPropertyId:
+        if fLiveSetting <> 0 then
+        begin
+          aRetVal := fLiveSetting;
+        end;
     end;
     Result := S_OK;
   except
@@ -764,6 +794,16 @@ begin
 
     if fPassive then
     begin
+      Exit;
+    end;
+
+    // TMS can put cell text in HintStr before VCL calls this event.
+    if aCanShow and (aHintStr <> '') and not TAccessibilityEditProtection.ProcessAllowsReadback and
+      (aHintInfo.HintControl is TStringGrid) and
+      TAccessibilityGridText.HintCellIsMasked(aHintInfo.HintControl as TStringGrid, aHintInfo.CursorPos) then
+    begin
+      ClearShownHint;
+      ClearPendingBalloonFollowUp;
       Exit;
     end;
 
@@ -1271,7 +1311,7 @@ begin
   begin
     // UIA can resolve the sender through the HWND host. The form's existing
     // fragment tree and the HWND's WM_GETOBJECT handlers keep their routing.
-    lSender := TAccessibilityHintNotificationProvider.Create(aHwnd, fApi);
+    lSender := CreateFormNotificationSender(aHwnd, fApi);
     if not TAccessibilityProviderEvents.RaiseNotification(lSender, NotificationKind_Other,
       NotificationProcessing_MostRecent, aText, aActivityId, fApi) then
     begin

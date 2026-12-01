@@ -59,6 +59,18 @@ type
     [Test]
     [Category('Scanner,A11y190')]
     procedure NativeEditStyleMasksARetainedWrapperName;
+    [Test]
+    [Category('Scanner,FinalFollowups')]
+    procedure ContainerWindowIsNotQueriedForPasswordChar;
+    [Test]
+    [Category('Scanner,A11Y209')]
+    procedure NameAuditReportsMissingAmbiguousFallbackAndProtectedControls;
+    [Test]
+    [Category('Scanner,A11Y209')]
+    procedure NameAuditRespectsItsControlLimit;
+    [Test]
+    [Category('Scanner,A11Y209')]
+    procedure NameAuditExaminesHiddenSubtreesWithoutAllocatingHandles;
   end;
 
 implementation
@@ -85,7 +97,25 @@ type
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
   end;
 
+  TNameAuditEdit = class(TEdit)
+  private
+    fAccessibleName: string;
+    fNameReads: Integer;
+    function ReadAccessibleName: string;
+  public
+    property NameReads: Integer read fNameReads;
+  published
+    property AccessibleName: string read ReadAccessibleName write fAccessibleName;
+  end;
+
   TDerivedButton = class(TButton);
+
+  TPanelAnsweringEditMessage = class(TPanel)
+  private
+    fPasswordQueries: Integer;
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
+  end;
 
   TReusedPanel = class(TPanel)
   private
@@ -1049,6 +1079,216 @@ begin
 
     Assert.AreEqual('Reference number', lText.Name);
     Assert.AreEqual('Reference long help', lText.HelpText);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TPanelAnsweringEditMessage.WndProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = EM_GETPASSWORDCHAR then
+  begin
+    Inc(fPasswordQueries);
+    aMessage.Result := Ord('*');
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TAccessibilityScannerTests.ContainerWindowIsNotQueriedForPasswordChar;
+var
+  lForm: TForm;
+  lPanel: TPanelAnsweringEditMessage;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lPanel := TPanelAnsweringEditMessage.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Caption := 'Panel caption';
+    lPanel.HandleNeeded;
+    Assert.IsTrue(csAcceptsControls in lPanel.ControlStyle);
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel));
+    Assert.AreEqual('Panel caption', TAccessibilityTextExtractor.Extract(lPanel).Name);
+    lPanel.ControlStyle := lPanel.ControlStyle - [csAcceptsControls];
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lPanel));
+    Assert.AreEqual('Panel caption', TAccessibilityTextExtractor.Extract(lPanel).Name);
+    Assert.AreEqual(0, lPanel.fPasswordQueries);
+  finally
+    lForm.Free;
+  end;
+end;
+
+function TNameAuditEdit.ReadAccessibleName: string;
+begin
+  Inc(fNameReads);
+  Result := fAccessibleName;
+end;
+
+procedure TAccessibilityScannerTests.NameAuditReportsMissingAmbiguousFallbackAndProtectedControls;
+const
+  cProtectedText = 'Sensitive content for name audit';
+var
+  lAmbiguous: TEdit;
+  lReport: TAccessibilityNameAuditReport;
+  lExplicit: TNameAuditEdit;
+  lForm: TForm;
+  lLabel: TLabel;
+  lLabeled: TEdit;
+  lMasked: TNameAuditEdit;
+  lMissing: TEdit;
+  lNamedOnly: TEdit;
+  lPanel: TPanel;
+  lIssues: set of TAccessibilityNameAuditKind;
+
+  function AddRow: TPanel;
+  begin
+    Result := TPanel.Create(lForm);
+    Result.Parent := lForm;
+  end;
+
+  procedure AddLabel(aParent: TWinControl; const aCaption: string; aFocusControl: TWinControl);
+  begin
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := aParent;
+    lLabel.AutoSize := False;
+    lLabel.SetBounds(20, 20, 70, 22);
+    lLabel.Caption := aCaption;
+    lLabel.FocusControl := aFocusControl;
+  end;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lMissing := TEdit.Create(lForm);
+    lMissing.Parent := AddRow;
+    lNamedOnly := TEdit.Create(lForm);
+    lNamedOnly.Parent := AddRow;
+    lNamedOnly.Name := 'InputWithoutLabel';
+    lNamedOnly.Text := 'This value is not a label.';
+    lAmbiguous := TEdit.Create(lForm);
+    lPanel := AddRow;
+    lAmbiguous.Parent := lPanel;
+    lAmbiguous.Name := 'AmbiguousInput';
+    lAmbiguous.SetBounds(100, 20, 100, 22);
+    AddLabel(lPanel, 'First', nil);
+    AddLabel(lPanel, 'Second', nil);
+
+    lLabeled := TEdit.Create(lForm);
+    lPanel := AddRow;
+    lLabeled.Parent := lPanel;
+    lLabeled.Name := 'LabeledInput';
+    AddLabel(lPanel, 'Account', lLabeled);
+
+    lExplicit := TNameAuditEdit.Create(lForm);
+    lExplicit.Parent := lPanel;
+    lExplicit.Name := 'IntentionalInput';
+    lExplicit.AccessibleName := 'Intentional accessible name';
+    lMasked := TNameAuditEdit.Create(lForm);
+    lMasked.Parent := AddRow;
+    lMasked.Name := 'MaskedInput';
+    lMasked.PasswordChar := '*';
+    lMasked.AccessibleName := cProtectedText;
+    lMasked.Hint := cProtectedText;
+    lMasked.Text := cProtectedText;
+
+    lReport := TAccessibilityScanner.AuditFormNames(lForm);
+    Assert.IsFalse(lReport.Truncated);
+    Assert.AreEqual<NativeInt>(4, Length(lReport.Issues));
+    lIssues := [];
+    for var lIssue in lReport.Issues do
+    begin
+      Include(lIssues, lIssue.Kind);
+      case lIssue.Kind of
+        nakMissingName: Assert.AreEqual('', lIssue.ControlName);
+        nakFallbackName: Assert.AreEqual('InputWithoutLabel', lIssue.ControlName);
+        nakAmbiguousLabel: Assert.AreEqual('AmbiguousInput', lIssue.ControlName);
+        nakProtected: Assert.AreEqual('MaskedInput', lIssue.ControlName);
+      end;
+      Assert.IsFalse(lIssue.ControlName.Contains(cProtectedText));
+      Assert.IsFalse(lIssue.ControlClass.Contains(cProtectedText));
+      Assert.Contains(lIssue.ControlClass, 'Edit');
+    end;
+    Assert.IsTrue(lIssues = [nakMissingName, nakFallbackName, nakAmbiguousLabel, nakProtected]);
+    Assert.AreEqual(1, lExplicit.NameReads);
+    Assert.AreEqual(0, lMasked.NameReads, 'The audit must not request any name text from the masked input.');
+    Assert.IsFalse(lForm.HandleAllocated);
+    Assert.IsFalse(lPanel.HandleAllocated);
+    Assert.IsFalse(lMissing.HandleAllocated);
+    Assert.IsFalse(lNamedOnly.HandleAllocated);
+    Assert.IsFalse(lAmbiguous.HandleAllocated);
+    Assert.IsFalse(lLabeled.HandleAllocated);
+    Assert.IsFalse(lExplicit.HandleAllocated);
+    Assert.IsFalse(lMasked.HandleAllocated);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.NameAuditExaminesHiddenSubtreesWithoutAllocatingHandles;
+var
+  lForm: TForm;
+  lPanel: TPanel;
+  lLabel: TLabel;
+  lLinked: TEdit;
+  lUnlabeled: TEdit;
+  lReport: TAccessibilityNameAuditReport;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Visible := False;
+    lPanel.Parent := lForm;
+    lLinked := TEdit.Create(lForm);
+    lLinked.Parent := lPanel;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lPanel;
+    lLabel.Caption := 'Account';
+    lLabel.FocusControl := lLinked;
+    lUnlabeled := TEdit.Create(lForm);
+    lUnlabeled.Parent := lPanel;
+    lUnlabeled.Visible := False;
+    lUnlabeled.SetBounds(160, 100, 80, 24);
+
+    lReport := TAccessibilityScanner.AuditFormNames(lForm);
+    Assert.AreEqual(4, lReport.ControlsExamined);
+    Assert.IsFalse(lReport.Truncated);
+    Assert.AreEqual<NativeInt>(1, Length(lReport.Issues));
+    Assert.AreEqual(nakMissingName, lReport.Issues[0].Kind);
+    Assert.IsFalse(lForm.HandleAllocated);
+    Assert.IsFalse(lPanel.HandleAllocated);
+    Assert.IsFalse(lLinked.HandleAllocated);
+    Assert.IsFalse(lUnlabeled.HandleAllocated);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.NameAuditRespectsItsControlLimit;
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lReport: TAccessibilityNameAuditReport;
+begin
+  lForm := TForm.Create(nil);
+  try
+    for var i := 1 to 5 do
+    begin
+      lEdit := TEdit.Create(lForm);
+      lEdit.Name := 'AuditEdit' + IntToStr(i);
+      lEdit.Parent := lForm;
+    end;
+    lReport := TAccessibilityScanner.AuditFormNames(lForm, 3);
+    Assert.IsTrue(lReport.Truncated);
+    Assert.AreEqual(3, lReport.ControlsExamined);
+    Assert.AreEqual<NativeInt>(3, Length(lReport.Issues));
+    Assert.AreEqual('AuditEdit3', lReport.Issues[2].ControlName);
+
+    lReport := TAccessibilityScanner.AuditFormNames(lForm, 5);
+    Assert.IsFalse(lReport.Truncated);
+    Assert.AreEqual(5, lReport.ControlsExamined);
+    Assert.AreEqual<NativeInt>(5, Length(lReport.Issues));
+    Assert.AreEqual('AuditEdit5', lReport.Issues[4].ControlName);
+    Assert.IsFalse(lForm.HandleAllocated);
   finally
     lForm.Free;
   end;

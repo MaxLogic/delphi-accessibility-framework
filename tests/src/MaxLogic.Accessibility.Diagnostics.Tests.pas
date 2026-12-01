@@ -31,7 +31,11 @@ type
     procedure LogFileIsBoundedAndReportsDroppedRecords;
     [Test]
     [Category('A11y190BoundaryLogging')]
-    procedure BoundaryDiagnosticOmitsApplicationExceptionMessage;
+    procedure BoundaryDiagnosticLogsApplicationExceptionMessage;
+    [TestCase('Last producer signals the idle event', 'False')]
+    [TestCase('Non-signaled wait rechecks idle', 'True')]
+    [Category('Diagnostics,DiagnosticsFlushWake')]
+    procedure FlushObservesLastProducerExit(aNonSignaled: Boolean);
     [Test]
     procedure LogFileWritesRunOnBackgroundThread;
     [Test]
@@ -43,6 +47,11 @@ type
   [TestFixture]
   [Category('ListBoxPerformance')]
   TAccessibilityListBoxPerformanceTests = class
+  private
+    fCheckClickCount: Integer;
+    fClickCount: Integer;
+    procedure RecordCheckClick(aSender: TObject);
+    procedure RecordClick(aSender: TObject);
   public
     [TestCase('List box', 'False,0')]
     [TestCase('Check list box', 'True,0')]
@@ -64,11 +73,55 @@ type
     procedure ListBoxEarlyReconciliationRearmsAfterProtectedIdle(aPosted: Boolean);
     [Test]
     procedure ListBoxChangesInForwardedIdleDoNotDeferMaintenance;
+    [TestCase('Quiet burst', 'False')]
+    [TestCase('Chained idle writes Hint', 'True')]
+    [Category('A11Y217')]
+    procedure ListBoxMaintenanceWalksAtTimerAndOrdinaryIdle(aChainedIdle: Boolean);
+    [TestCase('VCL button handler', 'False')]
+    [TestCase('Unhooked window after nested idle', 'True')]
+    [Category('A11Y217')]
+    procedure ListBoxMaintenancePublishesSilentWriteAfterNestedPump(aUnhooked: Boolean);
+    [TestCase('PM_REMOVE', '1')]
+    [TestCase('PM_REMOVE with PM_NOYIELD', '3')]
+    [TestCase('PM_REMOVE with PM_QS_POSTMESSAGE', '9961473')]
+    [Category('A11Y217')]
+    procedure ListBoxMaintenanceObservesNonListQueueRemoval(aFlags: Integer);
+    [TestCase('Change selection', 'False')]
+    [TestCase('Append item', 'True')]
+    [Category('A11Y217')]
+    procedure ListBoxProgrammaticChangeArmsMaintenanceInProcessMessages(aAppend: Boolean);
+    [Test]
+    [Category('A11Y217')]
+    procedure ListBoxUiaSelectionSkipsFollowingIdleWalk;
+    [Test]
+    [Category('A11Y217')]
+    procedure ListBoxOrdinaryIdleDiscardsStaleNestedProtection;
     [TestCase('Free only', 'False')]
     [TestCase('Uninstall then free', 'True')]
     procedure ListBoxMaintenanceIsSafeAfterFormDestruction(aUninstallFirst: Boolean);
     [Test]
     procedure CheckListBoxRapidFocusMovementUsesNativeHwndSpeechPath;
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListBoxFragmentsExposeLiveStateOutsideNativeNavigation;
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListBoxSpacePublishesOnlyTheChangedFragmentState;
+    [Category('ListBoxPerformance,A11Y201')]
+    [TestCase('Single selection', 'False,False')]
+    [TestCase('Multiple selection', 'True,False')]
+    [TestCase('Extended selection', 'True,True')]
+    procedure CheckListTogglePreservesSelection(aMultiSelect, aExtendedSelect: Boolean);
+    [Test]
+    [Category('ListBoxPerformance,A11Y201')]
+    procedure CheckListItemEnabledAgreesWithToggle;
+    [Category('ListBoxPerformance,A11Y201')]
+    [TestCase('Delete the retained item', 'delete')]
+    [TestCase('Insert an equal caption before the item', 'insert')]
+    [TestCase('Move the item', 'move')]
+    [TestCase('Clear and refill with equal captions', 'clear')]
+    [TestCase('Sort the list', 'sort')]
+    procedure CheckListOldToggleCannotAddressAnotherItem(const aMutation: string);
     [Test]
     procedure ListBoxPreparationScalesWithVisibleRows;
     [Test]
@@ -238,29 +291,40 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SyncObjs,
   System.SysUtils, System.Variants,
-  Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.CheckLst, Vcl.Controls, Vcl.Forms,
+  Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
+  Vcl.CheckLst, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms,
   Vcl.Grids,
   Vcl.StdCtrls, AdvGrid,
   MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
+  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness,
   MaxLogic.Accessibility.VclAdapters;
 
 type
+  TChecklistTestAccess = class(TCheckListBox);
+
   IListBoxPerformanceTestUiaApi = interface(IAccessibilityUiaApi)
     ['{BA3E7D6F-95C8-4C63-B132-46A234EAD7B3}']
     function LastNotificationProcessing: NotificationProcessing;
     function LastNotificationText: string;
     function RawElementProviderReturns: Integer;
     function PropertyChangedCalls(aPropertyId: PROPERTYID): Integer;
+    procedure SetHelpTextChanged(const aCallback: TProc);
   end;
 
   TListBoxPerformanceTestUiaApi = class(TInterfacedObject, IListBoxPerformanceTestUiaApi)
   private
+    fAutomationEventCalls: Integer;
     fLastNotificationProcessing: NotificationProcessing;
     fLastNotificationText: string;
     fRawElementProviderReturns: Integer;
     fPropertyChangedCalls: TDictionary<PROPERTYID, Integer>;
+    fOnHelpTextChanged: TProc;
+    fToggleChangeTarget: Pointer;
+    fToggleNewState: Integer;
+    fToggleOldState: Integer;
   public
     constructor Create;
     destructor Destroy; override;
@@ -271,6 +335,7 @@ type
     function LastNotificationText: string;
     function RawElementProviderReturns: Integer;
     function PropertyChangedCalls(aPropertyId: PROPERTYID): Integer;
+    procedure SetHelpTextChanged(const aCallback: TProc);
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
     function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
       const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
@@ -1378,6 +1443,7 @@ end;
 function TListBoxPerformanceTestUiaApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
+  Inc(fAutomationEventCalls);
   Result := S_OK;
 end;
 
@@ -1385,7 +1451,21 @@ function TListBoxPerformanceTestUiaApi.RaiseAutomationPropertyChanged(const aPro
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
 begin
   fPropertyChangedCalls.AddOrSetValue(aPropertyId, PropertyChangedCalls(aPropertyId) + 1);
+  if aPropertyId = UIA_ToggleToggleStatePropertyId then
+  begin
+    fToggleChangeTarget := Pointer(aProvider);
+    fToggleOldState := Integer(aOldValue);
+    fToggleNewState := Integer(aNewValue);
+  end else if (aPropertyId = UIA_HelpTextPropertyId) and Assigned(fOnHelpTextChanged) then
+  begin
+    fOnHelpTextChanged();
+  end;
   Result := S_OK;
+end;
+
+procedure TListBoxPerformanceTestUiaApi.SetHelpTextChanged(const aCallback: TProc);
+begin
+  fOnHelpTextChanged := aCallback;
 end;
 
 function TListBoxPerformanceTestUiaApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
@@ -1448,7 +1528,7 @@ begin
   try
     TAccessibilityDiagnostics.Configure(lLogFile);
     TAccessibilityDiagnostics.Log('diagnostic probe message');
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
 
     Assert.IsTrue(TFile.Exists(lLogFile), 'Diagnostics did not create a log file.');
     lLogText := ReadSharedLogText(lLogFile);
@@ -1537,14 +1617,11 @@ procedure TAccessibilityDiagnosticsStartupTests.DisabledDiagnosticsDoesNotStartW
 const
   cStartupChild = '--include:DiagnosticsStartupChild';
 var
-  lCommandLine: string;
   lExitCode: DWORD;
-  lExe: string;
-  lProcess: TProcessInformation;
-  lStartup: TStartupInfo;
 begin
   if ParamStr(1) = cStartupChild then
   begin
+    SignalUiaChildProbeReady;
     Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted, 'The child must start with no diagnostics writer.');
     TAccessibilityDiagnostics.Disable;
     Assert.IsFalse(TAccessibilityDiagnosticsInternals.WriterStarted,
@@ -1553,30 +1630,13 @@ begin
   end;
 
   // Disable drains and closes the log, while the process retains its idle writer for reuse.
-  lExe := ParamStr(0);
-  lCommandLine := '"' + lExe + '" ' + cStartupChild;
-  lStartup := Default(TStartupInfo);
-  lStartup.cb := SizeOf(lStartup);
-  Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-    nil, nil, lStartup, lProcess), 'Could not start the diagnostics startup probe.');
-  try
-    if WaitForSingleObject(lProcess.hProcess, 30000) <> WAIT_OBJECT_0 then
-    begin
-      TerminateProcess(lProcess.hProcess, 1);
-      WaitForSingleObject(lProcess.hProcess, 5000);
-      Assert.Fail('The diagnostics startup probe did not exit in 30 seconds.');
-    end;
-    Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode), 'Could not read the diagnostics probe exit code.');
-    Assert.AreEqual<DWORD>(0, lExitCode, 'The diagnostics startup assertion failed in a fresh process.');
-  finally
-    CloseHandle(lProcess.hThread);
-    CloseHandle(lProcess.hProcess);
-  end;
+  lExitCode := RunUiaChildProbe(cStartupChild, 'diagnostics startup probe');
+  Assert.AreEqual<DWORD>(0, lExitCode, 'The diagnostics startup assertion failed in a fresh process.');
 end;
 
-procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticOmitsApplicationExceptionMessage;
+procedure TAccessibilityDiagnosticsTests.BoundaryDiagnosticLogsApplicationExceptionMessage;
 const
-  cProtectedText = 'masked-edit-value-in-application-error';
+  cExceptionText = 'ordinary-application-error-message';
 var
   lLogFile: string;
   lLogText: string;
@@ -1585,15 +1645,15 @@ begin
   try
     TAccessibilityDiagnostics.Configure(lLogFile);
     try
-      raise EInvalidOperation.Create(cProtectedText);
+      raise EInvalidOperation.Create(cExceptionText);
     except
       TAccessibilityDiagnostics.LogBoundaryException('UIA SetValue', ExceptObject);
     end;
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     lLogText := ReadSharedLogText(lLogFile);
     Assert.Contains(lLogText, 'UIA SetValue');
     Assert.Contains(lLogText, 'EInvalidOperation');
-    Assert.IsFalse(lLogText.Contains(cProtectedText), 'A boundary diagnostic disclosed the application error text.');
+    Assert.Contains(lLogText, cExceptionText);
   finally
     TAccessibilityDiagnostics.Disable;
     TFile.Delete(lLogFile);
@@ -1611,7 +1671,7 @@ begin
     TAccessibilityDiagnosticsInternals.SetMaximumLogBytes(cMaximumBytes);
     TAccessibilityDiagnostics.Configure(lLogFile);
     TAccessibilityDiagnostics.Log(StringOfChar('x', cMaximumBytes * 2));
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
 
     Assert.IsTrue(TFile.GetSize(lLogFile) <= cMaximumBytes, 'Diagnostics log exceeded its configured bound.');
     Assert.IsTrue(TAccessibilityDiagnosticsInternals.DroppedLogRecordCount > 0,
@@ -1638,7 +1698,7 @@ begin
     TAccessibilityDiagnostics.Configure(lLogFile);
     lCallerThreadId := GetCurrentThreadId;
     TAccessibilityDiagnostics.Log('background writer probe');
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     lWriterThreadId := TAccessibilityDiagnosticsInternals.LogFileWriteThreadId;
 
     Assert.IsTrue(lWriterThreadId <> 0, 'Diagnostics did not record a filesystem writer thread.');
@@ -1650,6 +1710,83 @@ begin
     begin
       TFile.Delete(lLogFile);
     end;
+  end;
+end;
+
+procedure TAccessibilityDiagnosticsTests.FlushObservesLastProducerExit(aNonSignaled: Boolean);
+var
+  lEntered: TEvent;
+  lFileName: string;
+  lProducer: TThread;
+  lRelease: TEvent;
+  lWaitCalled: Boolean;
+begin
+  lFileName := TPath.GetTempFileName;
+  try
+    TAccessibilityDiagnostics.Configure(lFileName);
+    lEntered := TEvent.Create(nil, True, False, '');
+    try
+      lRelease := TEvent.Create(nil, True, False, '');
+      try
+        lProducer := TThread.CreateAnonymousThread(
+          procedure
+          begin
+            try
+              TAccessibilityDiagnosticsInternals.LogWithProducerHook('unused',
+                procedure
+                begin
+                  lEntered.SetEvent;
+                  if lRelease.WaitFor(5000) <> wrSignaled then
+                  begin
+                    raise EInvalidOperation.Create('The flush test did not release its producer.');
+                  end;
+                  // Leave through Enqueue's real finally without introducing writer work.
+                  Abort;
+                end);
+            except
+              // This is the controlled exit before the producer reserves a queue entry.
+              on EAbort do
+                Exit;
+            end;
+          end);
+        lProducer.FreeOnTerminate := False;
+        lProducer.Start;
+        try
+          Assert.AreEqual(wrSignaled, lEntered.WaitFor(5000), 'The log producer did not enter Enqueue.');
+          lWaitCalled := False;
+          Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLogWithWait(5000,
+            function(aIdleEvent: THandle; aWaitMs: Cardinal): Boolean
+            begin
+              Assert.IsFalse(lWaitCalled, 'Flush waited again after the writer became idle.');
+              lWaitCalled := True;
+              Assert.IsTrue((aWaitMs > 0) and (aWaitMs <= 5000), 'Invalid flush wait budget.');
+              lRelease.SetEvent;
+              Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lProducer.Handle, 5000),
+                'The log producer did not exit.');
+              Assert.IsTrue(lProducer.FatalException = nil, 'The log producer failed.');
+              if aNonSignaled then
+              begin
+                // Model a wait that expires at the same time the producer makes the writer idle.
+                Exit(False);
+              end;
+              Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(aIdleEvent, 0),
+                'The last producer left without signaling the idle event.');
+              Result := True;
+            end), 'Flush reported a timeout after the last producer left.');
+          Assert.IsTrue(lWaitCalled, 'Flush did not wait for the active producer.');
+        finally
+          lRelease.SetEvent;
+          lProducer.Free;
+        end;
+      finally
+        lRelease.Free;
+      end;
+    finally
+      lEntered.Free;
+    end;
+  finally
+    TAccessibilityDiagnostics.Disable;
+    TFile.Delete(lFileName);
   end;
 end;
 
@@ -1674,7 +1811,7 @@ begin
     Assert.IsTrue(TAccessibilityDiagnosticsInternals.DroppedLogRecordCount > 0,
       'A full diagnostics queue must drop records instead of waiting for the writer.');
     TAccessibilityDiagnosticsInternals.PauseLogWriter(False);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not drain after resuming.');
+    RequireDiagnosticsFlush('Diagnostics did not drain after resuming.');
     Assert.Contains(ReadSharedLogText(lLogFile), 'Diagnostics dropped ',
       'Diagnostics log did not report the queue-overflow drop.');
   finally
@@ -1700,7 +1837,7 @@ begin
     lReader := TFileStream.Create(lLogFile, fmOpenRead or fmShareDenyNone);
     try
       TAccessibilityDiagnostics.Log('current run');
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+      RequireDiagnosticsFlush;
     finally
       lReader.Free;
     end;
@@ -3027,6 +3164,312 @@ begin
   end;
 end;
 
+procedure TAccessibilityListBoxPerformanceTests.CheckListBoxFragmentsExposeLiveStateOutsideNativeNavigation;
+const
+  cStates: array[0..2] of ToggleState = (ToggleState_Off, ToggleState_On, ToggleState_Indeterminate);
+  cMsaaStates: array[0..2] of Integer = (0, STATE_SYSTEM_CHECKED, STATE_SYSTEM_MIXED);
+var
+  i: Integer;
+  lAccessible: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lListProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IAccessibilityProviderNode;
+  lState: ToggleState;
+  lToggle: IToggleProvider;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.AllowGrayed := True;
+    lList.Items.Add('Unchecked');
+    lList.Items.Add('Checked');
+    lList.Items.Add('Grayed');
+    lList.Items.Add('Heading');
+    lList.State[1] := cbChecked;
+    lList.State[2] := cbGrayed;
+    lList.Header[3] := True;
+    lList.ItemIndex := 0;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lListProvider));
+    Assert.IsTrue(Supports(lListProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    for i := Low(cStates) to High(cStates) do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(i, lItem));
+      Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+      Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle), 'Checklist items expose their state as Toggle.');
+      Assert.AreEqual<HRESULT>(S_OK, lToggle.Get_ToggleState(lState));
+      Assert.AreEqual<Integer>(Integer(cStates[i]), Integer(lState));
+      Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_ToggleToggleStatePropertyId, lValue));
+      Assert.AreEqual<Integer>(Integer(cStates[i]), Integer(lValue));
+      lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lValue));
+      Assert.AreEqual<Integer>(cMsaaStates[i], Integer(lValue) and (STATE_SYSTEM_CHECKED or STATE_SYSTEM_MIXED));
+    end;
+
+    lList.ItemEnabled[2] := False;
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTENABLED, lToggle.Toggle);
+    Assert.AreEqual<Integer>(Ord(cbGrayed), Ord(lList.State[2]));
+    lList.ItemEnabled[2] := True;
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    Assert.AreEqual<Integer>(0, lList.ItemIndex, 'Toggling preserves the current selection.');
+    Assert.AreEqual<Integer>(Ord(cbChecked), Ord(lList.State[2]));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(3, lItem));
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+    Assert.IsNull(lPattern, 'Checklist headers are not checkable items.');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListBoxSpacePublishesOnlyTheChangedFragmentState;
+var
+  lApi: IListBoxPerformanceTestUiaApi;
+  lApiObject: TListBoxPerformanceTestUiaApi;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lDone: Boolean;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lListProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IRawElementProviderSimple;
+  lToggle: IToggleProvider;
+begin
+  ResetManager;
+  lApiObject := TListBoxPerformanceTestUiaApi.Create;
+  lApi := lApiObject;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.AllowGrayed := True;
+    lList.Items.Add('First');
+    lList.Items.Add('Second');
+    lList.ItemIndex := 0;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lListProvider));
+    Assert.IsTrue(Supports(lListProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+
+    lList.Perform(WM_CHAR, Ord(' '), 0);
+    Assert.AreEqual<Integer>(Ord(cbGrayed), Ord(lList.State[0]));
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    Assert.IsTrue(lApiObject.fToggleChangeTarget = Pointer(lItem));
+    Assert.AreEqual<Integer>(Integer(ToggleState_Off), lApiObject.fToggleOldState);
+    Assert.AreEqual<Integer>(Integer(ToggleState_Indeterminate), lApiObject.fToggleNewState);
+    lList.ItemEnabled[0] := False;
+    lList.Perform(WM_CHAR, Ord(' '), 0);
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    Assert.AreEqual(1, lList.ItemIndex);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+
+    lList.ItemEnabled[0] := True;
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IToggleProvider, lToggle));
+    lApiObject.fAutomationEventCalls := 0;
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    Assert.AreEqual(1, lList.ItemIndex);
+    Assert.AreEqual(0, lApiObject.fAutomationEventCalls);
+    Assert.AreEqual(2, lApi.PropertyChangedCalls(UIA_ToggleToggleStatePropertyId));
+    Assert.IsTrue(lApiObject.fToggleChangeTarget = Pointer(lItem));
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.RecordCheckClick(aSender: TObject);
+begin
+  Inc(fCheckClickCount);
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.RecordClick(aSender: TObject);
+begin
+  Inc(fClickCount);
+end;
+
+function CheckListItemAt(const aRoot: IAccessibilityProviderNode; aList: TCheckListBox;
+  aIndex: Integer; out aItem: IRawElementProviderSimple): IToggleProvider;
+var
+  lAccess: IAccessibilityProviderChildAccess;
+  lList: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+begin
+  Assert.IsTrue(Supports(aRoot, IAccessibilityVclProviderLookup, lLookup));
+  Assert.IsTrue(lLookup.TryFindProviderForControl(aList, lList));
+  Assert.IsTrue(Supports(lList, IAccessibilityProviderChildAccess, lAccess));
+  Assert.AreEqual<HRESULT>(S_OK, lAccess.DirectChildAt(aIndex, aItem));
+  Assert.AreEqual<HRESULT>(S_OK, aItem.GetPatternProvider(UIA_TogglePatternId, lPattern));
+  Assert.IsTrue(Supports(lPattern, IToggleProvider, Result));
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListTogglePreservesSelection(aMultiSelect,
+  aExtendedSelect: Boolean);
+var
+  lCheckClicks, lClicks: Integer;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lRoot: IAccessibilityProviderNode;
+  lToggle: IToggleProvider;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.MultiSelect := aMultiSelect;
+    TChecklistTestAccess(lList).ExtendedSelect := aExtendedSelect;
+    lList.AllowGrayed := True;
+    lList.Items.Add('Current selection');
+    lList.Items.Add('Check target');
+    lList.ItemIndex := 0;
+    lList.Selected[0] := True;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 1, lItem);
+    fCheckClickCount := 0;
+    fClickCount := 0;
+    lList.OnClickCheck := RecordCheckClick;
+    lList.OnClick := RecordClick;
+
+    Assert.AreEqual<HRESULT>(S_OK, lToggle.Toggle);
+    lCheckClicks := fCheckClickCount;
+    lClicks := fClickCount;
+    Assert.AreEqual(1, lCheckClicks);
+    Assert.AreEqual(0, lClicks);
+    Assert.AreEqual(0, lList.ItemIndex);
+    Assert.IsTrue(lList.Selected[0]);
+    Assert.IsFalse(lList.Selected[1]);
+    Assert.AreEqual(Ord(cbUnchecked), Ord(lList.State[0]));
+    Assert.AreEqual(Ord(cbGrayed), Ord(lList.State[1]));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListItemEnabledAgreesWithToggle;
+var
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lPanel: TPanel;
+  lRoot: IAccessibilityProviderNode;
+  lToggle: IToggleProvider;
+
+  procedure AssertDisabled;
+  var
+    lValue: OleVariant;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_IsEnabledPropertyId, lValue));
+    Assert.IsFalse(Boolean(lValue));
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTENABLED, lToggle.Toggle);
+    Assert.AreEqual(Ord(cbUnchecked), Ord(lList.State[0]));
+  end;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Align := alClient;
+    lList := TCheckListBox.Create(lPanel);
+    lList.Parent := lPanel;
+    lList.Align := alClient;
+    lList.Items.Add('Check target');
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 0, lItem);
+
+    lPanel.Enabled := False;
+    AssertDisabled;
+    lPanel.Enabled := True;
+    lList.Enabled := False;
+    AssertDisabled;
+    lList.Enabled := True;
+    lList.ItemEnabled[0] := False;
+    AssertDisabled;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.CheckListOldToggleCannotAddressAnotherItem(const aMutation: string);
+var
+  i: Integer;
+  lForm: TForm;
+  lItem, lNewItem: IRawElementProviderSimple;
+  lList: TCheckListBox;
+  lNewToggle, lToggle: IToggleProvider;
+  lRoot: IAccessibilityProviderNode;
+  lState: ToggleState;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.Align := alClient;
+    lList.Items.Add('Zulu');
+    lList.Items.Add('Duplicate');
+    lList.Items.Add('Duplicate');
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lToggle := CheckListItemAt(lRoot, lList, 1, lItem);
+
+    if aMutation = 'delete' then
+    begin
+      lList.Items.Delete(1);
+    end else if aMutation = 'insert' then
+    begin
+      lList.Items.Insert(1, 'Duplicate');
+    end else if aMutation = 'move' then
+    begin
+      lList.Items.Move(1, 0);
+    end else if aMutation = 'clear' then
+    begin
+      lList.Items.Clear;
+      lList.Items.Add('Zulu');
+      lList.Items.Add('Duplicate');
+      lList.Items.Add('Duplicate');
+    end else begin
+      lList.Sorted := True;
+    end;
+
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Get_ToggleState(lState));
+    lNewToggle := CheckListItemAt(lRoot, lList, 1, lNewItem);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lToggle.Toggle);
+    Assert.AreEqual<HRESULT>(S_OK, lNewToggle.Toggle);
+    for i := 0 to Pred(lList.Items.Count) do
+    begin
+      Assert.AreEqual(i = 1, lList.Checked[i]);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
 procedure TAccessibilityListBoxPerformanceTests.CheckListBoxRapidFocusMovementUsesNativeHwndSpeechPath;
 var
   lLastNotificationProcessing: NotificationProcessing;
@@ -3409,13 +3852,14 @@ begin
     (lProviderMetrics.IdleProbeCounts[aipPropertySnapshot] = 0) and
     (lProviderMetrics.IdleProbeCounts[aipGridName] = 0) and
     (lProviderMetrics.IdleProbeCounts[aipGridShape] = 0) and
+    (lProviderMetrics.IdleProbeCounts[aipFormWalk] = 0) and
     (lScannerMetrics.SortedChildrenCallCount = 0) and (lScannerMetrics.RttiPropertyLookupCount = 0),
     Format('Native list key and idle work: marker visits=%d, label comparisons=%d, property snapshots=%d, ' +
-      'grid names=%d, grid shapes=%d, child enumerations=%d, RTTI lookups=%d. Expected zero.',
+      'grid names=%d, grid shapes=%d, form walks=%d, child enumerations=%d, RTTI lookups=%d. Expected zero.',
       [lProviderMetrics.IdleProbeCounts[aipFormMarker], lProviderMetrics.IdleProbeCounts[aipLabelState],
       lProviderMetrics.IdleProbeCounts[aipPropertySnapshot], lProviderMetrics.IdleProbeCounts[aipGridName],
-      lProviderMetrics.IdleProbeCounts[aipGridShape], lScannerMetrics.SortedChildrenCallCount,
-      lScannerMetrics.RttiPropertyLookupCount]));
+      lProviderMetrics.IdleProbeCounts[aipGridShape], lProviderMetrics.IdleProbeCounts[aipFormWalk],
+      lScannerMetrics.SortedChildrenCallCount, lScannerMetrics.RttiPropertyLookupCount]));
 end;
 
 procedure TAccessibilityListBoxPerformanceTests.ListBoxNativeHwndNavigationDoesNotUseFrameworkNotificationPath(
@@ -3621,6 +4065,22 @@ begin
   end;
 end;
 
+procedure DispatchQueuedListMaintenance;
+const
+  cMaintenanceTimer = 1;
+var
+  lMessage: TMsg;
+  lWindow: HWND;
+begin
+  lWindow := TAccessibilityManagerInternals.ListMaintenanceWindow;
+  Assert.IsTrue(lWindow <> 0, 'Installation must create the maintenance window.');
+  // A posted timer message lets the fixture choose when the timer is dispatched.
+  // Real timer scheduling and starvation are covered by the existing timing-independent queue tests.
+  Assert.IsTrue(PostMessage(lWindow, WM_TIMER, cMaintenanceTimer, 0));
+  Assert.IsTrue(PeekMessage(lMessage, lWindow, WM_TIMER, WM_TIMER, PM_REMOVE));
+  DispatchMessage(lMessage);
+end;
+
 function TakePostedListMaintenance(aList: TListBox; const aTimer: TMsg): TMsg;
 const
   cMaintenanceMessage = WM_APP + 1;
@@ -3766,12 +4226,55 @@ type
     fDispatchTimer: Boolean;
     fHelpTextEventsAfterNestedSelection: Integer;
     fHelpTextEventsDuringClick: Integer;
+    fIdleCalls: Integer;
     fLabel: TLabel;
     fList: TListBox;
     fNestedList: TListBox;
+    procedure ClickAndDetachOuterList(aSender: TObject);
+    procedure ClickWithSilentWriteAfterNestedPump(aSender: TObject);
+    procedure IdleWithSilentWrite(aSender: TObject; var aDone: Boolean);
+    procedure UnhookedWindowWithNestedPump(var aMessage: TMessage);
     procedure ClickWithNestedLoop(aSender: TObject);
     procedure IdleWithSelection(aSender: TObject; var aDone: Boolean);
   end;
+
+procedure TListMaintenanceCallbacks.ClickWithSilentWriteAfterNestedPump(aSender: TObject);
+begin
+  DispatchQueuedListMaintenance;
+  fHelpTextEventsDuringClick := fApi.PropertyChangedCalls(UIA_HelpTextPropertyId);
+  fLabel.Hint := 'Changed after timer returned to the handler';
+end;
+
+procedure TListMaintenanceCallbacks.IdleWithSilentWrite(aSender: TObject; var aDone: Boolean);
+begin
+  Inc(fIdleCalls);
+  if fIdleCalls = 2 then
+  begin
+    fLabel.Hint := 'Changed by the chained idle handler';
+  end;
+end;
+
+procedure TListMaintenanceCallbacks.UnhookedWindowWithNestedPump(var aMessage: TMessage);
+begin
+  if aMessage.Msg = WM_APP then
+  begin
+    DispatchQueuedListMaintenance;
+    RunListMaintenanceIdle;
+    fHelpTextEventsDuringClick := fApi.PropertyChangedCalls(UIA_HelpTextPropertyId);
+    fLabel.Hint := 'Changed after idle returned to the unhooked window';
+    aMessage.Result := 0;
+  end;
+end;
+
+procedure TListMaintenanceCallbacks.ClickAndDetachOuterList(aSender: TObject);
+var
+  lTimer: TMsg;
+begin
+  fNestedList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+  fList.Parent := nil;
+  lTimer := TakeListMaintenanceTimer;
+  DispatchMessage(lTimer);
+end;
 
 procedure TListMaintenanceCallbacks.ClickWithNestedLoop(aSender: TObject);
 var
@@ -3945,6 +4448,294 @@ begin
     lForm.Free;
     ResetManager;
     Application.OnIdle := lPreviousIdle;
+    lCallbacks.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxMaintenanceWalksAtTimerAndOrdinaryIdle(
+  aChainedIdle: Boolean);
+var
+  lApi: IListBoxPerformanceTestUiaApi;
+  lCallbacks: TListMaintenanceCallbacks;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+  lList: TListBox;
+  lPreviousIdle: TIdleEvent;
+begin
+  ResetManager;
+  lPreviousIdle := Application.OnIdle;
+  lApi := TListBoxPerformanceTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lCallbacks := TListMaintenanceCallbacks.Create;
+  lForm := TForm.Create(nil);
+  try
+    AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
+    lCallbacks.fLabel := lLabel;
+    lList := AddMaintenanceTestList(lForm);
+    if aChainedIdle then
+    begin
+      Application.OnIdle := lCallbacks.IdleWithSilentWrite;
+    end else begin
+      Application.OnIdle := nil;
+    end;
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+
+    lLabel.Hint := 'Changed during list input';
+    lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    RunListMaintenanceIdle;
+    AssertNoNativeListIdleProbes;
+    DispatchQueuedListMaintenance;
+    Assert.AreEqual(1, TAccessibilityDiagnostics.ProviderHotspotMetrics.IdleProbeCounts[aipFormWalk],
+      'The timer must perform the first walk.');
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId));
+
+    RunListMaintenanceIdle;
+    Assert.AreEqual(2 * Ord(aChainedIdle), lCallbacks.fIdleCalls, 'Both application idle callbacks must run.');
+    Assert.AreEqual(2, TAccessibilityDiagnostics.ProviderHotspotMetrics.IdleProbeCounts[aipFormWalk],
+      'The maintenance timer and the ordinary idle each walk the form.');
+    Assert.AreEqual(1 + Ord(aChainedIdle), lApi.PropertyChangedCalls(UIA_HelpTextPropertyId),
+      'The ordinary idle must publish a silent write made by the forwarded handler.');
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
+    ResetManager;
+    Application.OnIdle := lPreviousIdle;
+    lCallbacks.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxMaintenancePublishesSilentWriteAfterNestedPump(
+  aUnhooked: Boolean);
+var
+  lButton: TButton;
+  lCallbacks: TListMaintenanceCallbacks;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+  lList: TListBox;
+  lPreviousIdle: TIdleEvent;
+  lWindow: HWND;
+begin
+  ResetManager;
+  lPreviousIdle := Application.OnIdle;
+  lCallbacks := TListMaintenanceCallbacks.Create;
+  lForm := TForm.Create(nil);
+  lWindow := 0;
+  try
+    lCallbacks.fApi := TListBoxPerformanceTestUiaApi.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lCallbacks.fApi);
+    AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
+    lCallbacks.fLabel := lLabel;
+    lList := AddMaintenanceTestList(lForm);
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Caption := 'Nested pump';
+    lButton.HandleNeeded;
+    lButton.OnClick := lCallbacks.ClickWithSilentWriteAfterNestedPump;
+    Application.OnIdle := nil;
+    TAccessibilityManager.Install(lForm);
+
+    lCallbacks.fLabel.Hint := 'Changed during list input';
+    lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    RunListMaintenanceIdle;
+    if aUnhooked then
+    begin
+      lWindow := AllocateHWnd(lCallbacks.UnhookedWindowWithNestedPump);
+      SendMessage(lWindow, WM_APP, 0, 0);
+    end else begin
+      lButton.Perform(CN_COMMAND, MakeWParam(0, BN_CLICKED), 0);
+    end;
+    Assert.AreEqual(1, lCallbacks.fHelpTextEventsDuringClick, 'Maintenance must run inside the nested pump.');
+    Assert.AreEqual(1, lCallbacks.fApi.PropertyChangedCalls(UIA_HelpTextPropertyId));
+    RunListMaintenanceIdle;
+    Assert.AreEqual(2, lCallbacks.fApi.PropertyChangedCalls(UIA_HelpTextPropertyId),
+      'The silent write after the nested pump must be published without another application message.');
+  finally
+    if lWindow <> 0 then
+    begin
+      DeallocateHWnd(lWindow);
+    end;
+    lForm.Free;
+    ResetManager;
+    Application.OnIdle := lPreviousIdle;
+    lCallbacks.Free;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxMaintenanceObservesNonListQueueRemoval(aFlags: Integer);
+var
+  lApi: IListBoxPerformanceTestUiaApi;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+  lList: TListBox;
+  lMessage: TMsg;
+  lPreviousIdle: TIdleEvent;
+begin
+  ResetManager;
+  lPreviousIdle := Application.OnIdle;
+  lApi := TListBoxPerformanceTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
+    lList := AddMaintenanceTestList(lForm);
+    Application.OnIdle := nil;
+    TAccessibilityManager.Install(lForm);
+
+    lLabel.Hint := 'Changed during list input';
+    lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    RunListMaintenanceIdle;
+    DispatchQueuedListMaintenance;
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId));
+
+    Assert.IsTrue(PostMessage(lForm.Handle, WM_NULL, 0, 0));
+    Assert.IsTrue(PeekMessage(lMessage, lForm.Handle, WM_NULL, WM_NULL, UINT(aFlags)));
+    DispatchMessage(lMessage);
+    lLabel.Hint := 'Changed after the non-list message';
+    RunListMaintenanceIdle;
+    Assert.AreEqual(2, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId));
+  finally
+    lForm.Free;
+    ResetManager;
+    Application.OnIdle := lPreviousIdle;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxProgrammaticChangeArmsMaintenanceInProcessMessages(
+  aAppend: Boolean);
+const
+  cWaitBoundMs = 400;
+var
+  lApi: IListBoxPerformanceTestUiaApi;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+  lList: TListBox;
+  lWait: TStopwatch;
+begin
+  ResetManager;
+  lApi := TListBoxPerformanceTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
+    lList := AddMaintenanceTestList(lForm);
+    TAccessibilityManager.Install(lForm);
+    RunListMaintenanceIdle;
+
+    lWait := TStopwatch.StartNew;
+    if aAppend then
+    begin
+      lList.Items.Add('Programmatic add');
+    end else begin
+      lList.ItemIndex := 1;
+    end;
+    lLabel.Hint := 'Changed by application code';
+    repeat
+      Application.ProcessMessages;
+      if lApi.PropertyChangedCalls(UIA_HelpTextPropertyId) > 0 then
+      begin
+        Break;
+      end;
+      Sleep(1);
+    until lWait.ElapsedMilliseconds >= cWaitBoundMs;
+    Assert.AreEqual(1, lApi.PropertyChangedCalls(UIA_HelpTextPropertyId),
+      'The maintenance timer must publish the Hint while ProcessMessages runs without Application idle.');
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxUiaSelectionSkipsFollowingIdleWalk;
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lItem: IRawElementProviderFragment;
+  lLabel: TLabel;
+  lList: TListBox;
+  lListProvider: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPattern: IUnknown;
+  lRoot: IRawElementProviderSimple;
+  lSelection: ISelectionItemProvider;
+begin
+  ResetManager;
+  lForm := TForm.Create(nil);
+  try
+    AddListNavigationIdleWitnesses(lForm, lEdit, lLabel, lGrid);
+    lList := AddMaintenanceTestList(lForm);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lListProvider));
+    lItem := DirectChildFragment(lListProvider, 1, 'Second list item');
+    Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lItem).GetPatternProvider(UIA_SelectionItemPatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, ISelectionItemProvider, lSelection));
+    RunListMaintenanceIdle;
+
+    Assert.AreEqual<HRESULT>(S_OK, lSelection.Select);
+    Assert.AreEqual(1, lList.ItemIndex, 'The framework selection must change the list index.');
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    RunListMaintenanceIdle;
+    AssertNoNativeListIdleProbes;
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.ListBoxOrdinaryIdleDiscardsStaleNestedProtection;
+var
+  lCallbacks: TListMaintenanceCallbacks;
+  lEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lLabel: TLabel;
+  lNestedList: TListBox;
+  lOtherForm: TForm;
+begin
+  ResetManager;
+  lCallbacks := TListMaintenanceCallbacks.Create;
+  lForm := TForm.Create(nil);
+  lOtherForm := TForm.Create(nil);
+  try
+    lCallbacks.fApi := TListBoxPerformanceTestUiaApi.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lCallbacks.fApi);
+    AddListNavigationIdleWitnesses(lOtherForm, lEdit, lLabel, lGrid);
+    lCallbacks.fLabel := lLabel;
+    lCallbacks.fList := AddMaintenanceTestList(lForm);
+    lNestedList := AddMaintenanceTestList(lOtherForm);
+    lCallbacks.fNestedList := lNestedList;
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityManager.Install(lOtherForm);
+    lCallbacks.fList.OnClick := lCallbacks.ClickAndDetachOuterList;
+
+    lCallbacks.fList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+    Assert.IsNull(lCallbacks.fList.Parent);
+    Assert.AreEqual(1, lNestedList.ItemIndex);
+    RunListMaintenanceIdle;
+
+    lNestedList.OnClick := lCallbacks.ClickWithNestedLoop;
+    lCallbacks.fNestedList := nil;
+    lNestedList.Perform(WM_KEYDOWN, VK_UP, 0);
+    Assert.AreEqual(1, lCallbacks.fHelpTextEventsDuringClick,
+      'A stale nested protection must not skip the ordinary idle in a later click.');
+  finally
+    lOtherForm.Free;
+    lForm.Free;
+    ResetManager;
     lCallbacks.Free;
   end;
 end;

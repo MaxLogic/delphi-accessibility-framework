@@ -1,23 +1,42 @@
 # Changelog
 
 ## 2026-11-29
+
 ### Changed
+- The local agent bridge serves up to eight simultaneous connections. A client can use a free slot while another connection is idle. VCL captures run one at a time on the main thread. Requests get a busy response unless they opt in to a bounded wait, and opted-in requests are served in arrival order. Requests whose client disconnects before capture are dropped. Automatic `fast-map` gives the bridge its own configurable request and reply timeout after a short connection probe.
+- Applications can audit a form's accessible names on demand and report missing names, fallback names, ambiguous labels, and protected controls.
+- Applications can publish status announcements through TAccessibilityManager.TryAnnounce. The API supports normal and urgent priority and uses a window-backed live-region event when UI Automation notifications are unavailable.
+- Reduce work during ordinary TMS grid hit testing and visible-cell pruning in VCL and TMS grids.
+- Add experimental per-grid callbacks for accessible names on realized owner-drawn cells. Name versus Value, caching, and change notifications remain open.
+- Framework MSAA fragments support first, last, next, and previous navigation. Supported windowless controls and framework-owned radio buttons expose actionable keyboard shortcuts and mnemonics to MSAA and UI Automation clients.
+- Framework checklist items report unchecked, checked, and grayed states. A framework Toggle changes the requested item without changing list selection. Space publishes the changed item's UI Automation state while direct HWND navigation stays native.
+- Applications can opt in to UI Automation row and column header associations on individual VCL and TMS string grids. Data cell names stay cell-only.
+- Linking `MaxLogic.Accessibility.TmsAdvStringGridAdapters` enables protection for TMS password cell names, values, events and framework hint announcements. Password cells follow the same readback opt-ins as masked edits.
+- The local agent bridge pipe accepts request lines up to 1 MiB of UTF-8 and returns a protocol error for larger lines. Read and write deadlines release stalled connections.
 - Masked text is hidden by default in framework UI Automation, MSAA, change events, tooltips announced by the framework, and the agent bridge. This includes composite controls that forward the text of a masked child edit and the bridge’s selected text for a masked combo box. `MAXLOGIC_A11Y_EXPOSE_MASKED_TEXT=1` or `true` enables process-wide readback when the framework loads. A full bridge request with `"includeMaskedText":true` exposes the value in that response. Either option can disclose passwords to clients or output logs.
 - Framework edit Value reflects the exact control text, including empty text and significant whitespace. `TextHint` remains in HelpText. Bridge append preserves the original text. Framework UI Automation rejects writes to read-only edits. Framework UI Automation and MSAA report edits and combo boxes disabled by an ancestor as disabled, and UI Automation rejects writes to those controls.
-- Native list and check-list navigation and the following idle cycle skip form-wide accessibility work. Silent changes reconcile within about 100 ms when the UI thread can dispatch maintenance.
+- Native list and checklist arrow-key navigation and the immediately following idle skip provider queries, framework event batches, and form walks. Deferred maintenance uses a 100 ms timer for silent changes. If the timer runs first, the next ordinary idle can walk the forms again to catch writes made in the application's idle callback.
 
 ### Fixed
-- Framework fragments report when a scrolling container clips them and cannot be hit outside the visible viewport.
-- For grids with hidden rows or columns, filters, grouping, nodes, or large merges, silent layout changes become visible on the first accessibility read after the 100 ms refresh window.
+- Apply password properties only to single text-entry controls. Grid cell text follows its own policy, and the accessible-name audit skips internal grid editors.
+- Grid names apply cell protection after description callbacks finish, including when a later column changes an earlier cell.
+- Described draw grids publish focus when the wheel moves the current row. Full agent bridge provider maps use the same cell Name as UI Automation and MSAA, and row-select VCL string grids join visible cell descriptions in column order. Grid header declarations reject calls from outside the VCL thread.
+- Diagnostics flush completes when the last logging call leaves the writer idle.
+- Row-select owner-drawn grids combine visible cell descriptions into the row Name. Described items suppress ordinary-text Name change events, and registering a description leaves an unrealized grid window lazy.
+- An ordinary idle clears stale list protection so it cannot suppress a later nested idle.
+- Accessibility installation, diagnostic maps, hit testing, navigation, and property reads leave uncreated VCL windows lazy. Applicable providers, names, and hooks bind when VCL first creates the window.
+- Hosted VCL and TMS string grids publish one UI Automation focus event when the mouse wheel moves the current row. Scrolling the viewport alone does not announce a focus change.
+- Framework fragments report IsOffscreen when a scrolling container clips them completely and cannot be hit outside the visible viewport.
+- For grids with long hidden runs (> 512 rows/columns), TMS hidden rows or columns, filters, grouping, nodes, embedded cell controls, large merges, or views above 4,096 cells, silent layout changes become visible on the first accessibility read after the 100 ms refresh window.
 - Direct accessibility reads follow scroll changes and ordinary grid layout changes immediately.
 - Hosted VCL and TMS string grids report focus on the grid itself when the current item scrolls out of view. Removed row providers disconnect from UI Automation.
 - TMS grid selection keeps an accepted move when a callback or synchronized peer scrolls the target out of view. Rejected requests restore selection and scroll position along the synchronization chain. VCL peers notify selection and click handlers during the restore.
 - Idle accessibility updates stop publishing for a form or control retired by an event callback, including during deferred list maintenance.
-- UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook. Boundary diagnostics omit application exception messages that can contain control text.
+- UI Automation and MSAA clients receive a failure result when an adapter raises during a request. Failed provider handouts can fall back to native handling, and a failed balloon announcement still forwards the Windows hook. Boundary diagnostics replace the exception message with a fixed placeholder for masked controls unless process readback is enabled.
 - MSAA reports a VCL action menu's focused item in the active menu or submenu. A toolbar button or closed menu item that retains its selection no longer claims keyboard focus.
 - UI Automation selects VCL string grid cells in a single move. VCL and opt-in TMS grid adapters report rejected selections and unavailable targets. TMS grids preserve synchronized selections and disjunct rows. In those configurations, a UIA request can call `OnCellChanging` twice. The adapter reports and logs a rollback failure if it cannot restore the original grid state.
 - Retained string grid providers clear their focus when another window takes it. MSAA reports the focused framework item, including the active action menu item, or falls back to the focused window. An unfocused subtree returns an empty result. UI Automation can move keyboard focus to an eligible hosted grid.
-- During grid detachment or window recreation, UI Automation can still hit-test sibling controls and sees no visible grid children until the grid has a window again. Nested provider failures produce a single diagnostic record.
+- UI Automation can hit-test sibling controls while a grid has no window. The grid exposes no visible children until it has a window. Nested provider failures produce a single diagnostic record.
 - Destroying a tracked control retires its scanner hook, including when a new control reuses the same address.
 - Accessibility clients can keep navigating VCL and TMS string grids while VCL recreates their windows. UI Automation and MSAA resolve the replacement window and its items once it is available. UI Automation announces the focused item once when the grid window regains keyboard focus after recreation. The native in-place editor publishes its own focus event.
 - Native list boxes, check list boxes, tree views, and list views expose their VCL label as the MSAA and UI Automation name. An explicit `TLabel.FocusControl` link takes precedence. Controls without an explicit link can use one unambiguous adjacent label. Arrow-key selection stays on the native path.

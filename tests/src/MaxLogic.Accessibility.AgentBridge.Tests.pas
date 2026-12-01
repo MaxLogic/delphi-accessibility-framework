@@ -29,6 +29,9 @@ type
     [Test]
     procedure FormMapReturnsSnapshotRefsAndTargetPoints;
     [Test]
+    [Category('AgentBridge,GridFollowups,A11y190Matrix')]
+    procedure ProviderMapUsesTheDescribedGridCellName;
+    [Test]
     procedure FormMapAppliesConfiguredDepthAndChildBounds;
     [Test]
     [Category('AgentBridge,AgentBridgeSnapshotRefs')]
@@ -72,6 +75,14 @@ type
     procedure FormMapFullAvoidsRttiForStandardVclStringProperties;
     [Test]
     procedure FormMapDoesNotAllocateHiddenControlHandles;
+    [TestCase('Form summary', 'forms.list,False')]
+    [TestCase('Window geometry', 'window.info,False')]
+    [TestCase('Full form dump', 'form.map,False')]
+    [TestCase('Full provider dump', 'provider.map,False')]
+    [TestCase('Full form dump with tabs', 'form.map,True')]
+    [TestCase('Full provider dump with tabs', 'provider.map,True')]
+    [Category('AgentBridge,A11Y196')]
+    procedure DiagnosticDumpLeavesUncreatedWindowsLazy(const aCommand: string; aWithPages: Boolean);
     [Test]
     procedure ControlInfoEnrichesOneSnapshotRefWithoutFullMapScan;
     [Test]
@@ -172,13 +183,21 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
   System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
-  Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
+  Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
+const
+  cGridCellDescription = 'Synthetic described cell';
+
 type
+  TBridgeGridDescription = class
+  public
+    function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+  end;
+
   TPasswordWrapper = class(TCustomControl)
   private
     fPasswordChar: Char;
@@ -1410,6 +1429,102 @@ begin
   finally
     lProbe.Free;
     lForm.Free;
+  end;
+end;
+
+function TBridgeGridDescription.Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Result := '';
+  if (aGrid.Col = aCol) and (aGrid.Row = aRow) then
+  begin
+    Result := cGridCellDescription;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.ProviderMapUsesTheDescribedGridCellName;
+const
+  cOrdinaryText = 'Synthetic ordinary grid value';
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lDescription: TBridgeGridDescription;
+  lEditor: HWND;
+  lExposed: Boolean;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridRoot: IRawElementProviderSimple;
+  lGridProvider: IGridProvider;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMap: TJSONObject;
+  lName: WideString;
+  lRequest: string;
+  lRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+begin
+  lForm := TForm.CreateNew(nil);
+  lDescription := TBridgeGridDescription.Create;
+  try
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Name := 'DescribedGrid';
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+    lGrid.Options := lGrid.Options + [goEditing];
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cOrdinaryText;
+    lForm.Show;
+    lGrid.SetFocus;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lDescription.Describe);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.IsTrue(Supports(lGridRoot, IGridProvider, lGridProvider));
+    Assert.AreEqual(S_OK, lGridProvider.GetItem(lGrid.Row, lGrid.Col, lCell));
+    Assert.AreEqual(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(cGridCellDescription, VarToStr(lValue));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    Assert.AreEqual(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cGridCellDescription, string(lName));
+
+    lMap := ProviderMapForm(lForm);
+    try
+      AssertOk(lMap);
+      Assert.IsNotNull(RequireProviderNodeByName(lMap, cGridCellDescription));
+      Assert.IsNull(ProviderNodeByName(JsonObjectValue(lMap, 'root'), cOrdinaryText));
+    finally
+      lMap.Free;
+    end;
+
+    lGrid.EditorMode := True;
+    lEditor := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditor));
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual<LRESULT>(Ord('*'), SendMessage(lEditor, EM_GETPASSWORDCHAR, 0, 0));
+    lExposed := TAccessibilityEditProtection.ProcessAllowsReadback;
+    lRequest := '{"cmd":"provider.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest + '}'));
+    try
+      AssertOk(lMap);
+      Assert.AreEqual(lExposed, ProviderNodeByName(JsonObjectValue(lMap, 'root'), cGridCellDescription) <> nil);
+      if not lExposed then
+      begin
+        Assert.IsFalse(lMap.ToJSON.Contains(cOrdinaryText));
+      end;
+    finally
+      lMap.Free;
+    end;
+
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(lRequest + ',"includeMaskedText":true}'));
+    try
+      AssertOk(lMap);
+      Assert.AreEqual(lExposed, ProviderNodeByName(JsonObjectValue(lMap, 'root'), cGridCellDescription) <> nil,
+        'Request-local readback applies to Value and does not enable protected descriptions.');
+    finally
+      lMap.Free;
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+    lDescription.Free;
   end;
 end;
 
@@ -2692,6 +2807,86 @@ begin
       Assert.IsFalse(lHiddenEdit.HandleAllocated, 'form.map should not allocate HWNDs for hidden controls.');
     finally
       lMap.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+function AllocatedFixtureWindowCount(const aWindows: array of TWinControl): Integer;
+var
+  lControl: TWinControl;
+begin
+  Result := 0;
+  for lControl in aWindows do
+  begin
+    if lControl.HandleAllocated then
+    begin
+      Inc(Result);
+    end;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.DiagnosticDumpLeavesUncreatedWindowsLazy(const aCommand: string;
+  aWithPages: Boolean);
+var
+  lActivePage: TTabSheet;
+  lBefore: Integer;
+  lCombo: TComboBox;
+  lEdit: TEdit;
+  lForm: TForm;
+  lInactiveEdit: TEdit;
+  lInactivePage: TTabSheet;
+  lList: TListBox;
+  lMemo: TMemo;
+  lPages: TPageControl;
+  lResponse: TJSONObject;
+  lWindows: TArray<TWinControl>;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.Name := 'DiagnosticLazyForm';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Visible := False;
+    lEdit.Parent := lForm;
+    lEdit.Text := 'Synthetic hidden value';
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lMemo := TMemo.Create(lForm);
+    lMemo.Parent := lForm;
+    lMemo.Text := 'Synthetic memo line';
+    lCombo := TComboBox.Create(lForm);
+    lCombo.Parent := lForm;
+    lWindows := [lForm, lEdit, lList, lMemo, lCombo];
+    if aWithPages then
+    begin
+      lPages := TPageControl.Create(lForm);
+      lPages.Parent := lForm;
+      lActivePage := TTabSheet.Create(lForm);
+      lActivePage.PageControl := lPages;
+      lInactivePage := TTabSheet.Create(lForm);
+      lInactivePage.PageControl := lPages;
+      lPages.ActivePage := lActivePage;
+      lInactiveEdit := TEdit.Create(lForm);
+      lInactiveEdit.Parent := lInactivePage;
+      lWindows := lWindows + [lPages, lActivePage, lInactivePage, lInactiveEdit];
+      Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    end else begin
+      Assert.IsFalse(lForm.HandleAllocated);
+    end;
+    Assert.IsFalse(lEdit.HandleAllocated);
+    Assert.IsFalse(lList.HandleAllocated);
+    Assert.IsFalse(lMemo.HandleAllocated);
+    Assert.IsFalse(lCombo.HandleAllocated);
+    lBefore := AllocatedFixtureWindowCount(lWindows);
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(Format(
+      '{"cmd":"%s","target":"name","name":"DiagnosticLazyForm","detail":"full","maxDepth":6}', [aCommand])));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual(lBefore, AllocatedFixtureWindowCount(lWindows), 'Fixture HWNDs after ' + aCommand + '.');
+    finally
+      lResponse.Free;
     end;
   finally
     lForm.Free;

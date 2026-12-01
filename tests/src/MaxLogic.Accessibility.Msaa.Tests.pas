@@ -91,6 +91,18 @@ type
     [Test]
     procedure MsaaChildEnumerationUsesDirectProviderChildren;
     [Test]
+    [Category('Msaa,A11Y203')]
+    procedure MsaaNavigationMatchesLiveFrameworkChildOrder;
+    [Test]
+    [Category('Msaa,A11Y203')]
+    procedure FrameworkKeyboardKeysReflectTheLiveCommandAndMnemonic;
+    [Test]
+    [Category('A11y190Integration')]
+    procedure MaskedShortcutTextUsesTheProcessPolicy;
+    [Test]
+    [Category('A11y190Integration')]
+    procedure ChecklistBooleanFlagDoesNotMaskItemNames;
+    [Test]
     procedure MsaaFocusUsesDirectFocusedItemProvider;
     [Test]
     procedure MsaaFocusReturnsCurrentStringGridCell;
@@ -159,7 +171,7 @@ uses
   System.UITypes, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
+  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   AdvGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
@@ -170,6 +182,13 @@ const
   cQueueModalInvoke = WM_APP + $42;
 
 type
+  TCheckListWithPasswordFlag = class(TCheckListBox)
+  private
+    fPasswordMode: Boolean;
+  published
+    property PasswordMode: Boolean read fPasswordMode write fPasswordMode;
+  end;
+
   TMsaaFocusMainMenu = class(TActionMainMenuBar)
   public
     procedure Start;
@@ -183,6 +202,7 @@ type
   end;
 
   TMsaaToolbarButtonAccess = class(TCustomButtonControl);
+  TMsaaWinControlAccess = class(TWinControl);
 
   TQueuedInvokeProbe = class(TComponent)
   private
@@ -1548,6 +1568,7 @@ procedure TAccessibilityMsaaTests.MsaaGetChildReturnsFailureForProviderException
 var
   lAccessible: IAccessible;
   lDispatch: IDispatch;
+  lTarget: OleVariant;
   lProvider: IAccessibilityProviderNode;
 begin
   lProvider := TFailingMsaaChildProvider.Create as IAccessibilityProviderNode;
@@ -1556,6 +1577,9 @@ begin
   lDispatch := nil;
   Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accChild(1, lDispatch));
   Assert.IsNull(lDispatch);
+  lTarget := 77;
+  Assert.AreEqual<HRESULT>(E_UNEXPECTED, lAccessible.accNavigate(NAVDIR_FIRSTCHILD, CHILDID_SELF, lTarget));
+  Assert.IsTrue(VarIsEmpty(lTarget));
 end;
 
 procedure TAccessibilityMsaaTests.MsaaQueryFailuresClearOutputs(aFocus: Boolean);
@@ -1602,7 +1626,7 @@ begin
     lRoot.Fail := True;
     if aFocus then
     begin
-      lExpectedFailure := 'UIA GetFocus failed: EInvalidOperation';
+      lExpectedFailure := 'UIA GetFocus failed: EInvalidOperation: Synthetic fragment focus failure.';
       lChild := CHILDID_SELF;
       Assert.AreEqual(E_UNEXPECTED, lAccessible.Get_accFocus(lChild));
       Assert.IsTrue(VarIsEmpty(lChild));
@@ -1610,13 +1634,13 @@ begin
       Assert.AreEqual(S_OK, lAccessible.Get_accFocus(lChild));
       Assert.AreEqual<Integer>(varDispatch, VarType(lChild));
     end else begin
-      lExpectedFailure := 'UIA GetPatternProvider failed: EInvalidOperation';
+      lExpectedFailure := 'UIA GetPatternProvider failed: EInvalidOperation: Synthetic default action pattern failure.';
       Assert.AreEqual(E_UNEXPECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
       lRoot.Fail := False;
       Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
     end;
 
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lFailures := 0;
     for var lLine in TFile.ReadAllLines(lLogFile) do
@@ -1746,6 +1770,336 @@ begin
       'MSAA child enumeration should use direct provider-child access, not UIA Navigate callbacks.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MsaaNavigationMatchesLiveFrameworkChildOrder;
+var
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridAccessible: IAccessible;
+  lGridId: Integer;
+  lLeft, lRight: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IAccessible;
+  lSimple: IRawElementProviderSimple;
+  lUiaFragment, lUiaResult: IRawElementProviderFragment;
+  lId: PSafeArray;
+  lWindowedButton: TButton;
+  lEnd: OleVariant;
+
+  function ChildAt(aIndex: Integer): IAccessible;
+  var
+    lDispatch: IDispatch;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.Get_accChild(aIndex, lDispatch));
+    Result := AccessibleFromDispatch(lDispatch);
+  end;
+
+  procedure AssertMove(const aStartObject: IAccessible; aDirection, aStart: Integer;
+    const aExpectedName: string);
+  var
+    lTarget: IAccessible;
+    lResult: OleVariant;
+  begin
+    lResult := 77;
+    Assert.AreEqual<HRESULT>(S_OK, aStartObject.accNavigate(aDirection, aStart, lResult));
+    Assert.AreEqual(varDispatch, VarType(lResult));
+    lTarget := AccessibleFromDispatch(IDispatch(TVarData(lResult).VDispatch));
+    Assert.AreEqual(aExpectedName, AccessibleName(lTarget));
+  end;
+
+  procedure AssertOrder(aExpectedCount: Integer);
+  var
+    i, lCount: Integer;
+    lChild: IAccessible;
+    lName: string;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, lRoot.Get_accChildCount(lCount));
+    Assert.AreEqual(aExpectedCount, lCount);
+    AssertMove(lRoot, NAVDIR_FIRSTCHILD, CHILDID_SELF, AccessibleName(ChildAt(1)));
+    AssertMove(lRoot, NAVDIR_LASTCHILD, CHILDID_SELF, AccessibleName(ChildAt(lCount)));
+    lGridId := 0;
+    for i := 1 to lCount do
+    begin
+      lChild := ChildAt(i);
+      if AccessibleName(lChild) = 'Grid' then
+      begin
+        lGridId := i;
+        lGridAccessible := lChild;
+      end;
+      if i < lCount then
+      begin
+        lName := AccessibleName(ChildAt(i + 1));
+        AssertMove(lRoot, NAVDIR_NEXT, i, lName);
+        AssertMove(lChild, NAVDIR_NEXT, CHILDID_SELF, lName);
+      end;
+      if i > 1 then
+      begin
+        lName := AccessibleName(ChildAt(i - 1));
+        AssertMove(lRoot, NAVDIR_PREVIOUS, i, lName);
+        AssertMove(lChild, NAVDIR_PREVIOUS, CHILDID_SELF, lName);
+      end;
+    end;
+    lEnd := 77;
+    Assert.AreEqual<HRESULT>(S_FALSE, lRoot.accNavigate(NAVDIR_NEXT, lCount, lEnd));
+    Assert.IsTrue(VarIsEmpty(lEnd));
+    lEnd := 77;
+    Assert.AreEqual<HRESULT>(S_FALSE, ChildAt(1).accNavigate(NAVDIR_PREVIOUS, CHILDID_SELF, lEnd));
+    Assert.IsTrue(VarIsEmpty(lEnd));
+  end;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(0, 0, 360, 300);
+    lLeft := TLabel.Create(lForm);
+    lLeft.Parent := lForm;
+    lLeft.Caption := 'Before';
+    lLeft.Top := 12;
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Name := 'Grid';
+    lGrid.SetBounds(8, 34, 180, 100);
+    lRight := TLabel.Create(lForm);
+    lRight.Parent := lForm;
+    lRight.Caption := 'After';
+    lRight.Top := 152;
+    lWindowedButton := TButton.Create(lForm);
+    lWindowedButton.Parent := lForm;
+    lWindowedButton.Caption := 'Windowed button';
+    lWindowedButton.Top := 180;
+    lForm.Show;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lSimple));
+    Assert.IsTrue(Supports(lSimple, IRawElementProviderFragment, lUiaFragment));
+    lRoot := TAccessibilityMsaaBridge.CreateAccessible(lProvider.RawElementProvider);
+
+    AssertOrder(4);
+    Assert.IsTrue(lGridId > 0, 'The child order must include the hosted HWND grid.');
+    Assert.AreEqual<HRESULT>(S_OK, lUiaFragment.Navigate(NavigateDirection_Parent, lUiaResult));
+    Assert.IsNull(lUiaResult);
+    Assert.AreEqual<HRESULT>(S_OK, lUiaFragment.Navigate(NavigateDirection_NextSibling, lUiaResult));
+    Assert.IsNull(lUiaResult);
+    Assert.AreEqual<HRESULT>(S_OK, lUiaFragment.Navigate(NavigateDirection_PreviousSibling, lUiaResult));
+    Assert.IsNull(lUiaResult);
+    Assert.AreEqual<HRESULT>(S_OK, lUiaFragment.GetRuntimeId(lId));
+    Assert.IsTrue(lId = nil);
+
+    lGrid.Parent := nil;
+    TMsaaWinControlAccess(lWindowedButton).DestroyHandle;
+    Assert.IsFalse(lGrid.HandleAllocated);
+    Assert.IsFalse(lWindowedButton.HandleAllocated);
+    AssertOrder(2);
+    Assert.AreEqual(0, lGridId);
+    lEnd := 77;
+    Assert.AreEqual<HRESULT>(S_FALSE, lGridAccessible.accNavigate(NAVDIR_NEXT, CHILDID_SELF, lEnd));
+    Assert.IsTrue(VarIsEmpty(lEnd));
+    Assert.IsFalse(lGrid.HandleAllocated);
+    Assert.IsFalse(lWindowedButton.HandleAllocated);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.FrameworkKeyboardKeysReflectTheLiveCommandAndMnemonic;
+const
+  cAcceleratorKeyPropertyId = 30006;
+  cAccessKeyPropertyId = 30007;
+var
+  lAction: TAction;
+  lActions: TActionList;
+  lButton: TButton;
+  lCommand, lMnemonic: string;
+  lEdit: TEdit;
+  lHwndAccessible: IAccessible;
+  lHwndKey: WideString;
+  lForm: TForm;
+  lLabel: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lRoot: IRawElementProviderSimple;
+  lSpeedButton: TSpeedButton;
+
+  procedure AssertKeys(aControl: TControl; const aAccelerator, aAccess, aMsaa: string);
+  var
+    lAccessible: IAccessible;
+    lKey: WideString;
+    lSimple: IRawElementProviderSimple;
+    lValue: OleVariant;
+  begin
+    Assert.IsTrue(lLookup.TryFindProviderForControl(aControl, lSimple));
+    Assert.AreEqual<HRESULT>(S_OK, lSimple.GetPropertyValue(cAcceleratorKeyPropertyId, lValue));
+    Assert.AreEqual(aAccelerator, VarToStr(lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lSimple.GetPropertyValue(cAccessKeyPropertyId, lValue));
+    Assert.AreEqual(aAccess, VarToStr(lValue));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lSimple);
+    if aMsaa = '' then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+    end;
+    Assert.AreEqual(aMsaa, string(lKey));
+  end;
+
+begin
+  lForm := TForm.Create(nil);
+  try
+    lActions := TActionList.Create(lForm);
+    lAction := TAction.Create(lActions);
+    lAction.ActionList := lActions;
+    lAction.Caption := '&Next';
+    lAction.ShortCut := ShortCut(VK_F6, [ssCtrl, ssShift]);
+    lAction.OnExecute := RecordDefaultAction;
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Action := lAction;
+    lButton.Top := 28;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := '&Name';
+    lLabel.FocusControl := lButton;
+    lLabel.ShowAccelChar := False;
+    lSpeedButton := TSpeedButton.Create(lForm);
+    lSpeedButton.Parent := lForm;
+    lSpeedButton.Action := lAction;
+    lSpeedButton.Top := 72;
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := 108;
+    lEdit.PasswordChar := '*';
+    lEdit.Action := lAction;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+
+    Assert.AreEqual<LRESULT>(0, SendMessage(lButton.Handle, WM_GETOBJECT, 0, UiaRootObjectId));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lButton.Handle, OBJID_CLIENT,
+      IID_IAccessible, lHwndAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lHwndAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lHwndKey));
+
+    lMnemonic := ShortCutToText(ShortCut(Ord('N'), [ssAlt]));
+    lCommand := ShortCutToText(lAction.ShortCut);
+    Assert.IsTrue(SameText(lMnemonic, string(lHwndKey)));
+    AssertKeys(lButton, '', '', '');
+    AssertKeys(lLabel, '', '', '');
+    AssertKeys(lSpeedButton, lCommand, lMnemonic, lCommand);
+    AssertKeys(lEdit, '', '', '');
+
+    lActions.State := asSuspended;
+    AssertKeys(lSpeedButton, '', lMnemonic, lMnemonic);
+    lActions.State := asNormal;
+    lAction.ShortCut := 0;
+    AssertKeys(lSpeedButton, '', lMnemonic, lMnemonic);
+    lLabel.ShowAccelChar := True;
+    AssertKeys(lLabel, '', lMnemonic, lMnemonic);
+    lSpeedButton.Caption := 'Save && Close';
+    AssertKeys(lSpeedButton, '', '', '');
+    lButton.Enabled := False;
+    AssertKeys(lButton, '', '', '');
+    AssertKeys(lLabel, '', '', '');
+    lSpeedButton.Caption := '&Run';
+    lMnemonic := ShortCutToText(ShortCut(Ord('R'), [ssAlt]));
+    AssertKeys(lSpeedButton, '', lMnemonic, lMnemonic);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.MaskedShortcutTextUsesTheProcessPolicy;
+var
+  lAccessible: IAccessible;
+  lEdit: TEdit;
+  lForm: TForm;
+  lKey: WideString;
+  lLabel: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMnemonic: string;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lForm;
+    lLabel.Caption := '&Secret';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Top := lLabel.Height;
+    lLabel.FocusControl := lEdit;
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lLabel, lProvider));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+    lMnemonic := ShortCutToText(ShortCut(Ord('S'), [ssAlt]));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+    Assert.AreEqual(lMnemonic, string(lKey));
+
+    lEdit.PasswordChar := '*';
+    Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_AccessKeyPropertyId, lValue));
+    if not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual('', VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+      Assert.AreEqual('', string(lKey));
+    end else begin
+      Assert.AreEqual(lMnemonic, VarToStr(lValue));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lKey));
+      Assert.AreEqual(lMnemonic, string(lKey));
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityMsaaTests.ChecklistBooleanFlagDoesNotMaskItemNames;
+const
+  cItemText = 'Ordinary checklist text';
+var
+  lAccessible: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lForm: TForm;
+  lItem: IRawElementProviderSimple;
+  lList: TCheckListWithPasswordFlag;
+  lLookup: IAccessibilityVclProviderLookup;
+  lName: WideString;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TCheckListWithPasswordFlag.Create(lForm);
+    lList.Parent := lForm;
+    lList.Items.Add(cItemText);
+    lForm.Show;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lProvider));
+    Assert.IsTrue(Supports(lProvider, IAccessibilityProviderChildAccess, lChildAccess));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cItemText, string(lName));
+
+    lList.PasswordMode := True;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList));
+    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(cItemText, VarToStr(lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cItemText, string(lName));
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual(cItemText, string(lName));
+  finally
+    lForm.Free;
   end;
 end;
 

@@ -2,6 +2,9 @@ unit MaxLogic.Accessibility.Diagnostics;
 
 interface
 
+uses
+  System.SysUtils;
+
 type
   TAccessibilityProviderBoundaryCall = (pbcGetBoundingRectangle, pbcGetFragmentRoot, pbcGetHostRawElementProvider,
     pbcGetPatternProvider, pbcGetPropertyValue, pbcGetProviderOptions, pbcGetRuntimeId, pbcNavigate, pbcSetFocus,
@@ -54,7 +57,7 @@ type
     SortedChildrenSortCount: Integer;
   end;
 
-  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape);
+  TAccessibilityIdleProbe = (aipFormMarker, aipLabelState, aipPropertySnapshot, aipGridName, aipGridShape, aipFormWalk);
 
   TAccessibilityProviderHotspotMetrics = record
   public
@@ -188,7 +191,8 @@ type
     class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
     // ABI entry points that invoke adapter or application code log exceptions before returning a failure.
-    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject); overload; static;
+    class procedure LogBoundaryException(const aBoundary: string; aError: TObject; aMasked: Boolean); overload; static;
     class procedure CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
       aPropagateFailure: Boolean = False); static;
     class function BoundaryFailureCount: NativeUInt; static;
@@ -269,9 +273,13 @@ type
 
   TAccessibilityDiagnosticsInternals = record
   public
+    class function DescribeLogWriterState: string; static;
     class function DroppedLogRecordCount: Int64; static;
     class function FlushLog(aTimeoutMs: Cardinal): Boolean; static;
+    class function FlushLogWithWait(aTimeoutMs: Cardinal; const aWait: TFunc<THandle, Cardinal, Boolean>):
+      Boolean; static;
     class function LogFileWriteThreadId: Cardinal; static;
+    class procedure LogWithProducerHook(const aMessage: string; const aOnEnter: System.SysUtils.TProc); static;
     class function NativeLabelNameSynchronizationCount: Integer; static;
     class function PendingLogRecordCount: Integer; static;
     class procedure RecordNativeLabelNameSynchronization; static;
@@ -285,7 +293,7 @@ type
 implementation
 
 uses
-  System.Classes, System.Generics.Collections, System.SyncObjs, System.SysUtils, System.Types, Winapi.Windows,
+  System.Classes, System.Generics.Collections, System.SyncObjs, System.Types, Winapi.Windows,
   MaxLogic.Accessibility.UIAutomationCore;
 
 const
@@ -332,13 +340,14 @@ type
     fWriterBusy: Integer;
     fWriteFailed: Integer;
     procedure AddDroppedRecord;
-    function CompleteEntry: Boolean;
+    procedure CompleteEntry;
     function CurrentProducerCount: Integer;
     function CurrentPendingCount: Integer;
     procedure EnsureThread;
     procedure HandleWriterException(aException: Exception);
     function IsIdle: Boolean;
     procedure ProcessEntry(const aEntry: TAccessibilityDiagnosticLogEntry);
+    procedure SignalIfIdle;
     procedure WaitForProducers;
     procedure WriteDroppedSummary;
     procedure WriteLine(const aLine: string);
@@ -348,8 +357,8 @@ type
     procedure Configure(const aLogFile: string);
     procedure Disable;
     function DroppedRecordCount: Int64;
-    procedure Enqueue(const aMessage: string);
-    function Flush(aTimeoutMs: Cardinal): Boolean;
+    procedure Enqueue(const aMessage: string; const aOnEnter: System.SysUtils.TProc);
+    function Flush(aTimeoutMs: Cardinal; const aWait: TFunc<THandle, Cardinal, Boolean> = nil): Boolean;
     function IsEnabled: Boolean;
     function LogFileWriteThreadId: Cardinal;
     function PendingRecordCount: Integer;
@@ -410,7 +419,6 @@ end;
 
 procedure TAccessibilityDiagnosticWriterThread.Execute;
 var
-  lBecameIdle: Boolean;
   lEntry: TAccessibilityDiagnosticLogEntry;
   lWaitResult: TWaitResult;
 begin
@@ -433,7 +441,6 @@ begin
 
     fOwner.fPauseEvent.WaitFor(INFINITE);
     TInterlocked.Exchange(fOwner.fWriterBusy, 1);
-    lBecameIdle := False;
     try
       try
         fOwner.ProcessEntry(lEntry);
@@ -445,19 +452,15 @@ begin
       end;
     finally
       try
-        lBecameIdle := fOwner.CompleteEntry;
+        fOwner.CompleteEntry;
       except
         on E: Exception do
         begin
           fOwner.HandleWriterException(E);
-          lBecameIdle := fOwner.CurrentPendingCount = 0;
         end;
       end;
       TInterlocked.Exchange(fOwner.fWriterBusy, 0);
-      if lBecameIdle and (fOwner.CurrentPendingCount = 0) then
-      begin
-        fOwner.fIdleEvent.SetEvent;
-      end;
+      fOwner.SignalIfIdle;
     end;
   end;
 end;
@@ -504,13 +507,11 @@ begin
   TInterlocked.Increment(fDroppedUnreportedCount);
 end;
 
-function TAccessibilityDiagnosticWriter.CompleteEntry: Boolean;
+procedure TAccessibilityDiagnosticWriter.CompleteEntry;
 begin
-  Result := TInterlocked.Decrement(fPendingRecordCount) = 0;
-  if Result then
+  if TInterlocked.Decrement(fPendingRecordCount) = 0 then
   begin
     WriteDroppedSummary;
-    Result := CurrentPendingCount = 0;
   end;
 end;
 
@@ -607,7 +608,7 @@ begin
   Result := TInterlocked.Read(fDroppedRecordCount);
 end;
 
-procedure TAccessibilityDiagnosticWriter.Enqueue(const aMessage: string);
+procedure TAccessibilityDiagnosticWriter.Enqueue(const aMessage: string; const aOnEnter: System.SysUtils.TProc);
 var
   lEntry: TAccessibilityDiagnosticLogEntry;
   lPendingCount: Integer;
@@ -619,6 +620,10 @@ begin
 
   TInterlocked.Increment(fActiveProducerCount);
   try
+    if Assigned(aOnEnter) then
+    begin
+      aOnEnter();
+    end;
     if not IsEnabled then
     begin
       Exit;
@@ -636,31 +641,33 @@ begin
     if fQueue.PushItem(lEntry) <> wrSignaled then
     begin
       AddDroppedRecord;
-      if TInterlocked.Decrement(fPendingRecordCount) = 0 then
-      begin
-        fIdleEvent.SetEvent;
-      end;
+      TInterlocked.Decrement(fPendingRecordCount);
     end;
   finally
-    TInterlocked.Decrement(fActiveProducerCount);
+    if TInterlocked.Decrement(fActiveProducerCount) = 0 then
+    begin
+      SignalIfIdle;
+    end;
   end;
 end;
 
-function TAccessibilityDiagnosticWriter.Flush(aTimeoutMs: Cardinal): Boolean;
+function TAccessibilityDiagnosticWriter.Flush(aTimeoutMs: Cardinal;
+  const aWait: TFunc<THandle, Cardinal, Boolean>): Boolean;
 var
   lElapsedMs: UInt64;
+  lSignaled: Boolean;
   lStartedAt: UInt64;
   lWaitMs: Cardinal;
 begin
-  Result := False;
   lStartedAt := GetTickCount64;
-  while not Result do
+  while True do
   begin
     fIdleEvent.ResetEvent;
     if IsIdle then
     begin
-      Result := True;
-      Break;
+      // Restore the signal in case another flush is about to wait on the same event.
+      fIdleEvent.SetEvent;
+      Exit(True);
     end;
 
     if aTimeoutMs = INFINITE then
@@ -675,11 +682,18 @@ begin
       lWaitMs := Cardinal(aTimeoutMs - lElapsedMs); //PALOFF WARN52 elapsed time is bounded above
     end;
 
-    if fIdleEvent.WaitFor(lWaitMs) <> wrSignaled then
+    if Assigned(aWait) then
+    begin
+      lSignaled := aWait(fIdleEvent.Handle, lWaitMs);
+    end else begin
+      lSignaled := fIdleEvent.WaitFor(lWaitMs) = wrSignaled;
+    end;
+    if not lSignaled then
     begin
       Break;
     end;
   end;
+  Result := IsIdle;
 end;
 
 procedure TAccessibilityDiagnosticWriter.HandleWriterException(aException: Exception);
@@ -766,6 +780,14 @@ begin
       [cDiagnosticsLogSummaryReserve]);
   end else begin
     fMaximumLogBytes := aMaxBytes;
+  end;
+end;
+
+procedure TAccessibilityDiagnosticWriter.SignalIfIdle;
+begin
+  if IsIdle then
+  begin
+    fIdleEvent.SetEvent;
   end;
 end;
 
@@ -967,6 +989,7 @@ begin
     ',"idlePropertySnapshotProbeCount":' + IntToStr(IdleProbeCounts[aipPropertySnapshot]) +
     ',"idleGridNameProbeCount":' + IntToStr(IdleProbeCounts[aipGridName]) +
     ',"idleGridShapeProbeCount":' + IntToStr(IdleProbeCounts[aipGridShape]) +
+    ',"idleFormWalkCount":' + IntToStr(IdleProbeCounts[aipFormWalk]) +
     ',"managerHookLookupCount":' + IntToStr(ManagerHookLookupCount) +
     ',"managerHookLookupProbeCount":' + IntToStr(ManagerHookLookupProbeCount) +
     ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +
@@ -1348,7 +1371,7 @@ begin
   end;
 end;
 
-class procedure TAccessibilityDiagnostics.Log(const aMessage: string);
+procedure EnqueueDiagnosticRecord(const aMessage: string; const aOnEnter: System.SysUtils.TProc);
 begin
   if not gDiagnosticsWriterLock.TryBeginRead then
   begin
@@ -1357,11 +1380,16 @@ begin
   try
     if gDiagnosticsWriter <> nil then
     begin
-      gDiagnosticsWriter.Enqueue(aMessage);
+      gDiagnosticsWriter.Enqueue(aMessage, aOnEnter);
     end;
   finally
     gDiagnosticsWriterLock.EndRead;
   end;
+end;
+
+class procedure TAccessibilityDiagnostics.Log(const aMessage: string);
+begin
+  EnqueueDiagnosticRecord(aMessage, nil);
 end;
 
 procedure LogBoundaryFailure(const aMessage: string);
@@ -1411,6 +1439,12 @@ begin
 end;
 
 class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject);
+begin
+  LogBoundaryException(aBoundary, aError, False);
+end;
+
+class procedure TAccessibilityDiagnostics.LogBoundaryException(const aBoundary: string; aError: TObject;
+  aMasked: Boolean);
 var
   lMessage: string;
 begin
@@ -1425,7 +1459,15 @@ begin
     if aError <> nil then
     begin
       lMessage := lMessage + ': ' + aError.ClassName;
-      // Application exception messages can contain protected control text.
+      if aError is Exception then
+      begin
+        if aMasked then
+        begin
+          lMessage := lMessage + ': [masked]';
+        end else begin
+          lMessage := lMessage + ': ' + (aError as Exception).Message;
+        end;
+      end;
     end;
     LogBoundaryFailure(lMessage);
   except
@@ -2462,6 +2504,34 @@ begin
   end;
 end;
 
+class function TAccessibilityDiagnosticsInternals.DescribeLogWriterState: string;
+var
+  lBusy: Boolean;
+  lPaused: Boolean;
+  lPending: Integer;
+  lProducers: Integer;
+begin
+  gDiagnosticsWriterLock.BeginRead;
+  try
+    lPending := 0;
+    lProducers := 0;
+    lBusy := False;
+    lPaused := False;
+    if gDiagnosticsWriter <> nil then
+    begin
+      lPending := gDiagnosticsWriter.CurrentPendingCount;
+      lProducers := gDiagnosticsWriter.CurrentProducerCount;
+      lBusy := TInterlocked.CompareExchange(gDiagnosticsWriter.fWriterBusy, 0, 0) <> 0;
+      lPaused := WaitForSingleObject(gDiagnosticsWriter.fPauseEvent.Handle, 0) = WAIT_TIMEOUT;
+    end;
+    Result := Format('Writer state: pending=%d, producers=%d, busy=%s, idle=%s, paused=%s.',
+      [lPending, lProducers, BoolToStr(lBusy, True),
+       BoolToStr((lPending = 0) and (lProducers = 0) and not lBusy, True), BoolToStr(lPaused, True)]);
+  finally
+    gDiagnosticsWriterLock.EndRead;
+  end;
+end;
+
 class function TAccessibilityDiagnosticsInternals.DroppedLogRecordCount: Int64;
 begin
   gDiagnosticsWriterLock.BeginRead;
@@ -2478,9 +2548,15 @@ end;
 
 class function TAccessibilityDiagnosticsInternals.FlushLog(aTimeoutMs: Cardinal): Boolean;
 begin
+  Result := FlushLogWithWait(aTimeoutMs, nil);
+end;
+
+class function TAccessibilityDiagnosticsInternals.FlushLogWithWait(aTimeoutMs: Cardinal;
+  const aWait: TFunc<THandle, Cardinal, Boolean>): Boolean;
+begin
   gDiagnosticsWriterLock.BeginRead;
   try
-    Result := (gDiagnosticsWriter = nil) or gDiagnosticsWriter.Flush(aTimeoutMs);
+    Result := (gDiagnosticsWriter = nil) or gDiagnosticsWriter.Flush(aTimeoutMs, aWait);
   finally
     gDiagnosticsWriterLock.EndRead;
   end;
@@ -2498,6 +2574,12 @@ begin
   finally
     gDiagnosticsWriterLock.EndRead;
   end;
+end;
+
+class procedure TAccessibilityDiagnosticsInternals.LogWithProducerHook(const aMessage: string;
+  const aOnEnter: System.SysUtils.TProc);
+begin
+  EnqueueDiagnosticRecord(aMessage, aOnEnter);
 end;
 
 class function TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount: Integer;

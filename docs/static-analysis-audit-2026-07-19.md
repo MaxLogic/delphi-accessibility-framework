@@ -138,6 +138,8 @@ The original audit used the certification tool candidate with executable SHA-256
 
 ## Commands
 
+The unfiltered test command runs the main DUnitX suite and the NoTmsAdapter compatibility executable.
+
 ```powershell
 .\scripts\analyze.ps1 -Config Release -Platform Win32
 $lResult = Invoke-Pester -Path .\scripts\tests\analyze.Tests.ps1 -PassThru; if ($lResult.FailedCount -ne 0) { exit 1 }

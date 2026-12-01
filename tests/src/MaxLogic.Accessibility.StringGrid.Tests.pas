@@ -18,6 +18,10 @@ type
     [Test]
     [Category('StringGridAccessibility,WindowRoots')]
     procedure UiaClientFindsGridCellAfterInstallingOnFocusedForm;
+    [TestCase('Ready and completed', 'True')]
+    [TestCase('Early exit', 'False')]
+    [Category('GridFocusClient')]
+    procedure DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);
     [Test]
     [Category('StringGridAccessibility,WindowRoots')]
     [TestCase('VCL', 'False')]
@@ -48,6 +52,60 @@ type
     procedure UiaRawSiblingWalkPreservesHostedGridNeighbors;
     [Test]
     procedure GridProviderExposesDataGridPatternsAndVisibleCells;
+    [TestCase('VCL grid with a glyph', 'False,False,Default')]
+    [TestCase('TMS grid with VCL adapter', 'True,False,Default')]
+    [TestCase('TMS grid with TMS adapter', 'True,True,Default')]
+    [Category('A11y190Matrix,A11y190Grid,FinalFollowups')]
+    [TestCase('TAdvColumnGrid', 'True,True,TAdvColumnGrid')]
+    [TestCase('TDBAdvGrid', 'True,True,TDBAdvGrid')]
+    procedure GridPasswordGlyphDoesNotMaskOrdinaryCells(aUseTms, aUseTmsAdapter: Boolean; const aGridType: string);
+    [Test]
+    [Category('NameAudit,FinalFollowups')]
+    procedure NameAuditSkipsInternalTmsGridChildren;
+    [Test]
+    [Category('GridFocusClient,FinalFollowups,LateChildProbe')]
+    procedure ChildProbeAllowsLateReadiness;
+    [TestCase('Before installation', 'True')]
+    [TestCase('After installation', 'False')]
+    [Category('DrawGridDescription,AdapterRegistrars,WindowRoots')]
+    procedure DrawGridDescriptionTogglesTheHostedCellTree(aSetBeforeInstall: Boolean);
+    [Test]
+    [Category('DrawGridDescription')]
+    procedure StringGridDescriptionIsOnDemandAndRespectsMaskedText;
+    [Test]
+    [Category('DrawGridDescription')]
+    procedure DrawGridDescriptionNamesTheFocusedRow;
+    [Test]
+    [Category('DrawGridDescription,GridFollowups')]
+    procedure StringGridDescriptionNamesTheFocusedRow;
+
+    [Category('GridDescriptionCommit,DrawGridDescription')]
+    [TestCase('Row callback applies protection', 'True,True')]
+    [TestCase('Row callback removes protection', 'True,False')]
+    [TestCase('Cell callback applies protection', 'False,True')]
+    [TestCase('Cell callback removes protection', 'False,False')]
+    procedure GridDescriptionUsesProtectionAfterCallbacks(aRowName, aProtect: Boolean);
+    [Category('GridDescriptionCommit,DrawGridDescription')]
+    [TestCase('Column count changes', 'False')]
+    [TestCase('Grid is freed', 'True')]
+    procedure GridDescriptionDropsAnInvalidatedRow(aFreeGrid: Boolean);
+    [TestCase('Set headers', 'False')]
+    [TestCase('Clear headers', 'True')]
+    [Category('Grid,GridFollowups')]
+    procedure GridHeadersRejectWorkerThread(aClear: Boolean);
+    [Test]
+    [Category('DrawGridDescription')]
+    procedure DrawGridDescriptionRegistrationKeepsTheWindowLazy;
+    [Test]
+    [Category('DrawGridDescription,A11Y196')]
+    procedure DrawGridDescriptionQueriesKeepTheWindowLazy;
+    [Test]
+    [Category('DrawGridDescription,AdvStringGridAccessibility')]
+    procedure TmsDescriptionUsesDisplayCoordinatesAndMergeRepresentative;
+    [Category('GridPruningOrder,Msaa')]
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    procedure GridBatchPruningKeepsNavigationOrder(aUseTms: Boolean);
     [Category('StringGridAccessibility,A11Y198')]
     [TestCase('Accepted cell select', 'Accepted')]
     [TestCase('Accepted cell add to selection', 'Add')]
@@ -88,12 +146,26 @@ type
     [TestCase('TMS', 'True')]
     [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures,GridDetachReview')]
     procedure RetainedGridCanBeQueriedAfterDetachingAndReparenting(aUseTms: Boolean);
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    [Category('A11Y196GridHeaders,GridDetachReview')]
+    procedure DeclaredGridHeadersStayLazyUntilVclCreatesWindow(aUseTms: Boolean);
     [TestCase('Detached VCL', 'False,True')]
     [TestCase('Detached TMS', 'True,True')]
     [TestCase('Handle-less VCL', 'False,False')]
     [TestCase('Handle-less TMS', 'True,False')]
     [Category('GridDetachReview')]
     procedure FormHitTestSkipsGridWithoutWindow(aUseTms, aDetach: Boolean);
+    [TestCase('Detached VCL', 'False,True')]
+    [TestCase('Detached TMS', 'True,True')]
+    [TestCase('Handle-less VCL', 'False,False')]
+    [TestCase('Handle-less TMS', 'True,False')]
+    [Category('A11Y202,GridDetachReview')]
+    procedure DeclaredHeadersRequireAnExistingGridWindow(aUseTms, aDetach: Boolean);
+    [TestCase('Detached', 'True')]
+    [TestCase('Handle-less', 'False')]
+    [Category('GridDetachReview')]
+    procedure RetainedRowNameReadRequiresAnExistingGridWindow(aDetach: Boolean);
     [TestCase('Never shown VCL', 'False,False')]
     [TestCase('Never shown TMS', 'True,False')]
     [TestCase('Recreated VCL', 'False,True')]
@@ -127,6 +199,39 @@ type
     [TestCase('VCL cell', 'False,False')]
     [TestCase('TMS cell', 'False,True')]
     procedure HostedGridTransfersFocusToRootWhenCurrentRowScrollsOut(aRowSelect, aUseTms: Boolean);
+    [Category('StringGridAccessibility,Grid,A11Y221')]
+    [TestCase('VCL cell', '0,False,False')]
+    [TestCase('VCL row', '0,True,False')]
+    [TestCase('VCL range', '0,False,True')]
+    [TestCase('VCL viewport', '1,False,False')]
+    [TestCase('TMS default cell', '2,False,False')]
+    [TestCase('TMS default row', '2,True,False')]
+    [TestCase('TMS move selection', '3,False,False')]
+    [TestCase('TMS viewport cell', '4,False,False')]
+    [TestCase('TMS viewport row', '4,True,False')]
+    [TestCase('TMS disabled wheel', '5,False,False')]
+    [TestCase('VCL forwarded message', '6,False,False')]
+    [TestCase('VCL nested notification and restore', '7,False,False')]
+    [TestCase('VCL three notches', '8,False,False')]
+    [TestCase('VCL unfocused', '9,False,False')]
+    [TestCase('TMS unfocused', '10,False,False')]
+    [TestCase('VCL MSAA only', '11,False,False')]
+    [TestCase('Described draw grid cell', '12,False,False')]
+    [TestCase('Described draw grid row', '12,True,False')]
+    procedure HostedGridWheelPublishesFocusOnlyForRowMoves(aMode: Integer; aRowSelect, aRangeSelect: Boolean);
+    [Category('StringGridAccessibility,Grid,A11Y202')]
+    [TestCase('VCL explicit', 'False,False')]
+    [TestCase('TMS explicit', 'True,False')]
+    [TestCase('TMS native convenience', 'True,True')]
+    procedure DeclaredGridHeadersPreserveDataAndClearLive(aUseTms, aUseNative: Boolean);
+    [Category('StringGridAccessibility,Grid,A11Y202')]
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    procedure DeclaredHeadersFollowTheViewport(aUseTms: Boolean);
+    [Category('StringGridAccessibility,Grid,A11Y202')]
+    [TestCase('VCL', 'False')]
+    [TestCase('TMS', 'True')]
+    procedure HeaderDeclarationsInvalidateTheGridOnce(aUseTms: Boolean);
     [Test]
     [Category('StringGridAccessibility,Grid,A11Y216')]
     procedure RowSelectionModeChangeDisconnectsRemovedRows;
@@ -144,16 +249,30 @@ type
 implementation
 
 uses
-  System.Classes, System.IOUtils, System.StrUtils, System.SysUtils, System.Types, System.Variants,
+  System.Classes, System.Generics.Collections, System.Hash, System.IOUtils, System.JSON, System.StrUtils,
+  System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
-  AdvGrid, DUnitX.Assert,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
+  AdvCGrid, AdvGrid, AdvObj, DBAdvGrid, DUnitX.Assert,
+  MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.Msaa,
+  MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
   MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
+const
+  cLateProbeReady = '--include:LateChildProbe';
+
 type
+  TGridWithPasswordGlyph = class(TStringGrid)
+  private
+    fPasswordChar: Char;
+  published
+    property PasswordChar: Char read fPasswordChar write fPasswordChar;
+    property Text;
+  end;
+
   TWinControlAccess = class(TWinControl);
 
   THitTestWalkProbe = class(TAccessibilityProviderNode)
@@ -166,15 +285,26 @@ type
     property Walks: Integer read fWalks write fWalks;
   end;
 
-  TGridScrollUiaRecorder = class(TInterfacedObject, IAccessibilityUiaApi)
+  TGridScrollUiaRecorder = class(TInterfacedObject, IAccessibilityUiaApi, IAccessibilityWinEventSink)
   private
     fDisconnectTarget: IRawElementProviderSimple;
     fFocusEvents: Integer;
     fFocusTarget: IRawElementProviderSimple;
+    fGridNameReadCount: Integer;
+    fReadGridNameOnPropertyChange: Boolean;
+    fGridHandouts: Integer;
+    fListensOnlyForMsaa: Boolean;
     fNotifications: Integer;
+    fSelectionEvents: Integer;
+    fStructureEvents: Integer;
+    fStructureTarget: IRawElementProviderSimple;
+    fStructureType: StructureChangeType;
+    fWatchHwnd: HWND;
+    fWinFocusEvents: Integer;
     fTargetDisconnects: Integer;
   public
     function ClientsAreListening: Boolean;
+    procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
@@ -197,6 +327,15 @@ type
       var aCanSelect: Boolean);
   end;
 
+  TGridViewportWheel = class(TStringGrid)
+  protected
+    function DoMouseWheel(aShift: TShiftState; aWheelDelta: Integer; aMousePos: TPoint): Boolean; override;
+  public
+    ScrollOnly: Boolean;
+    RestoreRow: Boolean;
+    SawIntermediateRowChange: Boolean;
+  end;
+
   TStringGridFixtureClass = class of TStringGrid;
 
   TGridSelectionProbe = class(TStringGrid)
@@ -215,6 +354,41 @@ type
 
 function TGridScrollUiaRecorder.ClientsAreListening: Boolean;
 begin
+  Result := not fListensOnlyForMsaa;
+end;
+
+procedure TGridScrollUiaRecorder.NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
+begin
+  if (aEvent = EVENT_OBJECT_FOCUS) and (aHwnd = fWatchHwnd) and
+    (aObjectId = $FFFFFFFC) and (aChildId = CHILDID_SELF) then
+  begin
+    Inc(fWinFocusEvents);
+  end;
+end;
+
+function TGridViewportWheel.DoMouseWheel(aShift: TShiftState; aWheelDelta: Integer; aMousePos: TPoint): Boolean;
+var
+  lPreviousRow: Integer;
+begin
+  if not ScrollOnly then
+  begin
+    lPreviousRow := Row;
+    Result := inherited DoMouseWheel(aShift, aWheelDelta, aMousePos);
+    if RestoreRow then
+    begin
+      SawIntermediateRowChange := SawIntermediateRowChange or (Row <> lPreviousRow);
+      Perform(CM_CHANGED, 0, 0);
+      Row := lPreviousRow;
+      Perform(CM_CHANGED, 0, 0);
+    end;
+    Exit;
+  end;
+  if aWheelDelta < 0 then
+  begin
+    TopRow := TopRow + 3;
+  end else begin
+    TopRow := TopRow - 3;
+  end;
   Result := True;
 end;
 
@@ -240,14 +414,24 @@ begin
   begin
     Inc(fFocusEvents);
     fFocusTarget := aProvider;
+  end else if aEventId = UIA_SelectionItem_ElementSelectedEventId then
+  begin
+    Inc(fSelectionEvents);
   end;
   Result := S_OK;
 end;
 
 function TGridScrollUiaRecorder.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
   aPropertyId: PROPERTYID; const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
+var
+  lName: OleVariant;
 begin
   Result := S_OK;
+  if fReadGridNameOnPropertyChange and (aPropertyId = UIA_NamePropertyId) then
+  begin
+    Inc(fGridNameReadCount);
+    Result := aProvider.GetPropertyValue(UIA_NamePropertyId, lName);
+  end;
 end;
 
 function TGridScrollUiaRecorder.RaiseNotification(const aProvider: IRawElementProviderSimple;
@@ -261,12 +445,19 @@ end;
 function TGridScrollUiaRecorder.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
   aStructureChangeType: StructureChangeType; const aRuntimeId: TArray<Integer>): HRESULT;
 begin
+  Inc(fStructureEvents);
+  fStructureTarget := aProvider;
+  fStructureType := aStructureChangeType;
   Result := S_OK;
 end;
 
 function TGridScrollUiaRecorder.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
   const aProvider: IRawElementProviderSimple): LRESULT;
 begin
+  if aHwnd = fWatchHwnd then
+  begin
+    Inc(fGridHandouts);
+  end;
   Result := 0;
 end;
 
@@ -334,16 +525,16 @@ begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
 
-  if aUseTms then
+  if aGridClass = nil then
   begin
-    aGrid := TAdvStringGrid.Create(aForm);
-  end else begin
-    if aGridClass = nil then
+    if aUseTms then
     begin
+      aGridClass := TAdvStringGrid;
+    end else begin
       aGridClass := TStringGrid;
     end;
-    aGrid := aGridClass.Create(aForm);
   end;
+  aGrid := aGridClass.Create(aForm);
   aGrid.Name := 'OrdersGrid';
   aGrid.Parent := aForm;
   aGrid.SetBounds(ScaleValue(8), ScaleValue(8), ScaleValue(250), ScaleValue(115));
@@ -372,7 +563,7 @@ begin
 end;
 
 procedure CreateScrollableGridFixture(out aForm: TForm; out aGrid: TStringGrid;
-  aUseTms: Boolean = False);
+  aUseTms: Boolean = False; aVclClass: TStringGridFixtureClass = nil);
 begin
   aForm := TForm.Create(nil);
   aForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(420), ScaleValue(260));
@@ -380,6 +571,9 @@ begin
   if aUseTms then
   begin
     aGrid := TAdvStringGrid.Create(aForm);
+  end else if aVclClass <> nil then
+  begin
+    aGrid := aVclClass.Create(aForm);
   end else begin
     aGrid := TStringGrid.Create(aForm);
   end;
@@ -541,20 +735,27 @@ begin
           Assert.IsTrue(SetEvent(lReady));
           Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lStart, 10000),
             'The host did not finish installing the grid provider.');
-          lFocus := Default(TGUIThreadInfo);
-          lFocus.cbSize := SizeOf(lFocus);
-          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
-          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
-          if lOldWindow <> 0 then
+          if lGridWindow = 0 then
           begin
-            CheckRecreatedGridClient(aClient, lOldWindow, lGridWindow);
-          end;
-          lStatus := UiaGetFocusedElement(aClient, lItem);
-          Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
-          Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
-          if lStatus = S_OK then
-          begin
-            CheckGridItem(lItem, lCellClass, 'Running');
+            // The headless startup probe exercises the same child and handshake.
+            Assert.AreEqual<UINT>(0, GetConsoleCP, 'The detached test client acquired a console.');
+            lStatus := S_OK;
+          end else begin
+            lFocus := Default(TGUIThreadInfo);
+            lFocus.cbSize := SizeOf(lFocus);
+            Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+            Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+            if lOldWindow <> 0 then
+            begin
+              CheckRecreatedGridClient(aClient, lOldWindow, lGridWindow);
+            end;
+            lStatus := UiaGetFocusedElement(aClient, lItem);
+            Assert.IsTrue(GetGUIThreadInfo(0, lFocus));
+            Assert.AreEqual<HWND>(lGridWindow, lFocus.hwndFocus);
+            if lStatus = S_OK then
+            begin
+              CheckGridItem(lItem, lCellClass, 'Running');
+            end;
           end;
         end));
     finally
@@ -650,7 +851,7 @@ begin
   end;
 end;
 
-function CellIsVisible(aGrid: TStringGrid; aCol: Integer; aRow: Integer): Boolean;
+function CellIsVisible(aGrid: TDrawGrid; aCol: Integer; aRow: Integer): Boolean;
 var
   lCellRect: TRect;
 begin
@@ -714,27 +915,17 @@ begin
   Assert.AreEqual(lCellRect.Height, Integer(Round(lBounds.Height)));
 end;
 
-procedure RequireGridFocusFromProcess(aGrid: TStringGrid; const aBeforeStart: TProc; aOldWindow: HWND = 0);
+procedure ExerciseGridFocusClient(aGridWindow: HWND; const aInstall: TProc; aOldWindow: HWND = 0;
+  const aCellClass: string = 'TStringGridCell');
+const
+  cDescription = 'separate UIA focus client';
 var
-  lCellClass: string;
-  lCommandLine: string;
-  lExitCode: DWORD;
-  lExe: string;
-  lGridWindow: HWND;
   lId: TGUID;
-  lProcess: TProcessInformation;
+  lProcess: THandle;
   lReady: THandle;
   lSignal: string;
   lStart: THandle;
-  lStartup: TStartupInfo;
 begin
-  lGridWindow := aGrid.Handle;
-  lCellClass := 'TStringGridCell';
-  if aGrid is TAdvStringGrid then
-  begin
-    lCellClass := 'TAdvStringGridCell';
-  end;
-
   Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
   lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
   lReady := CreateEvent(nil, True, False, PChar(lSignal + '-ready'));
@@ -743,41 +934,114 @@ begin
     lStart := CreateEvent(nil, True, False, PChar(lSignal + '-start'));
     Assert.IsTrue(lStart <> 0, 'Could not create the client start event.');
     try
-      // Same-process UIA can fail during provider takeover. Use a separate client as a screen reader does.
-      lExe := ParamStr(0);
-      lCommandLine := Format('"%s" %s %s %s %s %s',
-        [lExe, cGridFocusClientSwitch, lSignal, UIntToStr(lGridWindow), UIntToStr(aOldWindow), lCellClass]);
-      UniqueString(lCommandLine);
-      lStartup := Default(TStartupInfo);
-      lStartup.cb := SizeOf(lStartup);
-      Assert.IsTrue(CreateProcess(PChar(lExe), PChar(lCommandLine), nil, nil, False, CREATE_NO_WINDOW,
-        nil, nil, lStartup, lProcess), 'Could not start the separate UIA focus client.');
-      CloseHandle(lProcess.hThread);
+      lProcess := StartUiaChild(Format('%s %s %s %s %s',
+        [cGridFocusClientSwitch, lSignal, UIntToStr(aGridWindow), UIntToStr(aOldWindow), aCellClass]), cDescription);
       try
-        Assert.IsTrue(WaitForUiaSignal(lReady, 5000), 'The UIA focus client did not become ready.');
-        if Assigned(aBeforeStart) then
+        RequireUiaChildReady(lProcess, lReady, GetTickCount64 + 5000, cDescription);
+        if Assigned(aInstall) then
         begin
-          aBeforeStart;
+          aInstall();
         end;
-        Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'The grid HWND must retain keyboard focus.');
-        Assert.IsTrue(SetEvent(lStart));
-        Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 15000), 'The separate UIA focus client timed out.');
-        Assert.IsTrue(GetExitCodeProcess(lProcess.hProcess, lExitCode));
-        Assert.AreEqual<DWORD>(0, lExitCode, Format('Separate UIA focus client exit code 0x%.8x.', [lExitCode]));
+        Assert.IsTrue(SetEvent(lStart), 'Could not release the UIA focus client for its focus check.');
+        RequireUiaChildExit(lProcess, GetTickCount64 + 15000, 'The separate UIA client focus check');
       finally
-        try
-          if WaitForSingleObject(lProcess.hProcess, 0) = WAIT_TIMEOUT then
-          begin
-            TerminateProcess(lProcess.hProcess, 1);
-            Assert.IsTrue(WaitForUiaSignal(lProcess.hProcess, 5000),
-              'The separate UIA focus client did not exit after termination.');
-          end;
-        finally
-          CloseHandle(lProcess.hProcess);
-        end;
+        StopUiaChild(lProcess, cDescription);
       end;
     finally
       CloseHandle(lStart);
+    end;
+  finally
+    CloseHandle(lReady);
+  end;
+end;
+
+procedure RequireGridFocusFromProcess(aGrid: TStringGrid; const aBeforeStart: TProc; aOldWindow: HWND = 0);
+var
+  lCellClass: string;
+  lGridWindow: HWND;
+begin
+  lGridWindow := aGrid.Handle;
+  lCellClass := 'TStringGridCell';
+  if aGrid is TAdvStringGrid then
+  begin
+    lCellClass := 'TAdvStringGridCell';
+  end;
+  ExerciseGridFocusClient(lGridWindow,
+    procedure
+    begin
+      if Assigned(aBeforeStart) then
+      begin
+        aBeforeStart;
+      end;
+      Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'The grid HWND must retain keyboard focus.');
+    end, aOldWindow, lCellClass);
+end;
+
+procedure TStringGridAccessibilityTests.DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);
+var
+  lAvailable: DWORD;
+  lError: DWORD;
+  lId: TGUID;
+  lPipeRead: THandle;
+  lPipeWrite: THandle;
+  lProcess: THandle;
+  lReady: THandle;
+  lSignal: string;
+begin
+  if aCanOpenReadyEvent then
+  begin
+    if not CreatePipe(lPipeRead, lPipeWrite, nil, 0) then
+    begin
+      RaiseLastOSError;
+    end;
+    try
+      if not SetHandleInformation(lPipeWrite, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) then
+      begin
+        RaiseLastOSError;
+      end;
+      ExerciseGridFocusClient(0,
+        procedure
+        begin
+          // The child is waiting for the start signal. EOF requires every write handle to be closed.
+          if not CloseHandle(lPipeWrite) then
+          begin
+            RaiseLastOSError;
+          end;
+          lPipeWrite := 0;
+          if PeekNamedPipe(lPipeRead, nil, 0, nil, @lAvailable, nil) then
+          begin
+            Assert.Fail('The detached client inherited an unrelated pipe writer.');
+          end else begin
+            lError := GetLastError;
+            Assert.AreEqual<DWORD>(ERROR_BROKEN_PIPE, lError, 'The unrelated pipe must reach EOF.');
+          end;
+        end);
+    finally
+      if lPipeWrite <> 0 then
+      begin
+        CloseHandle(lPipeWrite);
+      end;
+      CloseHandle(lPipeRead);
+    end;
+    Exit;
+  end;
+
+  Assert.AreEqual<HRESULT>(S_OK, CreateGUID(lId));
+  lSignal := 'Local\MaxLogic.Accessibility.GridFocus.' + GUIDToString(lId);
+  lReady := CreateEvent(nil, True, False, nil);
+  Assert.IsTrue(lReady <> 0, 'Could not create the unsignaled ready event.');
+  try
+    // The child cannot open the named event, while the parent waits on an unrelated unsignaled event.
+    lProcess := StartUiaChild(Format('%s %s 0', [cGridFocusClientSwitch, lSignal]), 'startup probe');
+    try
+      Assert.WillRaiseWithMessage(
+        procedure
+        begin
+          RequireUiaChildReady(lProcess, lReady, GetTickCount64 + 5000, 'startup probe');
+        end,
+        EInvalidOperation, 'The startup probe exited before readiness (exit code 0x00000001).');
+    finally
+      StopUiaChild(lProcess, 'startup probe');
     end;
   finally
     CloseHandle(lReady);
@@ -1414,6 +1678,903 @@ begin
   end;
 end;
 
+type
+  TGridCellDescriptionProbe = class
+  public
+    Calls: Integer;
+    SkipMiddleColumn: Boolean;
+    RaiseOnRead: Boolean;
+    function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+  end;
+
+function TGridCellDescriptionProbe.Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Assert.AreEqual<DWORD>(MainThreadID, GetCurrentThreadId);
+  Inc(Calls);
+  if RaiseOnRead then
+  begin
+    raise EInvalidOperation.Create('Owner-drawn probe exception.');
+  end;
+  if SkipMiddleColumn and (aCol = 1) then
+  begin
+    Exit('');
+  end;
+  Result := Format('%s [%d,%d]', [aGrid.Name, aCol, aRow]);
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionNamesTheFocusedRow;
+var
+  lAccessible: IAccessible;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TDrawGrid;
+  lName: WideString;
+  lProbe: TGridCellDescriptionProbe;
+  lProvider: IAccessibilityProviderNode;
+begin
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Name := 'DrawnGrid';
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+    lGrid.FixedCols := 0;
+    lGrid.ColCount := 3;
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProbe.SkipMiddleColumn := True;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    Assert.AreEqual(0, lProbe.Calls, 'Resolving focus must leave Name on demand.');
+    Assert.AreEqual('DrawnGrid [0,1], DrawnGrid [2,1]', ProviderStringProperty(lFocus, UIA_NamePropertyId));
+    Assert.AreEqual(3, lProbe.Calls);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual('DrawnGrid [0,1], DrawnGrid [2,1]', string(lName));
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.StringGridDescriptionNamesTheFocusedRow;
+var
+  lAccessible: IAccessible;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lName: WideString;
+  lOrdinaryName: string;
+  lProbe: TGridCellDescriptionProbe;
+  lProvider: IAccessibilityProviderNode;
+begin
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProbe.SkipMiddleColumn := True;
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    lOrdinaryName := ProviderStringProperty(lFocus, UIA_NamePropertyId);
+    Assert.IsTrue(lOrdinaryName.Contains('Alice'));
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    Assert.AreEqual(0, lProbe.Calls);
+    Assert.AreEqual('OrdersGrid [0,1], OrdersGrid [2,1]', ProviderStringProperty(lFocus, UIA_NamePropertyId));
+    Assert.AreEqual(3, lProbe.Calls, 'Read the visible columns only, including fixed columns.');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lFocus as IRawElementProviderSimple);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+    Assert.AreEqual('OrdersGrid [0,1], OrdersGrid [2,1]', string(lName));
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.AreEqual(lOrdinaryName, ProviderStringProperty(lFocus, UIA_NamePropertyId));
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure ProcessGridScrollMessages; forward;
+
+const
+  cEarlierDescription = 'Earlier cell description marker';
+  cLaterDescription = 'Later cell description marker';
+
+type
+  TGridDescriptionMutationProbe = class
+  public
+    ChangeColumn: Integer;
+    InitiallyProtected: Boolean;
+    ProtectAfterCallback: Boolean;
+    ResizeGrid: Boolean;
+    FreeGrid: Boolean;
+    procedure GetEditorType(aSender: TObject; aCol, aRow: Integer; var aEditor: TEditorType);
+    function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+  end;
+
+procedure TGridDescriptionMutationProbe.GetEditorType(aSender: TObject; aCol, aRow: Integer;
+  var aEditor: TEditorType);
+begin
+  if (aCol = 1) and (aRow = 1) and InitiallyProtected then
+  begin
+    aEditor := edPassword;
+  end;
+end;
+
+function TGridDescriptionMutationProbe.Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
+begin
+  Result := '';
+  if aRow <> 1 then
+  begin
+    Exit;
+  end;
+  if aCol = ChangeColumn then
+  begin
+    InitiallyProtected := ProtectAfterCallback;
+    if FreeGrid then
+    begin
+      aGrid.Free;
+    end else if ResizeGrid then
+    begin
+      aGrid.ColCount := 2;
+    end;
+  end;
+  case aCol of
+    1: Result := cEarlierDescription;
+    2: Result := cLaterDescription;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridDescriptionUsesProtectionAfterCallbacks(aRowName, aProtect: Boolean);
+var
+  lAccessible: IAccessible;
+  lCell, lGridRoot, lRoot: IRawElementProviderSimple;
+  lExpected, lMap, lOptInMap, lRequest: string;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFragmentRoot: IRawElementProviderFragmentRoot;
+  lGrid: TStringGrid;
+  lLookup: IAccessibilityVclProviderLookup;
+  lMsaaName: WideString;
+  lPattern: IGridProvider;
+  lPoint: TPoint;
+  lProbe: TGridDescriptionMutationProbe;
+  lRecorder: TGridScrollUiaRecorder;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lTms: TAdvStringGrid;
+  lValue: OleVariant;
+  lCanRead: Boolean;
+
+  function DescribedRowName(const aMap: string): string;
+  var
+    lDocument: TJSONValue;
+    lGridChildren: TJSONArray;
+    lName: string;
+    lNode: TJSONValue;
+  begin
+    Result := '';
+    lDocument := TJSONObject.ParseJSONValue(aMap);
+    try
+      lGridChildren := lDocument.GetValue<TJSONArray>('root.children[0].children');
+      for lNode in lGridChildren do
+      begin
+        if lNode.GetValue<string>('className') <> 'TStringGridRow' then
+        begin
+          Continue;
+        end;
+        lName := lNode.GetValue<string>('name');
+        if lName.Contains(cLaterDescription) then
+        begin
+          Exit(lName);
+        end;
+      end;
+    finally
+      lDocument.Free;
+    end;
+  end;
+
+begin
+  CreateGridFixture(lForm, lGrid, True);
+  lProbe := TGridDescriptionMutationProbe.Create;
+  try
+    lTms := lGrid as TAdvStringGrid;
+    lTms.PasswordChar := '*';
+    lTms.OnGetEditorType := lProbe.GetEditorType;
+    lProbe.ChangeColumn := 1;
+    lProbe.ProtectAfterCallback := aProtect;
+    lProbe.InitiallyProtected := not aProtect;
+    lRegistry := TAccessibilityAdapterRegistry.Create;
+    TAccessibilityVclAdapters.RegisterDefaultAdapters(lRegistry);
+    if aRowName then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+      lProbe.ChangeColumn := 2;
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(TAccessibilityAdapterRegistry.Create);
+    end else begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lForm.Show;
+    lGrid.SetFocus;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lRecorder := TGridScrollUiaRecorder.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lRecorder);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    if aRowName then
+    begin
+      Assert.IsTrue(Supports(lRoot, IRawElementProviderFragmentRoot, lFragmentRoot));
+      Assert.AreEqual<HRESULT>(S_OK, lFragmentRoot.GetFocus(lFocus));
+      lCell := SimpleProvider(lFocus);
+    end else begin
+      Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+      Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+      Assert.IsTrue(Supports(lGridRoot, IGridProvider, lPattern));
+      Assert.AreEqual<HRESULT>(S_OK, lPattern.GetItem(1, 1, lCell));
+    end;
+    Assert.IsNotNull(lCell);
+    lCanRead := not aProtect or TAccessibilityEditProtection.ProcessAllowsReadback;
+    lExpected := '';
+    if lCanRead then
+    begin
+      lExpected := cEarlierDescription;
+      if aRowName then
+      begin
+        lExpected := lExpected + ', ';
+      end;
+    end;
+    if aRowName then
+    begin
+      lExpected := lExpected + cLaterDescription;
+    end;
+    lProbe.InitiallyProtected := not aProtect;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    lProbe.InitiallyProtected := not aProtect;
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    lAccessible.Get_accName(CHILDID_SELF, lMsaaName);
+    lRequest := '{"cmd":"provider.map","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle));
+    lProbe.InitiallyProtected := not aProtect;
+    lMap := TAccessibilityAgentBridge.Execute(lRequest + '}');
+    lProbe.InitiallyProtected := not aProtect;
+    lOptInMap := TAccessibilityAgentBridge.Execute(lRequest + ',"includeMaskedText":true}');
+    Assert.Contains(lMap, '"ok":true');
+    Assert.Contains(lOptInMap, '"ok":true');
+    Assert.AreEqual(lExpected, VarToStr(lValue), 'UI Automation Name');
+    Assert.AreEqual(lExpected, string(lMsaaName), 'MSAA Name');
+    if aRowName then
+    begin
+      Assert.AreEqual(lExpected, DescribedRowName(lMap), 'Default bridge row Name');
+      Assert.AreEqual(lExpected, DescribedRowName(lOptInMap), 'Request opt-in bridge row Name');
+      if not lCanRead then
+      begin
+        Assert.IsFalse(TAccessibilityAgentBridge.Execute(lRequest + '}').Contains(cEarlierDescription),
+          'The next read must also suppress the individual cell now that it is protected.');
+      end;
+
+      lTms.MouseActions.WheelAction := waMoveSelection;
+      lTms.MouseActions.WheelIncrement := 1;
+      lGrid.Row := 2;
+      lRecorder.fFocusTarget := nil;
+      lProbe.InitiallyProtected := not aProtect;
+      lPoint := lGrid.ClientToScreen(Point(8, 8));
+      SendMessage(lGrid.Handle, WM_MOUSEWHEEL, MakeWParam(0, WHEEL_DELTA), MakeLParam(lPoint.X, lPoint.Y));
+      ProcessGridScrollMessages;
+      Assert.AreEqual(1, lGrid.Row);
+      Assert.IsNotNull(lRecorder.fFocusTarget, 'The wheel must publish the new row focus.');
+      Assert.AreEqual<HRESULT>(S_OK, lRecorder.fFocusTarget.GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(lExpected, VarToStr(lValue), 'Name read from the new focus event target');
+    end else begin
+      Assert.AreEqual(lCanRead, lMap.Contains(cEarlierDescription), 'Default bridge cell Name');
+      Assert.AreEqual(lCanRead, lOptInMap.Contains(cEarlierDescription), 'Request opt-in bridge cell Name');
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridDescriptionDropsAnInvalidatedRow(aFreeGrid: Boolean);
+var
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProbe: TGridDescriptionMutationProbe;
+  lProvider: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridDescriptionMutationProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lProbe.ChangeColumn := 1;
+    lProbe.ResizeGrid := not aFreeGrid;
+    lProbe.FreeGrid := aFreeGrid;
+    lForm.Show;
+    lGrid.SetFocus;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lFocus));
+    Assert.IsNotNull(lFocus);
+    if aFreeGrid then
+    begin
+      Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+        SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.IsTrue(VarIsEmpty(lValue));
+    end else begin
+      Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(2, lGrid.ColCount);
+      Assert.AreEqual('', VarToStr(lValue), 'The interrupted read must return no row Name');
+      lProbe.ResizeGrid := False;
+      Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lFocus).GetPropertyValue(UIA_NamePropertyId, lValue));
+      Assert.AreEqual(cEarlierDescription, VarToStr(lValue), 'The next read uses the new row shape.');
+    end;
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridHeadersRejectWorkerThread(aClear: Boolean);
+var
+  lComponents: Integer;
+  lGrid: TStringGrid;
+  lRejected: Boolean;
+  lThread: TThread;
+begin
+  // A standalone, handle-less grid keeps a failed guard from reaching an installed form hook.
+  lGrid := TStringGrid.Create(nil);
+  try
+    if aClear then
+    begin
+      TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    end;
+    lComponents := lGrid.ComponentCount;
+    lRejected := False;
+    lThread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          if aClear then
+          begin
+            TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+          end else begin
+            TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+          end;
+        except
+          on EInvalidOperation do
+          begin
+            lRejected := True;
+          end;
+        end;
+      end);
+    lThread.FreeOnTerminate := False;
+    lThread.Start;
+    JoinUiaClient(lThread);
+    Assert.IsTrue(lRejected, 'Header configuration must raise EInvalidOperation off the VCL thread.');
+    Assert.AreEqual(lComponents, lGrid.ComponentCount, 'A rejected call must leave the declaration alone.');
+    Assert.IsFalse(lGrid.HandleAllocated);
+  finally
+    lGrid.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionRegistrationKeepsTheWindowLazy;
+var
+  lAccessible: IAccessible;
+  lApi: TGridScrollUiaRecorder;
+  lChildCount: Integer;
+  lForm: TForm;
+  lGrid: TDrawGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lLogPath: string;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TGridCellDescriptionProbe;
+  lRoot: IRawElementProviderSimple;
+  lTabs: TPageControl;
+  lFirst, lSecond: TTabSheet;
+  lValue: OleVariant;
+begin
+  TAccessibilityManager.Uninstall;
+  lLogPath := TPath.GetTempFileName;
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lTabs := TPageControl.Create(lForm);
+    lTabs.Parent := lForm;
+    lFirst := TTabSheet.Create(lForm);
+    lFirst.PageControl := lTabs;
+    lSecond := TTabSheet.Create(lForm);
+    lSecond.PageControl := lTabs;
+    lTabs.ActivePage := lFirst;
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Parent := lSecond;
+    lForm.HandleNeeded;
+    TAccessibilityDiagnostics.Configure(lLogPath);
+    lApi := TGridScrollUiaRecorder.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsFalse(lGrid.HandleAllocated);
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Registering a description must leave the HWND lazy.');
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.IsFalse(lGrid.HandleAllocated);
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    lTabs.ActivePage := lSecond;
+    lGrid.HandleNeeded;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider), 'Look up the grid after VCL creates its HWND.');
+    Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetPropertyValue(UIA_NativeWindowHandlePropertyId, lValue));
+    Assert.AreEqual<HWND>(lGrid.Handle, HWND(Cardinal(lValue)), 'The provider must bind the first real grid HWND.');
+    lApi.fWatchHwnd := lGrid.Handle;
+    SendMessage(lGrid.Handle, WM_GETOBJECT, 0, UiaRootObjectId);
+    Assert.AreEqual(1, lApi.fGridHandouts);
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGrid.Handle, OBJID_CLIENT, IID_IAccessible,
+      lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lChildCount));
+    Assert.IsTrue(lChildCount > 0, 'The first real HWND must expose its framework MSAA children.');
+    Assert.AreEqual(0, lProbe.Calls);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    TAccessibilityDiagnostics.Disable;
+    lForm.Free;
+    lProbe.Free;
+    TFile.Delete(lLogPath);
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionQueriesKeepTheWindowLazy;
+var
+  lAccessible: IAccessible;
+  lChildCount: Integer;
+  lForm: TForm;
+  lFragment, lTarget: IRawElementProviderFragment;
+  lGrid: TDrawGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lGridRoot: IRawElementProviderFragmentRoot;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TGridCellDescriptionProbe;
+  lRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    TAccessibilityManager.Install(lForm);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Installation must leave the registered grid lazy.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider), 'Look up the visible grid without an HWND.');
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragment, lFragment));
+    Assert.AreEqual<HRESULT>(S_OK, lFragment.Navigate(NavigateDirection_FirstChild, lTarget));
+    Assert.IsTrue(lTarget = nil);
+    Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.IsTrue(Supports(lGridProvider, IRawElementProviderFragmentRoot, lGridRoot));
+    Assert.AreEqual<HRESULT>(S_OK, lGridRoot.ElementProviderFromPoint(0, 0, lTarget));
+    Assert.IsTrue(lTarget = nil);
+
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lGridProvider);
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accChildCount(lChildCount),
+      'The windowless grid is unavailable for MSAA child enumeration.');
+    Assert.AreEqual(0, lChildCount);
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.accNavigate(NAVDIR_FIRSTCHILD, CHILDID_SELF, lValue),
+      'MSAA navigation must find no child on the windowless grid.');
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.accHitTest(0, 0, lValue), 'MSAA point lookup must complete.');
+    Assert.AreEqual(CHILDID_SELF, Integer(lValue), 'A miss resolves to the grid itself.');
+    Assert.IsFalse(lGrid.HandleAllocated, 'Navigation, property reads and point lookups must leave the grid lazy.');
+    Assert.IsFalse(lForm.HandleAllocated, 'The form window must remain lazy as well.');
+    Assert.AreEqual(0, lProbe.Calls);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.TmsDescriptionUsesDisplayCoordinatesAndMergeRepresentative;
+var
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProbe: TGridCellDescriptionProbe;
+  lProvider: IAccessibilityProviderNode;
+  lTms: TAdvStringGrid;
+  lPattern: IGridProvider;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid, True);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lTms := lGrid as TAdvStringGrid;
+    lTms.RowCount := 8;
+    lTms.ColCount := 8;
+    lTms.DefaultColWidth := 30;
+    lTms.DefaultRowHeight := 15;
+    lTms.MergeCells(2, 2, 2, 2);
+    TAccessibilityVclAdapters.SetGridCellDescription(lTms, lProbe.Describe);
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TAccessibilityAdapterRegistry.Compose(
+      [TAccessibilityVclAdapters.RegisterDefaultAdapters, TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]));
+    Assert.IsTrue(Supports(FirstChildFragment(lProvider.FragmentProvider), IGridProvider, lPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lPattern.GetItem(3, 3, lCell));
+    Assert.IsNotNull(lCell);
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(lGrid.Name + ' [2,2]', string(lValue));
+    lTms.HideColumn(1);
+    Assert.AreEqual(2, lTms.RealColIndex(1));
+    Assert.AreEqual<HRESULT>(S_OK, lPattern.GetItem(1, 1, lCell));
+    Assert.IsNotNull(lCell);
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(lGrid.Name + ' [1,1]', string(lValue));
+  finally
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DrawGridDescriptionTogglesTheHostedCellTree(aSetBeforeInstall: Boolean);
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lFragment: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TDrawGrid;
+  lGridItem: IGridItemProvider;
+  lGridPattern: IGridProvider;
+  lGridRoot: IRawElementProviderSimple;
+  lLookup: IAccessibilityVclProviderLookup;
+  lRoot: IRawElementProviderSimple;
+  lProbe: TGridCellDescriptionProbe;
+  lValue: OleVariant;
+  lChildCount: Integer;
+  lIndex: Integer;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Name := 'DrawnGrid';
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 210, 100);
+    lGrid.RowCount := 100;
+    lGrid.ColCount := 25;
+    lGrid.HandleNeeded;
+    if aSetBeforeInstall then
+    begin
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    end;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    if not aSetBeforeInstall then
+    begin
+      Assert.IsFalse(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    end;
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.IsTrue(Supports(lGridRoot, IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.IsNotNull(lCell);
+    Assert.AreEqual(0, lProbe.Calls);
+    Assert.IsTrue(Supports(lCell, IRawElementProviderFragment, lFragment));
+    Assert.AreEqual('DrawnGrid [1,1]', ProviderStringProperty(lFragment, UIA_NamePropertyId));
+    Assert.IsTrue(Supports(lCell, IGridItemProvider, lGridItem));
+    Assert.AreEqual<HRESULT>(S_OK, lGridItem.Get_Row(lIndex));
+    Assert.AreEqual(1, lIndex);
+    Assert.AreEqual<HRESULT>(S_OK, lGridItem.Get_Column(lIndex));
+    Assert.AreEqual(1, lIndex);
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(80, 20, lCell));
+    Assert.IsTrue(lCell = nil);
+    Assert.AreEqual(1, lProbe.Calls);
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.IsFalse(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+      (lFragment as IRawElementProviderSimple).GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lGrid.Handle, OBJID_CLIENT, IID_IAccessible,
+      lAccessible));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lChildCount));
+    Assert.AreEqual(0, lChildCount);
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.StringGridDescriptionIsOnDemandAndRespectsMaskedText;
+const
+  cOrdinaryText = 'Ordinary cell value';
+var
+  lApi: TGridScrollUiaRecorder;
+  lCell, lOffscreen: IRawElementProviderSimple;
+  lEditor: HWND;
+  lBoundaryFailures: NativeUInt;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridPattern: IGridProvider;
+  lLookup: IAccessibilityVclProviderLookup;
+  lProbe: TGridCellDescriptionProbe;
+  lRoot, lGridRoot: IRawElementProviderSimple;
+  lValue: OleVariant;
+  lIdleDone: Boolean;
+  lCalls: Integer;
+begin
+  TAccessibilityManager.Uninstall;
+  CreateGridFixture(lForm, lGrid);
+  lProbe := TGridCellDescriptionProbe.Create;
+  try
+    lGrid.Options := lGrid.Options + [goEditing];
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cOrdinaryText;
+    lForm.Show;
+    lGrid.SetFocus;
+    lGrid.EditorMode := True;
+    lEditor := GetFocus;
+    Assert.IsTrue(IsChild(lGrid.Handle, lEditor));
+    lApi := TGridScrollUiaRecorder.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lProbe.Describe);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridRoot));
+    Assert.IsTrue(Supports(lGridRoot, IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(lGrid.Row, lGrid.Col, lCell));
+    lGrid.Cells[lGrid.Col, lGrid.Row] := 'Changed ordinary value';
+    lApi.fReadGridNameOnPropertyChange := True;
+    lIdleDone := True;
+    Application.OnIdle(Application, lIdleDone);
+    Assert.AreEqual(0, lApi.fGridNameReadCount, 'Idle must not publish ordinary Name changes for described cells.');
+    Assert.AreEqual(0, lProbe.Calls, 'Idle must leave descriptions on demand.');
+    lApi.fReadGridNameOnPropertyChange := False;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(Format('%s [%d,%d]', [lGrid.Name, lGrid.Col, lGrid.Row]), string(lValue));
+    Assert.AreEqual(1, lProbe.Calls);
+
+    lProbe.RaiseOnRead := True;
+    lBoundaryFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Changed ordinary value', string(lValue));
+    Assert.AreEqual<NativeUInt>(lBoundaryFailures + 1, TAccessibilityDiagnostics.BoundaryFailureCount);
+    lProbe.RaiseOnRead := False;
+    lCalls := lProbe.Calls;
+
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, Ord('*'), 0);
+    Assert.AreEqual<LRESULT>(Ord('*'), SendMessage(lEditor, EM_GETPASSWORDCHAR, 0, 0));
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    if TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.AreEqual(Format('%s [%d,%d]', [lGrid.Name, lGrid.Col, lGrid.Row]), string(lValue));
+    end else begin
+      Assert.AreEqual('', string(lValue));
+    end;
+    Inc(lCalls);
+    Assert.AreEqual(lCalls, lProbe.Calls, 'Protection is decided after the callback.');
+    SendMessage(lEditor, EM_SETPASSWORDCHAR, 0, 0);
+
+    lGrid.RowCount := 100;
+    lGrid.Cells[1, 90] := 'Offscreen ordinary value';
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(90, 1, lOffscreen));
+    Assert.IsNotNull(lOffscreen);
+    Assert.AreEqual<HRESULT>(S_OK, lOffscreen.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Offscreen ordinary value', string(lValue));
+    Assert.AreEqual(lCalls, lProbe.Calls);
+
+    TAccessibilityVclAdapters.ClearGridCellDescription(lGrid);
+    Assert.AreEqual<HRESULT>(S_OK, lCell.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual('Changed ordinary value', string(lValue));
+    lApi.fReadGridNameOnPropertyChange := True;
+    lGrid.Cells[lGrid.Col, lGrid.Row] := 'Changed after clearing the callback';
+    Application.OnIdle(Application, lIdleDone);
+    Assert.IsTrue(lApi.fGridNameReadCount > 0, 'Ordinary Name changes resume after the callback is cleared.');
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lForm.Free;
+    lProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.ChildProbeAllowsLateReadiness;
+var
+  lStarted: UInt64;
+begin
+  if ParamStr(1) = cLateProbeReady then
+  begin
+    // Cross the former five-second readiness limit inside the overall probe budget.
+    lStarted := GetTickCount64;
+    Sleep(5500);
+    Assert.IsTrue(GetTickCount64 - lStarted > 5000);
+    SignalUiaChildProbeReady;
+    Exit;
+  end;
+  Assert.AreEqual<DWORD>(0, RunUiaChildProbe(cLateProbeReady, 'late readiness probe'));
+end;
+
+procedure TStringGridAccessibilityTests.GridPasswordGlyphDoesNotMaskOrdinaryCells(aUseTms, aUseTmsAdapter: Boolean;
+  const aGridType: string);
+const
+  cCellText = 'ordinary grid cell text';
+var
+  lAccessible: IAccessible;
+  lCell: IRawElementProviderSimple;
+  lControl: TJSONValue;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridClass: TStringGridFixtureClass;
+  lGridFragment: IRawElementProviderFragment;
+  lGridPattern: IGridProvider;
+  lItems: TJSONArray;
+  lJson: TJSONValue;
+  lMap: string;
+  lRef: string;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IAccessibilityProviderNode;
+  lState: OleVariant;
+  lTarget: string;
+  lText: WideString;
+
+  procedure AssertOrdinaryMap(const aMap: string);
+  begin
+    Assert.Contains(aMap, '"ok":true');
+    Assert.IsFalse(aMap.Contains('"isPassword":true'), 'Bridge reports an ordinary grid as protected.');
+    Assert.Contains(aMap, cCellText);
+  end;
+
+begin
+  lGridClass := TGridWithPasswordGlyph;
+  if aGridType = 'TAdvColumnGrid' then
+  begin
+    lGridClass := TAdvColumnGrid;
+  end else if aGridType = 'TDBAdvGrid' then
+  begin
+    lGridClass := TDBAdvGrid;
+  end else if aUseTms then
+  begin
+    lGridClass := TAdvStringGrid;
+  end;
+  CreateGridFixture(lForm, lGrid, aUseTms, lGridClass);
+  try
+    if aUseTms then
+    begin
+      (lGrid as TAdvStringGrid).PasswordChar := '*';
+    end else begin
+      (lGrid as TGridWithPasswordGlyph).PasswordChar := '*';
+    end;
+    Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lGrid));
+    lGrid.Cells[lGrid.Col, lGrid.Row] := cCellText;
+    lRegistry := nil;
+    if aUseTmsAdapter then
+    begin
+      lRegistry := TAccessibilityAdapterRegistry.Create;
+      TAccessibilityVclAdapters.RegisterDefaultAdapters(lRegistry);
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    Assert.AreEqual<HRESULT>(S_OK, SimpleProvider(lGridFragment).GetPropertyValue(UIA_IsPasswordPropertyId, lState));
+    Assert.AreEqual<Integer>(varBoolean, VarType(lState), 'The grid reports UIA IsPassword as a Boolean.');
+    Assert.IsFalse(Boolean(lState), 'Grid UIA IsPassword');
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(SimpleProvider(lGridFragment));
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accState(CHILDID_SELF, lState));
+    Assert.AreEqual(0, Integer(lState) and STATE_SYSTEM_PROTECTED, 'Grid MSAA state');
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(lGrid.Row, lGrid.Col, lCell));
+    Assert.AreEqual(0, ProviderIntProperty(FragmentFromSimple(lCell), UIA_IsPasswordPropertyId),
+      'Cell UIA IsPassword');
+    Assert.AreEqual(cCellText, ProviderStringProperty(FragmentFromSimple(lCell), UIA_NamePropertyId));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lCell);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lText));
+    Assert.AreEqual(cCellText, string(lText));
+
+    TAccessibilityManager.Install(lForm, lRegistry);
+    try
+      lTarget := '","target":"handle","handle":' + UIntToStr(NativeUInt(lForm.Handle)) + '}';
+      lMap := TAccessibilityAgentBridge.Execute('{"cmd":"form.map' + lTarget);
+      AssertOrdinaryMap(lMap);
+      lJson := TJSONObject.ParseJSONValue(lMap);
+      try
+        Assert.IsNotNull(lJson);
+        lItems := lJson.GetValue<TJSONArray>('controls');
+        lRef := '';
+        for lControl in lItems do
+        begin
+          if lControl.GetValue<string>('name') = lGrid.Name then
+          begin
+            lRef := lControl.GetValue<string>('ref');
+            Break;
+          end;
+        end;
+        Assert.AreNotEqual('', lRef, 'Bridge grid reference');
+      finally
+        lJson.Free;
+      end;
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"control.info","ref":"' + lRef + '"}'));
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"controls.info","refs":["' + lRef + '"]}'));
+      AssertOrdinaryMap(TAccessibilityAgentBridge.Execute('{"cmd":"provider.map' + lTarget));
+    finally
+      TAccessibilityManager.Uninstall;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.NameAuditSkipsInternalTmsGridChildren;
+var
+  lApplicationEdit: TEdit;
+  lApplicationScrollBar: TScrollBar;
+  lForeignEdit: TEdit;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridOwnedEdit: TEdit;
+  lIssue: TAccessibilityNameAuditIssue;
+  lOwnerlessEdit: TEdit;
+  lReport: TAccessibilityNameAuditReport;
+  lSeen: TStringList;
+begin
+  CreateGridFixture(lForm, lGrid, True);
+  lOwnerlessEdit := TEdit.Create(nil);
+  lSeen := TStringList.Create;
+  try
+    Assert.IsTrue(lGrid.ControlCount > 0, 'The TMS grid must have internal children.');
+    lApplicationEdit := TEdit.Create(lForm);
+    lApplicationEdit.Name := 'ApplicationOwnedEdit';
+    lApplicationEdit.Parent := lGrid;
+    lApplicationEdit.Visible := False;
+    lOwnerlessEdit.Name := 'OwnerlessEdit';
+    lOwnerlessEdit.Parent := lGrid;
+    lOwnerlessEdit.Visible := False;
+    lForeignEdit := TEdit.Create(TComponent.Create(lForm));
+    lForeignEdit.Name := 'ForeignOwnedEdit';
+    lForeignEdit.Parent := lGrid;
+    lForeignEdit.Visible := False;
+    lGridOwnedEdit := TEdit.Create(lGrid);
+    lGridOwnedEdit.Name := 'GridOwnedApplicationEdit';
+    lGridOwnedEdit.Parent := lGrid;
+    lGridOwnedEdit.Visible := False;
+    lApplicationScrollBar := TScrollBar.Create(lGrid);
+    lApplicationScrollBar.Parent := lGrid;
+    lApplicationScrollBar.TabStop := False;
+    lApplicationScrollBar.Ctl3D := False;
+    lApplicationScrollBar.Kind := sbVertical;
+    lApplicationScrollBar.Visible := False;
+    lReport := TAccessibilityScanner.AuditFormNames(lForm, 6);
+    Assert.AreEqual(6, lReport.ControlsExamined, 'Only the grid and application controls use the audit budget.');
+    Assert.IsFalse(lReport.Truncated, 'Grid internals must not exhaust the budget.');
+    for lIssue in lReport.Issues do
+    begin
+      if lIssue.ControlName = lGrid.Name then
+      begin
+        Assert.AreNotEqual(nakProtected, lIssue.Kind);
+        Continue;
+      end;
+      Assert.AreEqual(nakFallbackName, lIssue.Kind);
+      lSeen.Add(lIssue.ControlName);
+    end;
+    lSeen.Sort;
+    Assert.AreEqual('ApplicationOwnedEdit,ForeignOwnedEdit,GridOwnedApplicationEdit,OwnerlessEdit', lSeen.CommaText);
+  finally
+    lSeen.Free;
+    lOwnerlessEdit.Free;
+    lForm.Free;
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.GridProviderExposesDataGridPatternsAndVisibleCells;
 var
   lCellFragment: IRawElementProviderFragment;
@@ -1715,7 +2876,7 @@ begin
       Assert.AreEqual<Int64>(lAfterSelection, TAccessibilityDiagnostics.ProviderHotspotMetrics.ProviderCallsOffMainThread,
         'Resetting timing metrics must preserve the process-wide count.');
 
-      Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+      RequireDiagnosticsFlush;
     finally
       TAccessibilityDiagnostics.Disable;
     end;
@@ -1903,6 +3064,184 @@ begin
         ProviderStringProperty(lHit, UIA_ClassNamePropertyId));
     end;
     Assert.IsFalse(lGrid.HandleAllocated);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DeclaredGridHeadersStayLazyUntilVclCreatesWindow(aUseTms: Boolean);
+var
+  lBounds: UiaRect;
+  lForm: TForm;
+  lFragment: IRawElementProviderFragment;
+  lGrid: TStringGrid;
+  lGridProvider: IRawElementProviderSimple;
+  lHit: IRawElementProviderFragment;
+  lLookup: IAccessibilityVclProviderLookup;
+  lPoint: TPoint;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IRawElementProviderSimple;
+  lRootFragment: IRawElementProviderFragmentRoot;
+begin
+  TAccessibilityManager.Uninstall;
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.HandleNeeded;
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Name := 'LazyHeaderGrid';
+    lGrid.Parent := lForm;
+    lGrid.Cells[1, 0] := 'Column heading';
+    Assert.IsTrue(lGrid.Visible);
+    Assert.IsFalse(lGrid.HandleAllocated, 'The fixture must start with a windowless grid.');
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    TAccessibilityManager.Install(lForm, lRegistry);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Installation must leave the grid windowless.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRoot));
+    Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    lFragment := FragmentFromSimple(lGridProvider);
+
+    Assert.IsNull(ProviderPattern(lFragment, UIA_TablePatternId));
+    Assert.AreEqual<HRESULT>(S_OK, lFragment.Get_BoundingRectangle(lBounds));
+    Assert.AreEqual<Double>(0, lBounds.Width);
+    Assert.AreEqual<Double>(0, lBounds.Height);
+    Assert.IsTrue(Supports(lRoot, IRawElementProviderFragmentRoot, lRootFragment));
+    lPoint := lForm.ClientToScreen(Point(lGrid.Left + 1, lGrid.Top + 1));
+    Assert.AreEqual<HRESULT>(S_OK, lRootFragment.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+    Assert.IsTrue(lHit <> lFragment, 'A windowless grid cannot be a point-lookup target.');
+    Assert.IsFalse(lGrid.HandleAllocated, 'Provider queries must leave the grid windowless.');
+
+    lGrid.HandleNeeded;
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lGrid, lGridProvider));
+    Assert.IsNotNull(ProviderPattern(FragmentFromSimple(lGridProvider), UIA_TablePatternId));
+  finally
+    TAccessibilityManager.Uninstall;
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DeclaredHeadersRequireAnExistingGridWindow(aUseTms, aDetach: Boolean);
+var
+  lArray: PSafeArray;
+  lBounds: UiaRect;
+  lCell: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridPattern: IGridProvider;
+  lGridFragment: IRawElementProviderFragment;
+  lHeaderFragment: IRawElementProviderFragment;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRoot: IAccessibilityProviderNode;
+  lTable: ITableProvider;
+  lTableItem: ITableItemProvider;
+
+  procedure AssertEmptyHeaders(aStatus: HResult);
+  var
+    lUpperBound: LongInt;
+  begin
+    try
+      Assert.IsFalse(lGrid.HandleAllocated, 'Reading headers must leave the grid windowless.');
+      Assert.AreEqual<HRESULT>(S_OK, aStatus);
+      Assert.IsTrue(lArray <> nil);
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lArray, 1, lUpperBound));
+      Assert.AreEqual(-1, lUpperBound, 'A grid without a window has no realized headers.');
+    finally
+      if lArray <> nil then
+      begin
+        SafeArrayDestroy(lArray);
+      end;
+    end;
+  end;
+
+begin
+  CreateGridFixture(lForm, lGrid, aUseTms);
+  try
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    if aUseTms then
+    begin
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
+    end;
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridFragment := FirstChildFragment(lRoot.FragmentProvider);
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_TablePatternId), ITableProvider, lTable));
+    Assert.IsTrue(Supports(ProviderPattern(lGridFragment, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(0, 1, lCell));
+    lHeaderFragment := FragmentFromSimple(lCell);
+    Assert.AreEqual(UIA_HeaderItemControlTypeId, ProviderIntProperty(lHeaderFragment, UIA_ControlTypePropertyId));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(1, 1, lCell));
+    Assert.IsTrue(Supports(ProviderPattern(FragmentFromSimple(lCell), UIA_TableItemPatternId),
+      ITableItemProvider, lTableItem));
+
+    if aDetach then
+    begin
+      lGrid.Parent := nil;
+    end else begin
+      TWinControlAccess(lGrid).DestroyHandle;
+    end;
+    Assert.IsFalse(lGrid.HandleAllocated);
+    AssertEmptyHeaders(lTable.GetRowHeaders(lArray));
+    AssertEmptyHeaders(lTable.GetColumnHeaders(lArray));
+    AssertEmptyHeaders(lTableItem.GetRowHeaderItems(lArray));
+    AssertEmptyHeaders(lTableItem.GetColumnHeaderItems(lArray));
+    Assert.AreEqual<HRESULT>(S_OK, lHeaderFragment.Get_BoundingRectangle(lBounds));
+    Assert.AreEqual<Double>(0, lBounds.Width);
+    Assert.AreEqual<Double>(0, lBounds.Height);
+    Assert.IsFalse(lGrid.HandleAllocated, 'A retained header must not recreate the grid window.');
+    Assert.IsNull(ProviderPattern(lGridFragment, UIA_TablePatternId));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(0, 1, lCell));
+    Assert.IsNull(lCell);
+    Assert.IsNull(NavigateFragment(lGridFragment, NavigateDirection_FirstChild));
+    Assert.IsFalse(lGrid.HandleAllocated);
+
+    lGrid.Parent := lForm;
+    lGrid.HandleNeeded;
+    Assert.IsNotNull(ProviderPattern(lGridFragment, UIA_TablePatternId));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.RetainedRowNameReadRequiresAnExistingGridWindow(aDetach: Boolean);
+var
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lProvider: IAccessibilityProviderNode;
+  lRow: IRawElementProviderFragment;
+  lSimple: IRawElementProviderSimple;
+  lStatus: HResult;
+  lValue: OleVariant;
+begin
+  CreateGridFixture(lForm, lGrid);
+  try
+    lGrid.Options := lGrid.Options + [goRowSelect];
+    lForm.Show;
+    lGrid.SetFocus;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.AreEqual<HRESULT>(S_OK, FragmentRoot(lProvider).GetFocus(lRow));
+    Assert.IsNotNull(lRow);
+    Assert.AreEqual(UIA_DataItemControlTypeId, ProviderIntProperty(lRow, UIA_ControlTypePropertyId));
+    Assert.IsNotEmpty(ProviderStringProperty(lRow, UIA_NamePropertyId));
+    lSimple := SimpleProvider(lRow);
+
+    if aDetach then
+    begin
+      lGrid.Parent := nil;
+    end else begin
+      TWinControlAccess(lGrid).DestroyHandle;
+    end;
+    Assert.IsFalse(lGrid.HandleAllocated);
+    lStatus := lSimple.GetPropertyValue(UIA_NamePropertyId, lValue);
+    Assert.IsFalse(lGrid.HandleAllocated, 'Reading a retained row name must leave the grid windowless.');
+    Assert.AreEqual<HRESULT>(S_OK, lStatus);
+    Assert.AreEqual('', VarToStr(lValue));
   finally
     lForm.Free;
   end;
@@ -2335,6 +3674,519 @@ begin
   end;
 end;
 
+procedure TStringGridAccessibilityTests.HostedGridWheelPublishesFocusOnlyForRowMoves(
+  aMode: Integer; aRowSelect, aRangeSelect: Boolean);
+const
+  cVclViewport = 1;
+  cTmsDefault = 2;
+  cTmsMoveSelection = 3;
+  cTmsViewport = 4;
+  cTmsDisabled = 5;
+  cVclForwarded = 6;
+  cVclRestore = 7;
+  cVclMultiNotch = 8;
+  cVclUnfocused = 9;
+  cTmsUnfocused = 10;
+  cVclMsaaOnly = 11;
+  cVclDrawGrid = 12;
+var
+  lApi: IAccessibilityUiaApi;
+  lDelta: Integer;
+  lEdit: TEdit;
+  lExpectRowMove: Boolean;
+  lExpectViewportMove: Boolean;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TDrawGrid;
+  lStringGrid: TStringGrid;
+  lDescriptionProbe: TGridCellDescriptionProbe;
+  lInitialFocusEvents: Integer;
+  lInitialNotifications: Integer;
+  lInitialSelectionEvents: Integer;
+  lInitialWinFocusEvents: Integer;
+  lExpectedFocusWindow: HWND;
+  lUnfocused: Boolean;
+  lMessage: UINT;
+  lPoint: TPoint;
+  lRecorder: TGridScrollUiaRecorder;
+  lRoot: IRawElementProviderFragmentRoot;
+  lTmsGrid: TAdvStringGrid;
+  lUseTms: Boolean;
+
+  procedure CheckWheel(aDelta, aDirection, aExpectedFocusEvents: Integer);
+  var
+    lPreviousRow: Integer;
+    lPreviousTop: Integer;
+  begin
+    lPreviousRow := lGrid.Row;
+    lPreviousTop := lGrid.TopRow;
+    SendMessage(lGrid.Handle, lMessage, MakeWParam(0, aDelta and $FFFF), MakeLParam(lPoint.X, lPoint.Y));
+    ProcessGridScrollMessages;
+    Assert.AreEqual<HWND>(lExpectedFocusWindow, GetFocus);
+    if lExpectRowMove then
+    begin
+      Assert.IsTrue((lGrid.Row - lPreviousRow) * aDirection > 0, 'The native wheel must move the current row.');
+    end else begin
+      Assert.AreEqual(lPreviousRow, lGrid.Row, 'The wheel must preserve the current row.');
+    end;
+    if aMode = cVclMultiNotch then
+    begin
+      Assert.AreEqual(lPreviousRow + 3 * aDirection, lGrid.Row, 'The message must move three rows.');
+    end;
+    Assert.AreEqual(lInitialWinFocusEvents + aExpectedFocusEvents * Ord(not lUseTms), lRecorder.fWinFocusEvents,
+      'Wheel and key navigation use the same MSAA focus event route.');
+    if aMode = cVclMsaaOnly then
+    begin
+      Assert.AreEqual(lInitialFocusEvents, lRecorder.fFocusEvents);
+      Assert.AreEqual(lInitialSelectionEvents, lRecorder.fSelectionEvents);
+      Exit;
+    end;
+    Assert.AreEqual(lInitialSelectionEvents + aExpectedFocusEvents, lRecorder.fSelectionEvents,
+      'Publish one UIA selection event for a focused wheel row change.');
+    if lExpectViewportMove then
+    begin
+      Assert.IsTrue((lGrid.TopRow - lPreviousTop) * aDirection > 0, 'The wheel must move the viewport.');
+      Assert.AreEqual(aDirection < 0, CellIsVisible(lGrid, lGrid.Col, lGrid.Row),
+        'The current item must scroll out and back in.');
+    end;
+    Assert.AreEqual(lInitialFocusEvents + aExpectedFocusEvents, lRecorder.fFocusEvents,
+      'Publish exactly one focus event for a wheel-driven row change.');
+    Assert.AreEqual(lInitialNotifications, lRecorder.fNotifications, 'Hosted grids do not send a text notification.');
+    if aExpectedFocusEvents <> 0 then
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lRoot.GetFocus(lFocus));
+      Assert.IsNotNull(lFocus);
+      Assert.IsTrue(SimpleProvider(lFocus) = lRecorder.fFocusTarget, 'The event must identify the new current item.');
+    end;
+  end;
+
+begin
+  lUnfocused := aMode in [cVclUnfocused, cTmsUnfocused];
+  lExpectRowMove := lUnfocused or (aMode in [0, cTmsDefault, cTmsMoveSelection, cVclForwarded,
+    cVclMultiNotch, cVclMsaaOnly, cVclDrawGrid]);
+  lExpectViewportMove := aMode in [cVclViewport, cTmsViewport];
+  lUseTms := aMode in [cTmsDefault, cTmsMoveSelection, cTmsViewport, cTmsDisabled, cTmsUnfocused];
+  lDelta := WHEEL_DELTA;
+  if aMode = cVclMultiNotch then
+  begin
+    lDelta := 3 * WHEEL_DELTA;
+  end;
+  lMessage := WM_MOUSEWHEEL;
+  if aMode = cVclForwarded then
+  begin
+    lMessage := CM_MOUSEWHEEL;
+  end;
+  lDescriptionProbe := nil;
+  if aMode = cVclDrawGrid then
+  begin
+    lForm := TForm.CreateNew(nil);
+    lGrid := TDrawGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Align := alClient;
+  end else if aMode in [cVclViewport, cVclRestore] then
+  begin
+    CreateScrollableGridFixture(lForm, lStringGrid, False, TGridViewportWheel);
+    TGridViewportWheel(lStringGrid).ScrollOnly := aMode = cVclViewport;
+    TGridViewportWheel(lStringGrid).RestoreRow := aMode = cVclRestore;
+    lGrid := lStringGrid;
+  end else begin
+    CreateScrollableGridFixture(lForm, lStringGrid, lUseTms);
+    lGrid := lStringGrid;
+  end;
+  lRecorder := TGridScrollUiaRecorder.Create;
+  lApi := lRecorder;
+  try
+    if aMode = cVclDrawGrid then
+    begin
+      lDescriptionProbe := TGridCellDescriptionProbe.Create;
+      TAccessibilityVclAdapters.SetGridCellDescription(lGrid, lDescriptionProbe.Describe);
+    end;
+    lGrid.RowCount := 32;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    if aRangeSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRangeSelect];
+    end else begin
+      lGrid.Options := lGrid.Options - [goRangeSelect];
+    end;
+    if lGrid is TAdvStringGrid then
+    begin
+      lTmsGrid := TAdvStringGrid(lGrid);
+      case aMode of
+        cTmsMoveSelection:
+          begin
+            lTmsGrid.MouseActions.WheelAction := waMoveSelection;
+            lTmsGrid.MouseActions.WheelIncrement := 3;
+          end;
+        cTmsViewport:
+          begin
+            lTmsGrid.MouseActions.WheelAction := waScroll;
+            lTmsGrid.MouseActions.WheelIncrement := 3;
+          end;
+        cTmsDisabled:
+          lTmsGrid.EnableWheel := False;
+      end;
+    end;
+    lGrid.Col := 1;
+    lGrid.Row := 1;
+    lForm.Show;
+    lExpectedFocusWindow := lGrid.Handle;
+    if lUnfocused then
+    begin
+      lEdit := TEdit.Create(lForm);
+      lEdit.Parent := lForm;
+      lEdit.SetBounds(lGrid.Left, lGrid.Top + lGrid.Height + 8, lGrid.Width, 24);
+      lEdit.SetFocus;
+      lExpectedFocusWindow := lEdit.Handle;
+    end else begin
+      lGrid.SetFocus;
+    end;
+    Assert.AreEqual<HWND>(lExpectedFocusWindow, GetFocus);
+    lRecorder.fWatchHwnd := lGrid.Handle;
+    lRecorder.fListensOnlyForMsaa := aMode = cVclMsaaOnly;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    TAccessibilityManagerInternals.SetWinEventSink(lRecorder);
+    if lUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    ProcessGridScrollMessages;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    Assert.IsTrue(Supports(FirstChildFragment(FragmentFromSimple(lFormProvider)),
+      IRawElementProviderFragmentRoot, lRoot));
+    lPoint := lGrid.ClientToScreen(Point(8, 8));
+    lInitialFocusEvents := lRecorder.fFocusEvents;
+    lInitialNotifications := lRecorder.fNotifications;
+
+    lInitialSelectionEvents := lRecorder.fSelectionEvents;
+    lInitialWinFocusEvents := lRecorder.fWinFocusEvents;
+    CheckWheel(-lDelta, 1, Ord(lExpectRowMove and not lUnfocused));
+    CheckWheel(lDelta, -1, 2 * Ord(lExpectRowMove and not lUnfocused));
+    Assert.AreEqual(1, lGrid.Row);
+    if aMode = cVclRestore then
+    begin
+      Assert.IsTrue(TGridViewportWheel(lGrid).SawIntermediateRowChange);
+    end;
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetWinEventSink(nil);
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lRecorder.fFocusTarget := nil;
+    lForm.Free;
+    lDescriptionProbe.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DeclaredGridHeadersPreserveDataAndClearLive(aUseTms, aUseNative: Boolean);
+var
+  lArray: PSafeArray;
+  lColumnHeader: IRawElementProviderSimple;
+  lData: IRawElementProviderSimple;
+  lFixedData: IRawElementProviderSimple;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridNode: IAccessibilityProviderNode;
+  lGridPattern: IGridProvider;
+  lGridRoot: IRawElementProviderFragment;
+  lItemPattern: IGridItemProvider;
+  lMajor: RowOrColumnMajor;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRowHeader: IRawElementProviderSimple;
+  lShape: Integer;
+  lTable: ITableProvider;
+  lTableItem: ITableItemProvider;
+  lUndeclared: string;
+
+  function PropertySnapshot(const aProvider: IRawElementProviderSimple): string;
+  var
+    lId: Integer;
+    lPattern: IUnknown;
+    lValue: OleVariant;
+  begin
+    Result := '';
+    for lId := 10000 to 10045 do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, aProvider.GetPatternProvider(lId, lPattern), IntToStr(lId));
+      if lPattern <> nil then
+      begin
+        Result := Result + IntToStr(lId) + sLineBreak;
+      end;
+    end;
+    for lId := 30000 to 30200 do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, aProvider.GetPropertyValue(lId, lValue), IntToStr(lId));
+      if (lId = UIA_NativeWindowHandlePropertyId) and not VarIsEmpty(lValue) then
+      begin
+        Assert.AreEqual(LongInt(lGrid.Handle), Integer(lValue));
+        lValue := 0;
+      end;
+      Result := Result + IntToStr(VarType(lValue)) + '=' + VarToStr(lValue) + sLineBreak;
+    end;
+  end;
+
+  function Snapshot: string;
+  begin
+    Result := THashSHA2.GetHashString(PropertySnapshot(SimpleProvider(lGridRoot)) + PropertySnapshot(lData) +
+      PropertySnapshot(lFixedData) + PropertySnapshot(lColumnHeader) + PropertySnapshot(lRowHeader));
+  end;
+
+  procedure AssertHeaderArray(aArray: PSafeArray; const aExpected: IRawElementProviderSimple; aCount, aIndex: Integer);
+  var
+    lActual: IUnknown;
+    lHeader: IRawElementProviderSimple;
+    lBound: LongInt;
+    lIndex: LongInt;
+  begin
+    Assert.IsTrue(aArray <> nil);
+    try
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(aArray, 1, lBound));
+      Assert.AreEqual(aCount - 1, lBound);
+      lIndex := aIndex;
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetElement(aArray, lIndex, lActual));
+      Assert.IsTrue(Supports(lActual, IRawElementProviderSimple, lHeader));
+      Assert.IsTrue(lHeader = aExpected, 'The table must reuse the grid header cell identity.');
+    finally
+      SafeArrayDestroy(aArray);
+    end;
+  end;
+
+begin
+  CreateScrollableGridFixture(lForm, lGrid, aUseTms);
+  try
+    lGrid.ColCount := 5;
+    lGrid.RowCount := 5;
+    lGrid.FixedRows := 2;
+    lGrid.FixedCols := 2;
+    lGrid.SetBounds(lGrid.Left, lGrid.Top, ScaleValue(325), ScaleValue(175));
+    if aUseTms then
+    begin
+      TAdvStringGrid(lGrid).ColumnHeaders.Add('Native corner');
+      TAdvStringGrid(lGrid).RowHeaders.Add('Native corner');
+      lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+        TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end;
+    lGrid.Cells[2, 0] := 'Column Two';
+    lGrid.Cells[0, 2] := 'Row Two';
+    lGrid.Cells[1, 1] := 'Fixed data';
+    lGrid.Cells[2, 2] := 'Cell data';
+    lGridNode := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridRoot := FirstChildFragment(lGridNode.FragmentProvider);
+    Assert.IsTrue(Supports(ProviderPattern(lGridRoot, UIA_GridPatternId), IGridProvider, lGridPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(0, 2, lColumnHeader));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 0, lRowHeader));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(1, 1, lFixedData));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(2, 2, lData));
+    lUndeclared := Snapshot;
+    if GetEnvironmentVariable('A11Y202_RECORD_UNDECLARED') = '1' then
+    begin
+      System.Writeln('A11Y202_UNDECLARED ' + IntToStr(Ord(aUseTms)) + ' ' + lUndeclared);
+    end;
+    Assert.IsNull(ProviderPattern(lGridRoot, UIA_TablePatternId));
+    Assert.IsNull(ProviderPattern(FragmentFromSimple(lData), UIA_TableItemPatternId));
+    Assert.AreEqual(UIA_DataItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lColumnHeader), UIA_ControlTypePropertyId));
+
+    if aUseNative then
+    begin
+      TAccessibilityTmsAdvStringGridAdapters.SetGridHeadersFromNative(lGrid as TAdvStringGrid);
+    end else begin
+      TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    end;
+    Assert.IsTrue(Supports(ProviderPattern(lGridRoot, UIA_TablePatternId), ITableProvider, lTable));
+    Assert.IsTrue(Supports(ProviderPattern(FragmentFromSimple(lData), UIA_TableItemPatternId),
+      ITableItemProvider, lTableItem));
+    Assert.AreEqual<HRESULT>(S_OK, lTable.Get_RowOrColumnMajor(lMajor));
+    Assert.AreEqual<Integer>(RowOrColumnMajor_RowMajor, lMajor);
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetColumnHeaders(lArray));
+    AssertHeaderArray(lArray, lColumnHeader, 4, 1);
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetRowHeaders(lArray));
+    AssertHeaderArray(lArray, lRowHeader, 4, 1);
+    Assert.AreEqual<HRESULT>(S_OK, lTableItem.GetColumnHeaderItems(lArray));
+    AssertHeaderArray(lArray, lColumnHeader, 1, 0);
+    Assert.AreEqual<HRESULT>(S_OK, lTableItem.GetRowHeaderItems(lArray));
+    AssertHeaderArray(lArray, lRowHeader, 1, 0);
+    Assert.AreEqual(UIA_HeaderItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lColumnHeader), UIA_ControlTypePropertyId));
+    Assert.AreEqual(UIA_HeaderItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lRowHeader), UIA_ControlTypePropertyId));
+    Assert.AreEqual(UIA_DataItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lFixedData), UIA_ControlTypePropertyId));
+    Assert.IsNull(ProviderPattern(FragmentFromSimple(lColumnHeader), UIA_TableItemPatternId));
+    Assert.AreEqual('Column Two', ProviderStringProperty(FragmentFromSimple(lColumnHeader), UIA_NamePropertyId));
+    Assert.AreEqual('Row Two', ProviderStringProperty(FragmentFromSimple(lRowHeader), UIA_NamePropertyId));
+    Assert.AreEqual('Fixed data', ProviderStringProperty(FragmentFromSimple(lFixedData), UIA_NamePropertyId));
+    Assert.AreEqual('Cell data', ProviderStringProperty(FragmentFromSimple(lData), UIA_NamePropertyId));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.Get_ColumnCount(lShape));
+    Assert.AreEqual(5, lShape);
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.Get_RowCount(lShape));
+    Assert.AreEqual(5, lShape);
+    Assert.IsTrue(Supports(ProviderPattern(FragmentFromSimple(lData), UIA_GridItemPatternId),
+      IGridItemProvider, lItemPattern));
+    Assert.AreEqual<HRESULT>(S_OK, lItemPattern.Get_Row(lShape));
+    Assert.AreEqual(2, lShape);
+    Assert.AreEqual<HRESULT>(S_OK, lItemPattern.Get_Column(lShape));
+    Assert.AreEqual(2, lShape);
+
+    TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+    Assert.IsNull(ProviderPattern(lGridRoot, UIA_TablePatternId));
+    Assert.IsNull(ProviderPattern(FragmentFromSimple(lData), UIA_TableItemPatternId));
+    Assert.AreEqual<HRESULT>(UIA_E_NOTSUPPORTED, lTableItem.GetColumnHeaderItems(lArray));
+    Assert.IsTrue(lArray = nil);
+    Assert.AreEqual(lUndeclared, Snapshot, 'Clearing declarations restores the raw UIA properties and pattern set.');
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [1, 1], []);
+    Assert.AreEqual(UIA_HeaderItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lFixedData), UIA_ControlTypePropertyId));
+    Assert.AreEqual(UIA_DataItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lColumnHeader), UIA_ControlTypePropertyId));
+    Assert.WillRaise(
+      procedure
+      begin
+        TAccessibilityVclAdapters.SetGridHeaders(lGrid, [2], []);
+      end, System.SysUtils.EArgumentOutOfRangeException);
+    Assert.IsTrue(Supports(ProviderPattern(lGridRoot, UIA_TablePatternId), ITableProvider, lTable));
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetColumnHeaders(lArray));
+    AssertHeaderArray(lArray, lFixedData, 5, 1);
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.DeclaredHeadersFollowTheViewport(aUseTms: Boolean);
+var
+  lArray: PSafeArray;
+  lBeforeCount: Integer;
+  lBound: LongInt;
+  lChildCount: Integer;
+  lChildren: IAccessibilityProviderChildAccess;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridNode: IAccessibilityProviderNode;
+  lGridPattern: IGridProvider;
+  lGridRoot: IRawElementProviderFragment;
+  lHeader: IRawElementProviderSimple;
+  lIndex: LongInt;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lTable: ITableProvider;
+  lUnknown: IUnknown;
+  lValue: OleVariant;
+begin
+  CreateScrollableGridFixture(lForm, lGrid, aUseTms);
+  try
+    lGrid.RowCount := 5000;
+    lGrid.ColCount := 8;
+    lForm.Show;
+    lGrid.Cells[0, 1] := 'First row heading';
+    lGrid.Cells[1, 0] := 'First column heading';
+    if aUseTms then
+    begin
+      lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+        TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end;
+    lGridNode := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridRoot := FirstChildFragment(lGridNode.FragmentProvider);
+    Assert.IsTrue(Supports(lGridRoot, IAccessibilityProviderChildAccess, lChildren));
+    Assert.AreEqual<HRESULT>(S_OK, lChildren.DirectChildCount(lBeforeCount));
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    Assert.IsTrue(Supports(ProviderPattern(lGridRoot, UIA_TablePatternId), ITableProvider, lTable));
+    Assert.IsTrue(Supports(ProviderPattern(lGridRoot, UIA_GridPatternId), IGridProvider, lGridPattern));
+
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetRowHeaders(lArray));
+    try
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lArray, 1, lBound));
+      Assert.IsTrue((lBound >= 0) and (lBound < lGrid.VisibleRowCount + 2),
+        'The grid exposes only visible row headings.');
+      lIndex := 0;
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetElement(lArray, lIndex, lUnknown));
+      Assert.IsTrue(Supports(lUnknown, IRawElementProviderSimple, lHeader));
+      Assert.AreEqual('First row heading', ProviderStringProperty(FragmentFromSimple(lHeader), UIA_NamePropertyId));
+    finally
+      SafeArrayDestroy(lArray);
+    end;
+
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetColumnHeaders(lArray));
+    try
+      Assert.AreEqual<HRESULT>(S_OK, SafeArrayGetUBound(lArray, 1, lBound));
+      Assert.IsTrue((lBound >= 0) and (lBound < lGrid.VisibleColCount + 2) and (lBound < 6),
+        'The grid exposes only visible column headings.');
+    finally
+      SafeArrayDestroy(lArray);
+    end;
+
+    Assert.AreEqual<HRESULT>(S_OK, lChildren.DirectChildCount(lChildCount));
+    Assert.AreEqual(lBeforeCount, lChildCount, 'Header arrays reuse the realized grid cells.');
+    lGrid.TopRow := 1000;
+    Assert.AreEqual<HRESULT>(S_OK, lTable.GetRowHeaders(lArray));
+    SafeArrayDestroy(lArray);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lHeader.GetPropertyValue(UIA_NamePropertyId, lValue),
+      'A retained heading must disconnect on scroll with the declaration still active.');
+    Assert.IsTrue(VarIsEmpty(lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lGridPattern.GetItem(lGrid.TopRow, 0, lHeader));
+    Assert.AreEqual(UIA_HeaderItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lHeader), UIA_ControlTypePropertyId));
+    TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+    Assert.AreEqual(UIA_DataItemControlTypeId,
+      ProviderIntProperty(FragmentFromSimple(lHeader), UIA_ControlTypePropertyId));
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.HeaderDeclarationsInvalidateTheGridOnce(aUseTms: Boolean);
+var
+  lApi: IAccessibilityUiaApi;
+  lInitialEvents: Integer;
+  lForm: TForm;
+  lFormProvider: IRawElementProviderSimple;
+  lGrid: TStringGrid;
+  lGridRoot: IRawElementProviderFragment;
+  lRecorder: TGridScrollUiaRecorder;
+begin
+  CreateScrollableGridFixture(lForm, lGrid, aUseTms);
+  lRecorder := TGridScrollUiaRecorder.Create;
+  lApi := lRecorder;
+  try
+    lForm.Show;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    if aUseTms then
+    begin
+      TAccessibilityManager.Install(lForm, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end else begin
+      TAccessibilityManager.Install(lForm);
+    end;
+    ProcessGridScrollMessages;
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lFormProvider));
+    lGridRoot := FirstChildFragment(FragmentFromSimple(lFormProvider));
+    lInitialEvents := lRecorder.fStructureEvents;
+
+    TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+    Assert.AreEqual(lInitialEvents, lRecorder.fStructureEvents);
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], [0]);
+    Assert.AreEqual(lInitialEvents + 1, lRecorder.fStructureEvents, 'Declaring headers invalidates the grid once.');
+    Assert.IsTrue(SimpleProvider(lGridRoot) = lRecorder.fStructureTarget);
+    Assert.AreEqual<Integer>(StructureChangeType_ChildrenInvalidated, lRecorder.fStructureType);
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0, 0], [0]);
+    Assert.AreEqual(lInitialEvents + 1, lRecorder.fStructureEvents, 'Duplicate indices keep the same declaration.');
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [0], []);
+    Assert.AreEqual(lInitialEvents + 2, lRecorder.fStructureEvents, 'Changing the declaration invalidates once.');
+    TAccessibilityVclAdapters.ClearGridHeaders(lGrid);
+    Assert.AreEqual(lInitialEvents + 3, lRecorder.fStructureEvents, 'Clearing headers invalidates the grid once.');
+    Assert.IsTrue(SimpleProvider(lGridRoot) = lRecorder.fStructureTarget);
+    TAccessibilityVclAdapters.SetGridHeaders(lGrid, [], []);
+    Assert.AreEqual(lInitialEvents + 3, lRecorder.fStructureEvents);
+  finally
+    TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    lRecorder.fStructureTarget := nil;
+    lForm.Free;
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.RowSelectionModeChangeDisconnectsRemovedRows;
 var
   lApi: IAccessibilityUiaApi;
@@ -2501,6 +4353,140 @@ begin
     Assert.AreEqual(VisibleCellCount(lGrid), ChildFragmentCount(lGridFragment));
     Assert.IsFalse(ChildNameExists(lGridFragment, 'Scrolled cell'));
   finally
+    lForm.Free;
+  end;
+end;
+
+procedure TStringGridAccessibilityTests.GridBatchPruningKeepsNavigationOrder(aUseTms: Boolean);
+var
+  i, x, y: Integer;
+  lAccessible, lMsaaChild: IAccessible;
+  lBefore, lFresh, lExpected: TList<string>;
+  lChild, lGridFragment, lNext, lRelative: IRawElementProviderFragment;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lDirect: IRawElementProviderSimple;
+  lDispatch: IDispatch;
+  lForm: TForm;
+  lFreshProvider, lProvider: IAccessibilityProviderNode;
+  lGrid: TStringGrid;
+  lName: string;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lTarget: OleVariant;
+  lText: WideString;
+  lCount, lPruned: Integer;
+  lStale: IRawElementProviderFragment;
+
+  procedure ReadOrder(const aGrid: IRawElementProviderFragment; aNames: TList<string>);
+  var
+    lCurrent, lFollowing: IRawElementProviderFragment;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, aGrid.Navigate(NavigateDirection_FirstChild, lCurrent));
+    while lCurrent <> nil do
+    begin
+      aNames.Add(ProviderStringProperty(lCurrent, UIA_NamePropertyId));
+      Assert.IsTrue(aNames.Count <= lGrid.ColCount * lGrid.RowCount, 'Sibling walk must terminate.');
+      Assert.AreEqual<HRESULT>(S_OK, lCurrent.Navigate(NavigateDirection_NextSibling, lFollowing));
+      lCurrent := lFollowing;
+    end;
+  end;
+
+begin
+  CreateScrollableGridFixture(lForm, lGrid, aUseTms);
+  lBefore := TList<string>.Create;
+  lFresh := TList<string>.Create;
+  lExpected := TList<string>.Create;
+  try
+    lGrid.RowCount := 30;
+    for y := 0 to Pred(lGrid.RowCount) do
+    begin
+      for x := 0 to Pred(lGrid.ColCount) do
+      begin
+        lGrid.Cells[x, y] := Format('%d:%d', [x, y]);
+      end;
+    end;
+    if aUseTms then
+    begin
+      lRegistry := TAccessibilityAdapterRegistry.Compose([TAccessibilityVclAdapters.RegisterDefaultAdapters,
+        TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters]);
+    end;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    lGridFragment := FirstChildFragment(lProvider.FragmentProvider);
+    ReadOrder(lGridFragment, lBefore);
+    lStale := FirstChildFragment(lGridFragment);
+    while ProviderStringProperty(lStale, UIA_NamePropertyId) <> '0:1' do
+    begin
+      Assert.AreEqual<HRESULT>(S_OK, lStale.Navigate(NavigateDirection_NextSibling, lNext));
+      Assert.IsNotNull(lNext);
+      lStale := lNext;
+    end;
+
+    lGrid.TopRow := 12;
+    lFreshProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, lRegistry);
+    ReadOrder(FirstChildFragment(lFreshProvider.FragmentProvider), lFresh);
+    lPruned := 0;
+    for lName in lBefore do
+    begin
+      if lFresh.Contains(lName) then
+      begin
+        lExpected.Add(lName);
+      end else begin
+        Inc(lPruned);
+      end;
+    end;
+    Assert.IsTrue(lPruned > 1, 'The page change must prune several cells.');
+    Assert.IsTrue(lExpected.Count > 1, 'Fixed cells must survive in their original order.');
+    for lName in lFresh do
+    begin
+      if not lBefore.Contains(lName) then
+      begin
+        lExpected.Add(lName);
+      end;
+    end;
+
+    Assert.IsTrue(Supports(lGridFragment, IAccessibilityProviderChildAccess, lChildAccess));
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lGridFragment as IRawElementProviderSimple);
+    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChildCount(lCount));
+    Assert.AreEqual<NativeInt>(lExpected.Count, lCount);
+    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildCount(lCount));
+    Assert.AreEqual<NativeInt>(lExpected.Count, lCount);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lStale.Navigate(NavigateDirection_Parent, lRelative));
+    Assert.IsTrue(lRelative = nil);
+
+    lChild := FirstChildFragment(lGridFragment);
+    for i := 0 to Pred(lExpected.Count) do
+    begin
+      Assert.IsNotNull(lChild);
+      Assert.AreEqual(lExpected[i], ProviderStringProperty(lChild, UIA_NamePropertyId));
+      Assert.AreEqual<HRESULT>(S_OK, lChild.Navigate(NavigateDirection_Parent, lRelative));
+      Assert.IsTrue(lRelative = lGridFragment);
+      Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(i, lDirect));
+      Assert.IsTrue(FragmentFromSimple(lDirect) = lChild);
+      Assert.AreEqual<HRESULT>(S_OK, lChild.Navigate(NavigateDirection_PreviousSibling, lRelative));
+      if i = 0 then
+      begin
+        Assert.IsTrue(lRelative = nil);
+        Assert.AreEqual<HRESULT>(S_OK, lAccessible.accNavigate(NAVDIR_FIRSTCHILD, CHILDID_SELF, lTarget));
+      end else begin
+        Assert.AreEqual(lExpected[Pred(i)], ProviderStringProperty(lRelative, UIA_NamePropertyId));
+        Assert.AreEqual<HRESULT>(S_OK, lAccessible.accNavigate(NAVDIR_NEXT, i, lTarget));
+      end;
+      lDispatch := lTarget;
+      lMsaaChild := lDispatch as IAccessible;
+      Assert.AreEqual<HRESULT>(S_OK, lMsaaChild.Get_accName(CHILDID_SELF, lText));
+      Assert.AreEqual(lExpected[i], string(lText));
+      Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accChild(Succ(i), lDispatch));
+      lMsaaChild := lDispatch as IAccessible;
+      Assert.AreEqual<HRESULT>(S_OK, lMsaaChild.Get_accName(CHILDID_SELF, lText));
+      Assert.AreEqual(lExpected[i], string(lText));
+      Assert.AreEqual<HRESULT>(S_OK, lChild.Navigate(NavigateDirection_NextSibling, lNext));
+      lChild := lNext;
+    end;
+    Assert.IsTrue(lChild = nil);
+    Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.accNavigate(NAVDIR_NEXT, lCount, lTarget));
+  finally
+    lExpected.Free;
+    lFresh.Free;
+    lBefore.Free;
     lForm.Free;
   end;
 end;

@@ -75,10 +75,12 @@ type
     [Test]
     [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
     procedure WmGetObjectFallsBackWhenUiaRaises;
-    [TestCase('Property', 'False')]
-    [TestCase('Pattern', 'True')]
-    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures')]
-    procedure UiaQueryFailureClearsOutput(aPattern: Boolean);
+    [TestCase('Property', 'False,False')]
+    [TestCase('Pattern', 'True,False')]
+    [TestCase('Masked property', 'False,True')]
+    [TestCase('Masked pattern', 'True,True')]
+    [Category('ProviderBoundaryFailures,ProviderBoundaryComFailures,A11y190BoundaryLogging')]
+    procedure UiaQueryFailureClearsOutput(aPattern, aMasked: Boolean);
     [Test]
     procedure WmGetObjectLeavesClientObjectRequestsForNativeMsaa;
     [Test]
@@ -95,7 +97,9 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.SysUtils, System.Variants,
   Winapi.ActiveX, Winapi.Windows,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore;
+  Vcl.StdCtrls,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
 
 type
   IPropertyProbeProvider = interface
@@ -241,7 +245,7 @@ type
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
   public
-    constructor Create;
+    constructor Create(aOwner: TComponent = nil);
     function PatternProbeCount: Integer;
     property RaiseOnQuery: Boolean read fRaiseOnQuery write fRaiseOnQuery;
   end;
@@ -587,9 +591,9 @@ begin
   inherited CreateNode([911], 0, nil, nil);
 end;
 
-constructor TPatternProbeProviderNode.Create;
+constructor TPatternProbeProviderNode.Create(aOwner: TComponent);
 begin
-  inherited CreateNode([912], 0, nil, nil);
+  inherited CreateNode([912], 0, nil, aOwner);
 end;
 
 constructor TPublishedWindowProviderNode.Create(const aApi: IAccessibilityUiaApi);
@@ -1486,7 +1490,7 @@ begin
     Assert.AreEqual(S_OK, (lRoot.FragmentProvider as IRawElementProviderFragmentRoot).ElementProviderFromPoint(10, 10,
       lHit));
     Assert.IsNotNull(lHit);
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000), 'Diagnostics did not become idle.');
+    RequireDiagnosticsFlush;
     Assert.AreEqual(0, lProbe.PropertyProbeCount,
       'Enabled hit-test logging must not query provider properties solely to describe a trace line.');
   finally
@@ -1609,9 +1613,11 @@ begin
   Assert.AreEqual<LRESULT>(4242, lMessageResult);
 end;
 
-procedure TProviderCoreTests.UiaQueryFailureClearsOutput(aPattern: Boolean);
+procedure TProviderCoreTests.UiaQueryFailureClearsOutput(aPattern, aMasked: Boolean);
 var
   lDirectAccess: IAccessibilityProviderDirectAccess;
+  lEdit: TEdit;
+  lErrorText: string;
   lInteger: Integer;
   lLog: string;
   lLogFile: string;
@@ -1621,11 +1627,16 @@ var
   lProbe: TPatternProbeProviderNode;
   lValue: OleVariant;
 begin
-  lProbe := TPatternProbeProviderNode.Create;
-  lProvider := lProbe.RawElementProvider;
-  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderDirectAccess, lDirectAccess));
   lLogFile := TPath.GetTempFileName;
+  lEdit := TEdit.Create(nil);
   try
+    if aMasked then
+    begin
+      lEdit.PasswordChar := '*';
+    end;
+    lProbe := TPatternProbeProviderNode.Create(lEdit);
+    lProvider := lProbe.RawElementProvider;
+    Assert.IsTrue(Supports(lProvider, IAccessibilityProviderDirectAccess, lDirectAccess));
     TAccessibilityDiagnostics.Configure(lLogFile);
     lProbe.RaiseOnQuery := True;
     if aPattern then
@@ -1637,6 +1648,7 @@ begin
       Assert.AreEqual(S_OK, lProvider.GetPatternProvider(UIA_TogglePatternId, lPattern));
       Assert.IsNotNull(lPattern);
       lMessage := 'UIA GetPatternProvider failed: EInvalidOperation';
+      lErrorText := 'Synthetic pattern failure.';
     end else begin
       lValue := 'Stale value';
       Assert.AreEqual(E_UNEXPECTED, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
@@ -1650,15 +1662,22 @@ begin
       Assert.AreEqual(S_OK, lProvider.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId, lValue));
       Assert.IsTrue(Boolean(lValue));
       lMessage := 'UIA GetPropertyValue failed: EInvalidOperation';
+      lErrorText := 'Synthetic property failure.';
     end;
 
-    Assert.IsTrue(TAccessibilityDiagnosticsInternals.FlushLog(5000));
+    RequireDiagnosticsFlush;
     TAccessibilityDiagnostics.Disable;
     lLog := TFile.ReadAllText(lLogFile);
     Assert.IsTrue(lLog.Contains(lMessage), lMessage);
-    Assert.IsFalse(lLog.Contains('Synthetic pattern failure.') or lLog.Contains('Synthetic property failure.'),
-      'A boundary diagnostic disclosed the application exception message.');
+    if aMasked and not TAccessibilityEditProtection.ProcessAllowsReadback then
+    begin
+      Assert.IsFalse(lLog.Contains(lErrorText), 'A boundary diagnostic disclosed a masked error message.');
+      Assert.Contains(lLog, lMessage + ': [masked]');
+    end else begin
+      Assert.Contains(lLog, lMessage + ': ' + lErrorText);
+    end;
   finally
+    lEdit.Free;
     TAccessibilityDiagnostics.Disable;
     if TFile.Exists(lLogFile) then
     begin

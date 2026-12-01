@@ -684,6 +684,15 @@ type
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeReparentedControlPreservesProviderIdentity')]
     procedure RuntimeReparentedControlPreservesProviderIdentity;
     [Test]
+    [Category('A11Y205,VclAdapters,RuntimeProviderHierarchy')]
+    [TestCase('Scroll viewport', 'False,False')]
+    [TestCase('Hidden sibling', 'True,False')]
+    [TestCase('Border edge', 'False,True')]
+    procedure ScrollBoxClipsFrameworkFragmentsWithoutChangingNativeRouting(aProbeHiddenWindow, aProbeBorder: Boolean);
+    [Test]
+    [Category('A11Y205,RuntimeProviderHierarchy,WindowRoots')]
+    procedure DockedSubtreePreservesIdentityAndRoutesItsNativeWindow;
+    [Test]
     [Category('AccessibilityManager,RuntimeProviderHierarchy,RuntimeReparentedControlSurvivesOldParentRemoval')]
     procedure RuntimeReparentedControlSurvivesOldParentRemoval;
     [Test]
@@ -14073,6 +14082,295 @@ begin
   finally
     lForm.Free;
     ResetManager;
+  end;
+end;
+
+procedure CheckNativePushButtonRoute(aButton: TButton);
+var
+  lAccessible: IAccessible;
+  lName: WideString;
+  lRole: OleVariant;
+  lWindow: THandle;
+begin
+  Assert.AreEqual<LRESULT>(0, SendMessage(aButton.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
+  Assert.AreEqual<LRESULT>(0, SendMessage(aButton.Handle, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT)));
+  Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aButton.Handle, OBJID_CLIENT,
+    IID_IAccessible, lAccessible));
+  Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lAccessible, lWindow));
+  Assert.AreEqual<THandle>(aButton.Handle, lWindow);
+  Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accRole(CHILDID_SELF, lRole));
+  Assert.AreEqual<Integer>(ROLE_SYSTEM_PUSHBUTTON, Integer(lRole));
+  Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
+  Assert.AreEqual(aButton.Caption, string(lName));
+end;
+
+procedure CheckFrameworkBounds(aControl: TControl; const aProvider: IRawElementProviderSimple);
+var
+  x: Integer;
+  y: Integer;
+  lWidth: Integer;
+  lHeight: Integer;
+  lBounds: UiaRect;
+  lPoint: TPoint;
+  lAccessible: IAccessible;
+begin
+  lPoint := aControl.ClientToScreen(Point(0, 0));
+  Assert.AreEqual(S_OK, FragmentFromSimple(aProvider).Get_BoundingRectangle(lBounds));
+  Assert.AreEqual<Double>(lPoint.X, lBounds.Left);
+  Assert.AreEqual<Double>(lPoint.Y, lBounds.Top);
+  Assert.AreEqual<Double>(aControl.Width, lBounds.Width);
+  Assert.AreEqual<Double>(aControl.Height, lBounds.Height);
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(aProvider);
+  Assert.IsNotNull(lAccessible);
+  Assert.AreEqual(S_OK, lAccessible.accLocation(x, y, lWidth, lHeight, CHILDID_SELF));
+  Assert.AreEqual<Integer>(lPoint.X, x);
+  Assert.AreEqual<Integer>(lPoint.Y, y);
+  Assert.AreEqual<Integer>(aControl.Width, lWidth);
+  Assert.AreEqual<Integer>(aControl.Height, lHeight);
+end;
+
+procedure TAccessibilityManagerTests.ScrollBoxClipsFrameworkFragmentsWithoutChangingNativeRouting(
+  aProbeHiddenWindow, aProbeBorder: Boolean);
+var
+  lButton: TButton;
+  lForm: TForm;
+  lHidden: TPanel;
+  lHit: IRawElementProviderFragment;
+  lHitProvider: IRawElementProviderSimple;
+  lLabel: TLabel;
+  lNextLabel: TLabel;
+  lLookup: IAccessibilityVclProviderLookup;
+  lOriginalLabel: IRawElementProviderSimple;
+  lPoint: TPoint;
+  lProvider: IRawElementProviderSimple;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRootProvider: IRawElementProviderSimple;
+  lScroll: TScrollBox;
+  lValue: OleVariant;
+
+  procedure CheckClipping(aOffscreen: Boolean; const aProbe: TPoint);
+  var
+    lHitLabel: Boolean;
+    lOffscreen: Boolean;
+  begin
+    lPoint := lLabel.ClientToScreen(aProbe);
+    Assert.AreEqual(S_OK, lOriginalLabel.GetPropertyValue(UIA_IsOffscreenPropertyId, lValue));
+    lOffscreen := Boolean(lValue);
+    Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+    lHitProvider := nil;
+    Supports(lHit, IRawElementProviderSimple, lHitProvider);
+    lHitLabel := lHitProvider = lOriginalLabel;
+    Assert.IsTrue((aOffscreen = lOffscreen) and (aOffscreen <> lHitLabel),
+      Format('Framework IsOffscreen=%s, label hit=%s, expected IsOffscreen=%s.',
+        [BoolToStr(lOffscreen, True), BoolToStr(lHitLabel, True), BoolToStr(aOffscreen, True)]));
+  end;
+
+begin
+  ResetManager;
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(100, 100, 520, 420);
+    lScroll := TScrollBox.Create(lForm);
+    lScroll.Parent := lForm;
+    lScroll.BorderStyle := bsSingle;
+    lScroll.SetBounds(16, 180, 245, 130);
+    lScroll.VertScrollBar.Range := 500;
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lScroll;
+    lLabel.AutoSize := False;
+    lLabel.SetBounds(12, 24, 140, 20);
+    lLabel.Caption := 'Scroll status';
+    lNextLabel := TLabel.Create(lForm);
+    lNextLabel.Parent := lScroll;
+    lNextLabel.AutoSize := False;
+    lNextLabel.SetBounds(lLabel.Left + lLabel.Width, lLabel.Top, 55, lLabel.Height);
+    lNextLabel.Caption := 'Next status';
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lScroll;
+    lButton.SetBounds(12, 55, 130, 28);
+    lButton.Caption := 'Native action';
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(Supports(lRootProvider, IRawElementProviderFragmentRoot, lRoot));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lLabel, lOriginalLabel));
+    CheckNativePushButtonRoute(lButton);
+
+    if aProbeHiddenWindow then
+    begin
+      lHidden := TPanel.Create(lForm);
+      lHidden.Visible := False;
+      lHidden.Parent := lForm;
+      lHidden.SetBounds(350, 300, 100, 65);
+      Assert.IsFalse(lHidden.HandleAllocated);
+      CheckClipping(False, Point(2, 2));
+      Assert.IsFalse(lHidden.HandleAllocated, 'A form hit test must leave a hidden sibling without an HWND.');
+      Exit;
+    end;
+    CheckClipping(False, Point(2, 2));
+
+    if aProbeBorder then
+    begin
+      // One pixel inside the first label abuts the second label in a bordered client.
+      lPoint := lScroll.ClientToScreen(Point(0, 0));
+      Assert.IsTrue(lPoint.X > lScroll.Parent.ClientToScreen(Point(lScroll.Left, lScroll.Top)).X);
+      CheckClipping(False, Point(Pred(lLabel.Width), 2));
+      Exit;
+    end;
+    CheckFrameworkBounds(lLabel, lOriginalLabel);
+
+    lScroll.VertScrollBar.Position := 34;
+    Assert.IsTrue((lLabel.Top < 0) and (lLabel.Top + lLabel.Height > 0));
+    CheckClipping(False, Point(2, Pred(lLabel.Height)));
+    CheckFrameworkBounds(lLabel, lOriginalLabel);
+
+    lScroll.VertScrollBar.Position := 96;
+    Assert.AreEqual(96, lScroll.VertScrollBar.Position);
+    Assert.IsTrue(lLabel.Top + lLabel.Height <= 0, 'The complete label must move outside the viewport.');
+    lPoint := lLabel.ClientToScreen(Point(2, 2));
+    Assert.IsTrue(lForm.ClientRect.Contains(lForm.ScreenToClient(lPoint)),
+      'The clipped label point remains inside the form, where fallback hit testing could rediscover it.');
+    CheckClipping(True, Point(2, 2));
+    CheckFrameworkBounds(lLabel, lOriginalLabel);
+
+    lScroll.VertScrollBar.Position := 0;
+    CheckClipping(False, Point(2, 2));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lLabel, lProvider));
+    Assert.IsTrue(lProvider = lOriginalLabel, 'Scrolling preserves the semantic fragment identity.');
+    CheckNativePushButtonRoute(lButton);
+  finally
+    ResetManager;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.DockedSubtreePreservesIdentityAndRoutesItsNativeWindow;
+var
+  lButton: TButton;
+  lDockSite: TPanel;
+  lFloat: TCustomForm;
+  lForm: TForm;
+  lLabel: TLabel;
+  lPanel: TPanel;
+  lOriginalLabel: IRawElementProviderSimple;
+  lOriginalPanel: IRawElementProviderSimple;
+  lRootProvider: IRawElementProviderSimple;
+  lDone: Boolean; //PALOFF WARN5 var argument exercises the installed idle handler
+  lFloatWindow: HWND;
+  lOldValue: OleVariant;
+
+  procedure CheckFrameworkGeometry(aForm: TCustomForm; aControl: TControl;
+    const aProvider: IRawElementProviderSimple; const aProbe: TPoint);
+  var
+    lHit: IRawElementProviderFragment;
+    lPoint: TPoint;
+    lRoot: IRawElementProviderFragmentRoot;
+    lValue: OleVariant;
+  begin
+    CheckFrameworkBounds(aControl, aProvider);
+    Assert.AreEqual(S_OK, aProvider.GetPropertyValue(UIA_IsOffscreenPropertyId, lValue));
+    Assert.IsFalse(Boolean(lValue), aControl.ClassName + ' is visible in ' + aForm.ClassName);
+    Assert.IsTrue(Supports(lRootProvider, IRawElementProviderFragmentRoot, lRoot));
+    lPoint := aControl.ClientToScreen(aProbe);
+    Assert.AreEqual(S_OK, lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
+    Assert.IsTrue(SimpleProvider(lHit) = aProvider, aControl.ClassName + ' must hit under its current root.');
+  end;
+
+  procedure CheckTree(aForm: TCustomForm; aExpectedParent: TWinControl; aKeepProvider: Boolean);
+  var
+    lLabelProvider: IRawElementProviderSimple;
+    lLookup: IAccessibilityVclProviderLookup;
+    lPanelProvider: IRawElementProviderSimple;
+    lParent: IRawElementProviderFragment;
+    lParentProvider: IRawElementProviderSimple;
+  begin
+    Assert.IsTrue(lPanel.Parent = aExpectedParent, 'VCL must finish docking before provider reconciliation.');
+    Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(aForm, lRootProvider));
+    Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lPanel, lPanelProvider));
+    Assert.IsTrue(lLookup.TryFindProviderForControl(lLabel, lLabelProvider));
+    Assert.AreEqual(S_OK, FragmentFromSimple(lLabelProvider).Navigate(NavigateDirection_Parent, lParent));
+    Assert.IsTrue(SimpleProvider(lParent) = lPanelProvider, 'The label stays under the moved panel in the provider tree.');
+    if aExpectedParent = aForm then
+    begin
+      lParentProvider := lRootProvider;
+    end else begin
+      Assert.IsTrue(lLookup.TryFindProviderForControl(aExpectedParent, lParentProvider));
+    end;
+    Assert.AreEqual(S_OK, FragmentFromSimple(lPanelProvider).Navigate(NavigateDirection_Parent, lParent));
+    Assert.IsTrue(SimpleProvider(lParent) = lParentProvider, 'The panel follows its new provider parent.');
+    if lOriginalLabel = nil then
+    begin
+      lOriginalLabel := lLabelProvider;
+      lOriginalPanel := lPanelProvider;
+    end else if aKeepProvider then
+    begin
+      Assert.IsTrue(lLabelProvider = lOriginalLabel, 'Docking under the installed root retains the label provider.');
+      Assert.IsTrue(lPanelProvider = lOriginalPanel, 'Docking under the installed root retains the panel provider.');
+    end;
+    CheckFrameworkGeometry(aForm, lPanel, lPanelProvider, Point(lPanel.Width - 8, lPanel.Height - 8));
+    CheckFrameworkGeometry(aForm, lLabel, lLabelProvider, Point(2, 2));
+    CheckNativePushButtonRoute(lButton);
+    Assert.AreEqual<HWND>(aForm.Handle, GetAncestor(lButton.Handle, GA_ROOT),
+      'Native routing must use the window under the current form root.');
+  end;
+
+begin
+  ResetManager;
+  lFloat := nil;
+  lFloatWindow := 0;
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(100, 100, 500, 420);
+    lDockSite := TPanel.Create(lForm);
+    lDockSite.Parent := lForm;
+    lDockSite.Caption := 'Dock site';
+    lDockSite.DockSite := True;
+    lDockSite.SetBounds(220, 24, 220, 210);
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Caption := 'Docked tools';
+    lPanel.DragKind := dkDock;
+    lPanel.SetBounds(12, 24, 180, 140);
+    lLabel := TLabel.Create(lForm);
+    lLabel.Parent := lPanel;
+    lLabel.SetBounds(12, 24, 120, 20);
+    lLabel.Caption := 'Dock status';
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lPanel;
+    lButton.SetBounds(12, 60, 130, 28);
+    lButton.Caption := 'Native action';
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    CheckTree(lForm, lForm, False);
+
+    Assert.IsTrue(lPanel.ManualDock(lDockSite, nil, alClient));
+    Assert.IsTrue(lPanel.HostDockSite = lDockSite);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    CheckTree(lForm, lDockSite, True);
+
+    Assert.IsTrue(lPanel.ManualFloat(Rect(620, 120, 850, 305)));
+    Assert.IsTrue(lPanel.Floating);
+    Assert.IsTrue(lPanel.HostDockSite is TCustomForm);
+    lFloat := TCustomForm(lPanel.HostDockSite);
+    lFloatWindow := lFloat.Handle;
+    Assert.AreNotEqual<HWND>(lForm.Handle, lFloatWindow);
+    TAccessibilityManager.Install(lFloat);
+    lDone := True;
+    Application.OnIdle(Application, lDone);
+    CheckTree(lFloat, lFloat, False);
+    Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE,
+      lOriginalLabel.GetPropertyValue(UIA_NamePropertyId, lOldValue),
+      'The original fragment must retire when it leaves its root.');
+  finally
+    ResetManager;
+    lForm.Free;
+    if (lFloat <> nil) and IsWindow(lFloatWindow) then
+    begin
+      lFloat.Free;
+    end;
   end;
 end;
 

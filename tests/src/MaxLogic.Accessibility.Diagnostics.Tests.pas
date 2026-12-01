@@ -151,13 +151,94 @@ type
     [Test]
     [Category('TmsAdvStringGrid')]
     procedure TmsAdvStringGridSiblingNavigationReusesPreparedVisibleCells;
+    [Test]
+    [Category('A11Y197')]
+    procedure DirectListChildReadFollowsScrollAfterPartialEnumeration;
+    [Test]
+    [Category('A11Y197')]
+    [TestCase('VCL cells', 'False,False')]
+    [TestCase('VCL rows', 'False,True')]
+    [TestCase('TMS cells', 'True,False')]
+    procedure StableGridQueriesReusePreparationAfterScroll(aUseTms, aRowSelect: Boolean);
+    [Category('A11Y197')]
+    [TestCase('VCL cells TopRow', '0,0')]
+    [TestCase('VCL cells LeftCol', '0,1')]
+    [TestCase('VCL cells ClientHeight', '0,2')]
+    [TestCase('VCL cells ClientWidth', '0,3')]
+    [TestCase('VCL cells RowCount', '0,4')]
+    [TestCase('VCL cells ColCount', '0,5')]
+    [TestCase('VCL cells FixedRows', '0,6')]
+    [TestCase('VCL cells FixedCols', '0,7')]
+    [TestCase('VCL cells Height unchanged visible count', '0,8')]
+    [TestCase('VCL cells Column width', '0,9')]
+    [TestCase('VCL cells Hidden extent row', '0,10')]
+    [TestCase('VCL cells Hidden extent column', '0,11')]
+    [TestCase('VCL cells Options', '0,12')]
+    [TestCase('VCL cells GridLineWidth', '0,13')]
+    [TestCase('VCL cells Header text', '0,14')]
+    [TestCase('VCL cells Font', '0,15')]
+    [TestCase('VCL cells PPI', '0,16')]
+    [TestCase('VCL rows TopRow', '1,0')]
+    [TestCase('VCL rows LeftCol', '1,1')]
+    [TestCase('VCL rows ClientHeight', '1,2')]
+    [TestCase('VCL rows ClientWidth', '1,3')]
+    [TestCase('VCL rows RowCount', '1,4')]
+    [TestCase('VCL rows ColCount', '1,5')]
+    [TestCase('VCL rows FixedRows', '1,6')]
+    [TestCase('VCL rows FixedCols', '1,7')]
+    [TestCase('VCL rows Height unchanged visible count', '1,8')]
+    [TestCase('VCL rows Column width', '1,9')]
+    [TestCase('VCL rows Hidden extent row', '1,10')]
+    [TestCase('VCL rows Hidden extent column', '1,11')]
+    [TestCase('VCL rows Options', '1,12')]
+    [TestCase('VCL rows GridLineWidth', '1,13')]
+    [TestCase('VCL rows Header text', '1,14')]
+    [TestCase('VCL rows Font', '1,15')]
+    [TestCase('VCL rows PPI', '1,16')]
+    [TestCase('TMS TopRow', '2,0')]
+    [TestCase('TMS LeftCol', '2,1')]
+    [TestCase('TMS ClientHeight', '2,2')]
+    [TestCase('TMS ClientWidth', '2,3')]
+    [TestCase('TMS RowCount', '2,4')]
+    [TestCase('TMS ColCount', '2,5')]
+    [TestCase('TMS FixedRows', '2,6')]
+    [TestCase('TMS FixedCols', '2,7')]
+    [TestCase('TMS Height unchanged visible count', '2,8')]
+    [TestCase('TMS Column width', '2,9')]
+    [TestCase('TMS Hidden extent row', '2,10')]
+    [TestCase('TMS Hidden extent column', '2,11')]
+    [TestCase('TMS Options', '2,12')]
+    [TestCase('TMS GridLineWidth', '2,13')]
+    [TestCase('TMS Header text', '2,14')]
+    [TestCase('TMS Font', '2,15')]
+    [TestCase('TMS PPI', '2,16')]
+    [TestCase('TMS MergeCells', '2,17')]
+    [TestCase('TMS HideRow', '2,18')]
+    [TestCase('TMS HideColumn', '2,19')]
+    [TestCase('TMS Group', '2,20')]
+    [TestCase('TMS Filter', '2,21')]
+    [TestCase('TMS Sort', '2,22')]
+    [TestCase('TMS ShowRow then HideRow', '2,23')]
+    [TestCase('TMS SplitCell', '2,24')]
+    procedure GridDirectChildrenMatchFreshProviderAfterMutation(aMode, aMutation: Integer);
+    [Category('A11Y197,GridFreshnessAge')]
+    [TestCase('Known row extent', '0')]
+    [TestCase('TMS search footer', '1')]
+    [TestCase('New row in a long hidden run', '2')]
+    procedure GridPreparationDetectsSilentChanges(aMode: Integer);
+    [Category('A11Y197,GridFreshnessTiming')]
+    [TestCase('VCL cells', '0')]
+    [TestCase('VCL rows', '1')]
+    [TestCase('TMS cells', '2')]
+    procedure GridDirectChildValidationStaysIndependentOfTotalRows(aMode: Integer);
   end;
 
 implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.SyncObjs,
-  System.SysUtils, Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.CheckLst, Vcl.Controls, Vcl.Forms,
+  System.SysUtils, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.CheckLst, Vcl.Controls, Vcl.Forms,
   Vcl.Grids,
   Vcl.StdCtrls, AdvGrid,
   MaxLogic.Accessibility.Diagnostics,
@@ -245,6 +326,9 @@ type
     function Execute: TWaitResult;
     property Enabled: Boolean read fEnabled;
   end;
+
+threadvar
+  gPreparedGridTick: UInt64;
 
 function TmsRegistry: IAccessibilityAdapterRegistry;
 begin
@@ -1808,8 +1892,9 @@ const
   cLineLength = 256;
 var
   i: Integer;
+  lAccess: IAccessibilityProviderChildAccess;
+  lChild: IRawElementProviderSimple;
   lForm: TForm;
-  lLine: IRawElementProviderFragment;
   lMemo: TLineProbeMemo;
   lMemoFragment: IRawElementProviderFragment;
   lPayload: string;
@@ -1836,8 +1921,10 @@ begin
     lMemo.LineFromCharMessageCount := 0;
 
     lMemoFragment := DirectChildFragment(lProvider.RawElementProvider, 0, 'Probe memo provider root');
-    lLine := DirectChildFragment(SimpleProvider(lMemoFragment), 0, 'Probe memo provider line');
-    Assert.IsNotNull(lLine);
+    Assert.IsTrue(Supports(lMemoFragment, IAccessibilityProviderChildAccess, lAccess));
+    // Measure a single fresh direct read. A separate count query also validates the viewport.
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(0, lChild));
+    Assert.IsNotNull(lChild);
 
     Assert.AreEqual(1, lMemo.GetLineCountMessageCount,
       Format('Memo preparation asked for line count %d times; expected one native line-count read.',
@@ -1948,6 +2035,746 @@ begin
     lForm.Free;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     ResetManager;
+  end;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.DirectListChildReadFollowsScrollAfterPartialEnumeration;
+var
+  i: Integer;
+  lAccess: IAccessibilityProviderChildAccess;
+  lBefore: IRawElementProviderSimple;
+  lChild: IRawElementProviderSimple;
+  lCount: Integer;
+  lForm: TForm;
+  lList: TListBox;
+  lProvider: IAccessibilityProviderNode;
+  lValue: OleVariant;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lList := TListBox.Create(lForm);
+    lList.Parent := lForm;
+    lList.SetBounds(12, 12, 180, 100);
+    for i := 0 to 119 do
+    begin
+      lList.Items.Add(Format('List row %d', [i]));
+    end;
+    lForm.HandleNeeded;
+    lList.HandleNeeded;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    Assert.IsTrue(Supports(DirectChildProvider(lProvider.RawElementProvider, 0, 'Listbox provider'),
+      IAccessibilityProviderChildAccess, lAccess));
+    Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+    Assert.IsTrue((lCount > 2) and (lCount < 20), 'Two reads must leave the bounded enumeration incomplete.');
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(1, lBefore));
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(0, lChild));
+
+    lList.TopIndex := 50;
+    Assert.AreEqual<Integer>(50, lList.TopIndex);
+    // There is deliberately no intervening provider query after the scroll.
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(1, lChild));
+    Assert.IsTrue(lChild <> lBefore,
+      'The same direct index must stop exposing the old child after the scroll.');
+    Assert.AreEqual(S_OK, lChild.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(lList.Items[51], VarToStr(lValue), 'The next direct read must use the current viewport.');
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(1, lBefore));
+    Assert.IsTrue(lBefore = lChild, 'Unchanged direct reads retain child identity.');
+    Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+    Assert.IsTrue((lCount > 1) and (lCount < 20), 'Scrolling must keep the retained child set bounded.');
+  finally
+    lForm.Free;
+  end;
+end;
+
+// TAdvStringGrid redeclares several TStringGrid properties non-virtually to keep internal
+// arrays such as FVisibleCol and FAllColWidths synchronized. Route writes through TAdvStringGrid.
+procedure SetGridRowCount(aGrid: TStringGrid; aRowCount: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).RowCount := aRowCount;
+  end else begin
+    aGrid.RowCount := aRowCount;
+  end;
+end;
+
+procedure SetGridColCount(aGrid: TStringGrid; aColCount: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).ColCount := aColCount;
+  end else begin
+    aGrid.ColCount := aColCount;
+  end;
+end;
+
+procedure SetGridFixedRows(aGrid: TStringGrid; aFixedRows: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).FixedRows := aFixedRows;
+  end else begin
+    aGrid.FixedRows := aFixedRows;
+  end;
+end;
+
+procedure SetGridFixedCols(aGrid: TStringGrid; aFixedCols: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).FixedCols := aFixedCols;
+  end else begin
+    aGrid.FixedCols := aFixedCols;
+  end;
+end;
+
+procedure SetGridDefaultRowHeight(aGrid: TStringGrid; aHeight: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).DefaultRowHeight := aHeight;
+  end else begin
+    aGrid.DefaultRowHeight := aHeight;
+  end;
+end;
+
+procedure SetGridCurrentRow(aGrid: TStringGrid; aRow: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).Row := aRow;
+  end else begin
+    aGrid.Row := aRow;
+  end;
+end;
+
+procedure SetGridCurrentCol(aGrid: TStringGrid; aCol: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).Col := aCol;
+  end else begin
+    aGrid.Col := aCol;
+  end;
+end;
+
+procedure SetGridTopRow(aGrid: TStringGrid; aTopRow: Integer);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).TopRow := aTopRow;
+  end else begin
+    aGrid.TopRow := aTopRow;
+  end;
+end;
+
+procedure SetGridCellText(aGrid: TStringGrid; aCol, aRow: Integer; const aText: string);
+begin
+  if aGrid is TAdvStringGrid then
+  begin
+    TAdvStringGrid(aGrid).Cells[aCol, aRow] := aText;
+  end else begin
+    aGrid.Cells[aCol, aRow] := aText;
+  end;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.StableGridQueriesReusePreparationAfterScroll(
+  aUseTms, aRowSelect: Boolean);
+const
+  cTrials = 5;
+var
+  i: Integer;
+  lAccess: IAccessibilityProviderChildAccess;
+  lChild: IRawElementProviderSimple;
+  lChildren: TArray<IRawElementProviderSimple>;
+  lFocus: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridSimple: IRawElementProviderSimple;
+  lGridPattern: IGridProvider;
+  lGridRoot: IRawElementProviderFragmentRoot;
+  lItem: IRawElementProviderSimple;
+  lCount: Integer;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
+  lPattern: IUnknown;
+  lProvider: IAccessibilityProviderNode;
+  lRetained: IRawElementProviderFragment;
+begin
+  lForm := TForm.Create(nil);
+  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+  try
+    if aUseTms then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 190, 128);
+    SetGridRowCount(lGrid, 80);
+    SetGridColCount(lGrid, 8);
+    SetGridDefaultRowHeight(lGrid, 20);
+    lGrid.DefaultColWidth := 44;
+    if aRowSelect then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    SetGridCurrentRow(lGrid, 3);
+    SetGridCurrentCol(lGrid, 2);
+    SetGridCellText(lGrid, 2, 3, 'Retained cell');
+    lForm.Show;
+    lGrid.SetFocus;
+    Assert.AreEqual<HWND>(lGrid.Handle, GetFocus);
+    if aUseTms then
+    begin
+      lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    end else begin
+      lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    end;
+    lGridSimple := DirectChildProvider(lProvider.RawElementProvider, 0, 'Grid provider');
+    Assert.IsTrue(Supports(lGridSimple, IRawElementProviderFragmentRoot, lGridRoot));
+    Assert.IsTrue(Supports(lGridSimple, IAccessibilityProviderChildAccess, lAccess));
+    Assert.AreEqual(S_OK, lGridSimple.GetPatternProvider(UIA_GridPatternId, lPattern));
+    Assert.IsTrue(Supports(lPattern, IGridProvider, lGridPattern));
+    Assert.AreEqual(S_OK, lGridRoot.GetFocus(lRetained));
+    Assert.IsNotNull(lRetained);
+
+    SetGridTopRow(lGrid, 2);
+    Assert.AreEqual<Integer>(2, lGrid.TopRow);
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    for i := 1 to cTrials do
+    begin
+      Assert.AreEqual(S_OK, lGridRoot.GetFocus(lFocus));
+      Assert.IsTrue(lFocus = lRetained, 'The selected item stayed in both viewports.');
+      if not aRowSelect then
+      begin
+        Assert.AreEqual(S_OK, lGridPattern.GetItem(3, 2, lItem));
+        Assert.IsTrue(lItem = SimpleProvider(lRetained), 'Grid lookup and focus resolve the same retained cell.');
+      end;
+    end;
+
+    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+    if aUseTms then
+    begin
+      Assert.AreEqual(1, lMetrics.TmsAdvStringGridRefreshCount, 'One TMS cell preparation after scrolling.');
+    end else if aRowSelect then
+    begin
+      Assert.AreEqual(1, lMetrics.StringGridRowRefreshCount, 'One VCL row preparation after scrolling.');
+    end else begin
+      Assert.AreEqual(1, lMetrics.StringGridRefreshCount, 'One VCL cell preparation after scrolling.');
+    end;
+    Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+    Assert.IsTrue((lCount > 0) and (lCount < 65), 'Prepared children must remain viewport-bounded.');
+    SetLength(lChildren, lCount);
+    for i := 0 to Pred(lCount) do
+    begin
+      Assert.AreEqual(S_OK, lAccess.DirectChildAt(i, lChild));
+      lChildren[i] := lChild;
+    end;
+    Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+    Assert.AreEqual<Integer>(Length(lChildren), lCount);
+    for i := 0 to Pred(lCount) do
+    begin
+      Assert.AreEqual(S_OK, lAccess.DirectChildAt(i, lChild));
+      Assert.IsTrue(lChildren[i] = lChild, 'A stable viewport preserves child identity and traversal order.');
+    end;
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
+  end;
+end;
+
+function ReadPreparedGridTick: UInt64;
+begin
+  Result := gPreparedGridTick;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.GridDirectChildrenMatchFreshProviderAfterMutation(
+  aMode, aMutation: Integer);
+var
+  i: Integer;
+  lForm: TForm;
+  lFreshRoot: IAccessibilityProviderNode;
+  lGrid: TStringGrid;
+  lReused: IRawElementProviderSimple;
+  lFresh: IRawElementProviderSimple;
+  lRoot: IAccessibilityProviderNode;
+  lTms: TAdvStringGrid;
+  lBefore: string;
+  lAfter: string;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
+  lPreviousClock: TAccessibilityGridClock;
+
+  function BuildGrid(out aRoot: IAccessibilityProviderNode): IRawElementProviderSimple;
+  begin
+    if lTms <> nil then
+    begin
+      aRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    end else begin
+      aRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    end;
+    Result := DirectChildProvider(aRoot.RawElementProvider, 0, 'Grid provider');
+  end;
+
+  function ChildKey(const aChild: IRawElementProviderSimple): string;
+  var
+    lFragment: IRawElementProviderFragment;
+    lId: PSafeArray;
+    lIdIndex: Integer;
+    lRow: Integer;
+    lCol: Integer;
+    lName: OleVariant;
+    lType: OleVariant;
+    lBounds: UiaRect;
+  begin
+    if aChild = nil then
+    begin
+      Exit('');
+    end;
+    Assert.IsTrue(Supports(aChild, IRawElementProviderFragment, lFragment));
+    Assert.AreEqual(S_OK, lFragment.GetRuntimeId(lId));
+    Assert.IsNotNull(lId);
+    try
+      lIdIndex := 2;
+      Assert.AreEqual(S_OK, SafeArrayGetElement(lId, lIdIndex, lRow));
+      lIdIndex := 3;
+      Assert.AreEqual(S_OK, SafeArrayGetElement(lId, lIdIndex, lCol));
+      Assert.AreEqual(S_OK, aChild.GetPropertyValue(UIA_ControlTypePropertyId, lType));
+      Assert.AreEqual(S_OK, aChild.GetPropertyValue(UIA_NamePropertyId, lName));
+      Assert.AreEqual(S_OK, lFragment.Get_BoundingRectangle(lBounds));
+      Result := Format('%d:%d.%d %s %g,%g,%g,%g', [Integer(lType), lRow, lCol, VarToStr(lName),
+        lBounds.Left, lBounds.Top, lBounds.Width, lBounds.Height]);
+    finally
+      SafeArrayDestroy(lId);
+    end;
+  end;
+
+  function ChildSet(const aProvider: IRawElementProviderSimple; aNavigate: Boolean = False): string;
+  var
+    i: Integer;
+    lAccess: IAccessibilityProviderChildAccess;
+    lChild: IRawElementProviderSimple;
+    lCount: Integer;
+    lNode, lNext: IRawElementProviderFragment;
+    lKeys: TStringList;
+  begin
+    lKeys := TStringList.Create;
+    try
+      lKeys.Sorted := True;
+      lKeys.Duplicates := dupError;
+      if aNavigate then
+      begin
+        Assert.IsTrue(Supports(aProvider, IRawElementProviderFragment, lNode));
+        Assert.AreEqual(S_OK, lNode.Navigate(NavigateDirection_FirstChild, lNext));
+        lNode := lNext;
+        while lNode <> nil do
+        begin
+          lKeys.Add(ChildKey(lNode as IRawElementProviderSimple));
+          Assert.IsTrue(lKeys.Count < 1000, 'Unexpected grid navigation cycle');
+          Assert.AreEqual(S_OK, lNode.Navigate(NavigateDirection_NextSibling, lNext));
+          lNode := lNext;
+        end;
+      end else begin
+        Assert.IsTrue(Supports(aProvider, IAccessibilityProviderChildAccess, lAccess));
+        Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+        for i := 0 to Pred(lCount) do
+        begin
+          Assert.AreEqual(S_OK, lAccess.DirectChildAt(i, lChild));
+          lKeys.Add(ChildKey(lChild));
+        end;
+      end;
+      Result := lKeys.CommaText;
+    finally
+      lKeys.Free;
+    end;
+  end;
+
+  function FocusKey(const aProvider: IRawElementProviderSimple): string;
+  var
+    lGridRoot: IRawElementProviderFragmentRoot;
+    lFocused: IRawElementProviderFragment;
+  begin
+    Assert.IsTrue(Supports(aProvider, IRawElementProviderFragmentRoot, lGridRoot));
+    Assert.AreEqual(S_OK, lGridRoot.GetFocus(lFocused));
+    Result := ChildKey(lFocused as IRawElementProviderSimple);
+  end;
+
+  function ItemKey(const aProvider: IRawElementProviderSimple): string;
+  var
+    lPattern: IGridProvider;
+    lItem: IRawElementProviderSimple;
+  begin
+    Assert.IsTrue(Supports(aProvider, IGridProvider, lPattern));
+    Assert.AreEqual(S_OK, lPattern.GetItem(lGrid.Row, lGrid.Col, lItem));
+    Assert.IsNotNull(lItem);
+    Result := ChildKey(lItem);
+  end;
+
+begin
+  lForm := TForm.CreateNew(nil);
+  gPreparedGridTick := 1000;
+  lPreviousClock := TAccessibilityGridPreparationWatch.SetClockForTests(ReadPreparedGridTick);
+  try
+    lTms := nil;
+    if aMode = 2 then
+    begin
+      lTms := TAdvStringGrid.Create(lForm);
+      lGrid := lTms;
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 190, 128);
+    SetGridRowCount(lGrid, 80);
+    SetGridColCount(lGrid, 8);
+    SetGridDefaultRowHeight(lGrid, 20);
+    lGrid.DefaultColWidth := 44;
+    lGrid.ColWidths[4] := 100;
+    lGrid.RowHeights[5] := 60;
+    if aMode = 1 then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    for i := 1 to Pred(lGrid.RowCount) do
+    begin
+      SetGridCellText(lGrid, 1, i, IntToStr(lGrid.RowCount - i));
+      SetGridCellText(lGrid, 2, i, 'group ' + IntToStr(i mod 3));
+    end;
+    if (aMutation = 23) and Assigned(lTms) then
+    begin
+      lTms.HideRow(2);
+    end else if (aMutation = 24) and Assigned(lTms) then
+    begin
+      lTms.MergeCells(1, 1, 2, 2);
+    end;
+    SetGridCurrentCol(lGrid, 3);
+    SetGridCurrentRow(lGrid, 3);
+    lForm.Show;
+    lGrid.SetFocus;
+    if aMutation = 6 then
+    begin
+      SetGridCurrentRow(lGrid, 4);
+      SetGridTopRow(lGrid, 4);
+    end else if aMutation = 7 then
+    begin
+      SetGridCurrentCol(lGrid, 4);
+      lGrid.LeftCol := 4;
+    end else if (aMutation = 12) and (lTms <> nil) then
+    begin
+      lGrid.GridLineWidth := 5;
+    end;
+    Application.ProcessMessages;
+    lReused := BuildGrid(lRoot);
+    lBefore := ChildSet(lReused);
+    Assert.IsNotEmpty(lBefore);
+    Assert.IsNotEmpty(FocusKey(lReused));
+    Assert.IsNotEmpty(ItemKey(lReused));
+
+    case aMutation of
+      0: SetGridTopRow(lGrid, 3);
+      1: lGrid.LeftCol := 3;
+      2: lGrid.Height := 88;
+      3: lGrid.Width := 130;
+      4: SetGridRowCount(lGrid, 4);
+      5: SetGridColCount(lGrid, 2);
+      6: SetGridFixedRows(lGrid, 2);
+      7: SetGridFixedCols(lGrid, 2);
+      8: lGrid.RowHeights[2] := 27;
+      9: lGrid.ColWidths[2] := 140;
+      10: lGrid.RowHeights[2] := -1;
+      11: lGrid.ColWidths[2] := -1;
+      12:
+        if lTms = nil then
+        begin
+          lGrid.Options := (lGrid.Options + [goRowSelect]) - (lGrid.Options * [goRowSelect]);
+        end else begin
+          lGrid.Options := lGrid.Options - [goHorzLine, goFixedHorzLine];
+        end;
+      13: lGrid.GridLineWidth := 5;
+      14: SetGridCellText(lGrid, 2, 0, 'Declared header');
+      15:
+        begin
+          // Model a grid whose host sizes rows from the font.
+          lGrid.Font.Size := lGrid.Font.Size + 4;
+          SetGridDefaultRowHeight(lGrid, lGrid.Canvas.TextHeight('W') * 2);
+        end;
+      16: lGrid.ScaleForPPI(lGrid.CurrentPPI * 2);
+      17: lTms.MergeCells(1, 1, 2, 2);
+      18: lTms.HideRow(2);
+      19: lTms.HideColumn(2);
+      20: lTms.Group(2);
+      21:
+        begin
+          lTms.Filter.Add(2, 'group 1');
+          lTms.FilterActive := True;
+        end;
+      22: lTms.Sort(1);
+      23:
+        begin
+          lTms.UnHideRow(2);
+          lTms.HideRow(3);
+        end;
+      24: lTms.SplitCells(1, 1);
+    end;
+
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    try
+      lAfter := ChildSet(lReused);
+      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+      if (aMutation = 17) or (aMutation = 24) then
+      begin
+        Assert.AreEqual(1, lMetrics.TmsAdvStringGridRefreshCount,
+          'A viewport-local merge or split must trigger one preparation across all direct reads.');
+      end;
+    finally
+      TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    end;
+    lFresh := BuildGrid(lFreshRoot);
+    Assert.AreEqual(ChildSet(lFresh), lAfter, 'The next direct read must expose the same child set as a fresh grid.');
+    Assert.AreNotEqual(lBefore, lAfter, 'This fixture must change the realized children, their names or bounds.');
+    Assert.AreEqual(ChildSet(lFresh, True), ChildSet(lReused, True), 'Child navigation changed.');
+    Assert.AreEqual(FocusKey(lFresh), FocusKey(lReused), 'GetFocus changed.');
+    Assert.AreEqual(ItemKey(lFresh), ItemKey(lReused), 'GetItem changed.');
+  finally
+    TAccessibilityGridPreparationWatch.SetClockForTests(lPreviousClock);
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.GridPreparationDetectsSilentChanges(aMode: Integer);
+const
+  cHiddenRunEnd = 698;
+  cRevealedRow = 350;
+var
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lTms: TAdvStringGrid;
+  lRoot, lFreshRoot: IAccessibilityProviderNode;
+  lGridAccess, lFreshAccess: IAccessibilityProviderChildAccess;
+  lChild: IRawElementProviderSimple;
+  lPreviousClock: TAccessibilityGridClock;
+  lInitial, lActual, lExpected, i: Integer;
+
+  function BuildGrid(out aRoot: IAccessibilityProviderNode): IAccessibilityProviderChildAccess;
+  begin
+    if lTms <> nil then
+    begin
+      aRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    end else begin
+      aRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    end;
+    Assert.IsTrue(Supports(DirectChildProvider(aRoot.RawElementProvider, 0, 'Grid'),
+      IAccessibilityProviderChildAccess, Result));
+  end;
+
+  function RefreshCount: Integer;
+  var
+    lMetrics: TAccessibilityProviderHotspotMetrics;
+  begin
+    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+    Result := lMetrics.StringGridRefreshCount + lMetrics.TmsAdvStringGridRefreshCount;
+  end;
+
+begin
+  lForm := TForm.CreateNew(nil);
+  gPreparedGridTick := 1000;
+  lPreviousClock := TAccessibilityGridPreparationWatch.SetClockForTests(ReadPreparedGridTick);
+  try
+    lTms := nil;
+    if aMode = 1 then
+    begin
+      lTms := TAdvStringGrid.Create(lForm);
+      lGrid := lTms;
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lForm.SetBounds(100, 100, 420, 360);
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 190, 128);
+    SetGridColCount(lGrid, 8);
+    SetGridRowCount(lGrid, 80);
+    SetGridDefaultRowHeight(lGrid, 20);
+    lGrid.DefaultColWidth := 44;
+    if Assigned(lTms) then
+    begin
+      lTms.HideColumn(7);
+    end else if aMode = 2 then
+    begin
+      lGrid.Height := 180;
+      SetGridRowCount(lGrid, cHiddenRunEnd + 2);
+      lGrid.DisableAlign;
+      try
+        for i := 4 to cHiddenRunEnd do
+        begin
+          lGrid.RowHeights[i] := -1;
+        end;
+      finally
+        lGrid.EnableAlign;
+      end;
+    end;
+    lForm.Show;
+    ShowWindow(lForm.Handle, SW_SHOWNOACTIVATE);
+    ShowWindow(lGrid.Handle, SW_SHOWNA);
+    Application.ProcessMessages;
+    UpdateWindow(lGrid.Handle);
+    Assert.IsTrue(IsWindowVisible(lGrid.Handle));
+    Assert.IsFalse(GetUpdateRect(lGrid.Handle, nil, False));
+    lGridAccess := BuildGrid(lRoot);
+    Assert.AreEqual(S_OK, lGridAccess.DirectChildCount(lInitial));
+    Assert.IsTrue(lInitial > 0);
+
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    for i := 1 to 4 do
+    begin
+      Assert.AreEqual(S_OK, lGridAccess.DirectChildAt(0, lChild));
+    end;
+    Assert.AreEqual(0, RefreshCount, 'Stable child reads inside the validity window');
+
+    if Assigned(lTms) then
+    begin
+      lTms.SearchFooter.Visible := True;
+    end else begin
+      lGrid.DisableAlign;
+      try
+        if aMode = 2 then
+        begin
+          lGrid.RowHeights[cRevealedRow] := 20;
+        end else begin
+          lGrid.RowHeights[1] := 100;
+        end;
+      finally
+        lGrid.EnableAlign;
+      end;
+    end;
+    if aMode = 2 then
+    begin
+      Inc(gPreparedGridTick, 99);
+      Assert.AreEqual(S_OK, lGridAccess.DirectChildCount(lActual));
+      Assert.AreEqual(lInitial, lActual, 'Silent hidden-run change may reuse the snapshot at 99 ms');
+      Assert.AreEqual(0, RefreshCount);
+      Inc(gPreparedGridTick);
+    end;
+    Assert.AreEqual(S_OK, lGridAccess.DirectChildCount(lActual));
+    Assert.AreNotEqual(lInitial, lActual, 'The mutation must change the realized children');
+    Assert.AreEqual(1, RefreshCount, 'The detected or expired snapshot must rebuild once');
+    lFreshAccess := BuildGrid(lFreshRoot);
+    Assert.AreEqual(S_OK, lFreshAccess.DirectChildCount(lExpected));
+    Assert.AreEqual(lExpected, lActual);
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    for i := 1 to 4 do
+    begin
+      Assert.AreEqual(S_OK, lGridAccess.DirectChildAt(0, lChild));
+    end;
+    Assert.AreEqual(0, RefreshCount, 'Rebuilt snapshot stays reusable inside the new window');
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    TAccessibilityGridPreparationWatch.SetClockForTests(lPreviousClock);
+    lChild := nil;
+    lGridAccess := nil;
+    lFreshAccess := nil;
+    lRoot := nil;
+    lFreshRoot := nil;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.GridDirectChildValidationStaysIndependentOfTotalRows(
+  aMode: Integer);
+const
+  cIterations = 20000;
+  cSamples = 5;
+var
+  lAccess: IAccessibilityProviderChildAccess;
+  lChild: IRawElementProviderSimple;
+  lCount: Integer;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
+  lRoot: IAccessibilityProviderNode;
+  i: Integer;
+
+  procedure Measure(aRows: Integer);
+  var
+    lElapsed: Int64;
+    lExpected: IRawElementProviderSimple;
+    lReads: Integer;
+    lTimer: TStopwatch;
+    lValid: Boolean;
+  begin
+    SetGridRowCount(lGrid, aRows);
+    SetGridTopRow(lGrid, aRows - 15);
+    Assert.AreEqual(Integer(aRows - 15), lGrid.TopRow);
+    Assert.AreEqual(S_OK, lAccess.DirectChildCount(lCount));
+    Assert.IsTrue(lCount > 20);
+    Assert.AreEqual(S_OK, lAccess.DirectChildAt(20, lExpected));
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
+    lValid := True;
+    lReads := 0;
+    lTimer := TStopwatch.StartNew;
+    while lReads < cIterations do
+    begin
+      if (lAccess.DirectChildAt(20, lChild) <> S_OK) or (lChild <> lExpected) then
+      begin
+        lValid := False;
+        Break;
+      end;
+      Inc(lReads);
+    end;
+    lElapsed := lTimer.ElapsedTicks;
+    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+    Assert.IsTrue(lValid, 'Each independent read must return the same child of the stable viewport.');
+    Assert.AreEqual(0, lMetrics.StringGridRefreshCount);
+    Assert.AreEqual(0, lMetrics.StringGridRowRefreshCount);
+    Assert.AreEqual(0, lMetrics.TmsAdvStringGridRefreshCount);
+    Writeln(Format('GRID_FRESHNESS mode=%d rows=%d viewport=%d reads=%d ticks=%d frequency=%d',
+      [aMode, aRows, lCount, lReads, lElapsed, TStopwatch.Frequency]));
+  end;
+
+begin
+  lForm := TForm.CreateNew(nil);
+  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+  try
+    if aMode = 2 then
+    begin
+      lGrid := TAdvStringGrid.Create(lForm);
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+    end;
+    lGrid.Parent := lForm;
+    lGrid.SetBounds(8, 8, 190, 128);
+    SetGridColCount(lGrid, 8);
+    SetGridDefaultRowHeight(lGrid, 20);
+    lGrid.DefaultColWidth := 44;
+    if aMode = 1 then
+    begin
+      lGrid.Options := lGrid.Options + [goRowSelect];
+    end;
+    lForm.HandleNeeded;
+    lGrid.HandleNeeded;
+    if aMode = 2 then
+    begin
+      lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm, TmsRegistry);
+    end else begin
+      lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    end;
+    Assert.IsTrue(Supports(DirectChildProvider(lRoot.RawElementProvider, 0, 'Grid provider'),
+      IAccessibilityProviderChildAccess, lAccess));
+    for i := 1 to cSamples do
+    begin
+      if Odd(i) then
+      begin
+        Measure(200);
+        Measure(20000);
+      end else begin
+        Measure(20000);
+        Measure(200);
+      end;
+    end;
+  finally
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
+    lForm.Free;
   end;
 end;
 

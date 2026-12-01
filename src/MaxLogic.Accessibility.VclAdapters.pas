@@ -3,8 +3,9 @@ unit MaxLogic.Accessibility.VclAdapters;
 interface
 
 uses
-  System.Classes,
-  Vcl.Controls, Vcl.Forms,
+  System.Classes, System.Types,
+  Winapi.Windows,
+  Vcl.Controls, Vcl.Forms, Vcl.Grids,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore;
 
 type
@@ -64,6 +65,60 @@ type
     class procedure FinalizeDispatch; static;
   end;
 
+  // Shared observation of layouts whose full comparison is expensive.
+  TAccessibilityGridClock = function: UInt64;
+  TAccessibilityGridPreparationWatch = class
+  private
+    fHandle: HWND;
+    fChanged: Boolean;
+    fRedrawDisabled: Boolean;
+    fExpiresAt: UInt64;
+    class function WindowMessage(aHandle: HWND; aMessage: UINT; aWParam: WPARAM;
+      aLParam: LPARAM; aSubclass: UINT_PTR; aData: DWORD_PTR): LRESULT; static; stdcall;
+    procedure Detach;
+  public
+    destructor Destroy; override;
+    procedure Watch(aHandle: HWND);
+    procedure Remember;
+    function IsCurrent: Boolean;
+    class function SetClockForTests(aClock: TAccessibilityGridClock): TAccessibilityGridClock; static;
+  end;
+
+  // Internal layout key shared by the VCL and TMS grid adapters.
+  TAccessibilityGridViewport = record
+  private type
+    TAxis = record
+      Extents: TArray<Integer>;
+      FirstScrollable: Integer;
+      FixedCount: Integer;
+      GetExtent: TGetExtentsFunc;
+      LastCandidate: Integer;
+      function Capture(const aAxis: TGridAxisDrawInfo; aClientExtent: Integer): Boolean;
+      function Matches: Boolean;
+    end;
+  private
+    fBiDiMode: TBiDiMode;
+    fClientSize: TPoint;
+    fColumns: TAxis;
+    fGridSize: TPoint;
+    fFontHeight: Integer;
+    fHandle: HWND;
+    fLineWidth: Integer;
+    fOptions: TGridOptions;
+    fPpi: Integer;
+    fRows: TAxis;
+    fValid: Boolean;
+  public
+    procedure Capture(aGrid: TStringGrid);
+    function Matches(aGrid: TStringGrid): Boolean;
+    function IsExact: Boolean;
+    function ContainsCell(aCol, aRow: Integer): Boolean;
+    function ColumnAt(aIndex: Integer): Integer;
+    function ColumnCount: Integer;
+    function RowAt(aIndex: Integer): Integer;
+    function RowCount: Integer;
+  end;
+
   TAccessibilityVclProviderBuilder = record
   public
     class function BuildForm(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry = nil):
@@ -77,8 +132,10 @@ implementation
 
 uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
-  System.Types, System.TypInfo, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.Windows, Vcl.Buttons,
-  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics,
+  System.TypInfo, System.Variants,
+  Winapi.ActiveX, Winapi.CommCtrl, Winapi.Messages,
+  Vcl.Buttons,
+  Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.StdCtrls, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Text;
 
 type
@@ -229,6 +286,7 @@ type
     function SelectCore: HResult;
   protected
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
+    function DoGetHitTestRectangle(out aValue: UiaRect): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     procedure PrepareForOwnerDisconnect; override;
@@ -485,19 +543,9 @@ type
     fLiveHelpText: Boolean;
     fLiveName: Boolean;
     fName: string;
-    fPreparedClientHeight: Integer;
-    fPreparedClientWidth: Integer;
-    fPreparedColCount: Integer;
-    fPreparedFixedCols: Integer;
-    fPreparedFixedRows: Integer;
-    fPreparedHandle: HWND;
-    fPreparedLeftCol: Integer;
-    fPreparedOptions: TGridOptions;
-    fPreparedRowCount: Integer;
-    fPreparedTopRow: Integer;
     fPreparedValid: Boolean;
-    fPreparedVisibleColCount: Integer;
-    fPreparedVisibleRowCount: Integer;
+    fPreparationWatch: TAccessibilityGridPreparationWatch;
+    fPreparedViewport: TAccessibilityGridViewport;
     fRows: TDictionary<Integer, IAccessibilityProviderNode>;
     fProviderRuntimeId: Integer;
     fUiaApi: IAccessibilityUiaApi;
@@ -528,6 +576,7 @@ type
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
     procedure PrepareChildrenForNavigation; override;
+    procedure PrepareForOwnerDisconnect; override;
   public
     constructor Create(aGrid: TStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi);
@@ -1463,6 +1512,7 @@ begin
 end;
 
 threadvar
+  gGridPreparationClock: TAccessibilityGridClock;
   gGridSelectionEventPause: TGridSelectionEventPause;
 
 constructor TGridSelectionEventPause.Create(const aGrids: TArray<TWinControl>);
@@ -1665,6 +1715,11 @@ begin
     (aRow < 0) or (aRow >= aGrid.RowCount) then
   begin
     Exit;
+  end;
+
+  if aGrid.RowHeights[aRow] < 0 then
+  begin
+    Exit(False);
   end;
 
   lFixedColCount := Min(aGrid.FixedCols, aGrid.ColCount); //PALOFF WARN52 same-width bounded count
@@ -2235,9 +2290,12 @@ begin
     (aY < aRect.Top + aRect.Height);
 end;
 
-function TryGetControlBoundingRectangle(aControl: TControl; out aValue: UiaRect): Boolean;
+function TryGetControlBoundingRectangle(aControl: TControl; out aValue: UiaRect;
+  aClipToAncestors: Boolean = False): Boolean;
 var
+  lBounds: TRect;
   lPageControl: TPageControl;
+  lParent: TWinControl;
   lPoint: TPoint;
   lTabRect: TRect;
   lTabSheet: TTabSheet;
@@ -2272,17 +2330,50 @@ begin
     Exit(True);
   end;
 
+  lParent := aControl.Parent;
   if ((aControl is TCustomGrid) and not TCustomGrid(aControl).HandleAllocated) or
     not ControlIsInActiveVisibleTree(aControl) then
   begin
     Exit;
   end;
 
-  lPoint := aControl.ClientToScreen(Point(0, 0));
-  aValue.Left := lPoint.X;
-  aValue.Top := lPoint.Y;
-  aValue.Width := aControl.Width;
-  aValue.Height := aControl.Height;
+  if not aClipToAncestors then
+  begin
+    // Preserve the VCL client origin used for reported bounds and location events.
+    lPoint := aControl.ClientToScreen(Point(0, 0));
+  end else if lParent = nil then
+  begin
+    if not (aControl is TWinControl) or not TWinControl(aControl).HandleAllocated then
+    begin
+      Exit;
+    end;
+    lPoint := aControl.ClientToScreen(Point(0, 0));
+  end else begin
+    if (lParent = nil) or not lParent.HandleAllocated then
+    begin
+      Exit;
+    end;
+    // Clipping uses the layout rectangle and never creates the child window.
+    lPoint := lParent.ClientToScreen(Point(aControl.Left, aControl.Top));
+  end;
+  lBounds := Rect(lPoint.X, lPoint.Y, lPoint.X + aControl.Width, lPoint.Y + aControl.Height);
+  while aClipToAncestors and (lParent <> nil) and not lBounds.IsEmpty do
+  begin
+    if not lParent.HandleAllocated then
+    begin
+      Exit;
+    end;
+    lBounds.Intersect(lParent.ClientToScreen(lParent.ClientRect));
+    lParent := lParent.Parent;
+  end;
+  if aClipToAncestors and lBounds.IsEmpty then
+  begin
+    Exit;
+  end;
+  aValue.Left := lBounds.Left;
+  aValue.Top := lBounds.Top;
+  aValue.Width := lBounds.Width;
+  aValue.Height := lBounds.Height;
   Result := True;
 end;
 
@@ -2394,7 +2485,7 @@ begin
       Exit;
     end;
 
-    if TryGetControlBoundingRectangle(lControl, lBounds) and
+    if TryGetControlBoundingRectangle(lControl, lBounds, True) and
       UiaRectContainsPoint(lBounds, aX, aY) then
     begin
       aCandidates.VisibleControl := aFragment;
@@ -2766,13 +2857,22 @@ begin
   for i := Pred(aParent.ControlCount) downto 0 do
   begin
     lChild := aParent.Controls[i];
-    if (lChild is TCustomGrid) and not TCustomGrid(lChild).HandleAllocated then
+    if not lChild.Visible or ((lChild is TWinControl) and not TWinControl(lChild).HandleAllocated) then
     begin
-      // TWinControl.ClientRect would allocate this grid's HWND.
+      // A hit test must not allocate a child window to read its ClientRect.
       Continue;
     end;
 
-    lPoint := Point(aClientPoint.X - lChild.Left, aClientPoint.Y - lChild.Top);
+    if lChild is TWinControl then
+    begin
+      lPoint := lChild.ScreenToClient(aParent.ClientToScreen(aClientPoint));
+    end else begin
+      lPoint := Point(aClientPoint.X - lChild.Left, aClientPoint.Y - lChild.Top);
+    end;
+    if not lChild.ClientRect.Contains(lPoint) then
+    begin
+      Continue;
+    end;
     if lChild is TWinControl then
     begin
       Result := VclChildFromPoint(TWinControl(lChild), lPoint);
@@ -2782,8 +2882,7 @@ begin
       end;
     end;
 
-    if lChild.ClientRect.Contains(lPoint) and lChild.Visible and
-      (lChild.Perform(CM_HITTEST, 0, PointToLParam(lPoint)) <> 0) then
+    if lChild.Perform(CM_HITTEST, 0, PointToLParam(lPoint)) <> 0 then
     begin
       Exit(lChild);
     end;
@@ -3118,6 +3217,11 @@ begin
   Result := TryGetControlBoundingRectangle(fControl, aValue);
 end;
 
+function TAccessibilityVclControlProvider.DoGetHitTestRectangle(out aValue: UiaRect): Boolean;
+begin
+  Result := TryGetControlBoundingRectangle(fControl, aValue, True);
+end;
+
 function TAccessibilityVclControlProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
 begin
   Result := nil;
@@ -3153,6 +3257,7 @@ function EditIsEffectivelyEnabled(aControl: TControl): Boolean; forward;
 function TAccessibilityVclControlProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
   Boolean;
 var
+  lBounds: UiaRect;
   lTabSheet: TTabSheet;
   lValue: string;
 begin
@@ -3174,7 +3279,7 @@ begin
       begin
         aValue := not TabSheetHeaderIsVisible(TTabSheet(fControl));
       end else begin
-        aValue := not ControlIsInActiveVisibleTree(fControl);
+        aValue := not TryGetControlBoundingRectangle(fControl, lBounds, True);
       end;
     UIA_IsPasswordPropertyId:
       if TAccessibilityEditProtection.IsMasked(fControl) then
@@ -6029,9 +6134,325 @@ begin
   Result := S_OK;
 end;
 
+function GridPreparationTick: UInt64;
+var
+  lClock: TAccessibilityGridClock;
+begin
+  lClock := gGridPreparationClock;
+  if Assigned(lClock) then
+  begin
+    Result := lClock();
+  end else begin
+    Result := GetTickCount64;
+  end;
+end;
+
+class function TAccessibilityGridPreparationWatch.SetClockForTests(
+  aClock: TAccessibilityGridClock): TAccessibilityGridClock;
+begin
+  Result := gGridPreparationClock;
+  gGridPreparationClock := aClock;
+end;
+
+destructor TAccessibilityGridPreparationWatch.Destroy;
+begin
+  Detach;
+  inherited Destroy;
+end;
+
+procedure TAccessibilityGridPreparationWatch.Detach;
+begin
+  if fHandle <> 0 then
+  begin
+    RemoveWindowSubclass(fHandle, WindowMessage, UINT_PTR(Self));
+    fHandle := 0;
+  end;
+  fChanged := True;
+  fRedrawDisabled := False;
+end;
+
+procedure TAccessibilityGridPreparationWatch.Watch(aHandle: HWND);
+var
+  lCommonControls: TInitCommonControlsEx;
+begin
+  if fHandle = aHandle then
+  begin
+    Exit;
+  end;
+  Detach;
+  if aHandle = 0 then
+  begin
+    Exit;
+  end;
+  if not SetWindowSubclass(aHandle, WindowMessage, UINT_PTR(Self), DWORD_PTR(Self)) then
+  begin
+    // The Delphi wrapper needs common controls initialization even in a VCL
+    // host that only creates standard USER32 windows.
+    lCommonControls.dwSize := SizeOf(lCommonControls);
+    lCommonControls.dwICC := ICC_STANDARD_CLASSES;
+    if not InitCommonControlsEx(lCommonControls) or
+      not SetWindowSubclass(aHandle, WindowMessage, UINT_PTR(Self), DWORD_PTR(Self)) then
+    begin
+      Exit;
+    end;
+  end;
+  fHandle := aHandle;
+end;
+
+procedure TAccessibilityGridPreparationWatch.Remember;
+const
+  cMaxAgeMs = 100;
+begin
+  fExpiresAt := GridPreparationTick + cMaxAgeMs;
+  fChanged := False;
+end;
+
+function TAccessibilityGridPreparationWatch.IsCurrent: Boolean;
+begin
+  if (fHandle = 0) or fChanged or fRedrawDisabled or not IsWindowVisible(fHandle) or
+    GetUpdateRect(fHandle, nil, False) then
+  begin
+    Exit(False);
+  end;
+  Result := GridPreparationTick < fExpiresAt;
+end;
+
+class function TAccessibilityGridPreparationWatch.WindowMessage(aHandle: HWND; aMessage: UINT;
+  aWParam: WPARAM; aLParam: LPARAM; aSubclass: UINT_PTR; aData: DWORD_PTR): LRESULT;
+var
+  lWatch: TAccessibilityGridPreparationWatch;
+begin
+  lWatch := TAccessibilityGridPreparationWatch(Pointer(aData));
+  case aMessage of
+    WM_NCDESTROY:
+      lWatch.Detach;
+    WM_SETREDRAW:
+      begin
+        lWatch.fRedrawDisabled := aWParam = 0;
+        lWatch.fChanged := True;
+      end;
+    WM_PAINT, WM_ERASEBKGND, WM_SIZE, WM_WINDOWPOSCHANGED, WM_HSCROLL, WM_VSCROLL,
+    WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_SETFONT, WM_DPICHANGED, WM_SHOWWINDOW:
+      lWatch.fChanged := True;
+  end;
+  Result := DefSubclassProc(aHandle, aMessage, aWParam, aLParam);
+end;
+
+function TAccessibilityGridViewport.TAxis.Capture(const aAxis: TGridAxisDrawInfo;
+  aClientExtent: Integer): Boolean;
+const
+  cMaxTrackedExtents = 512;
+  cFallbackExtents = 8;
+var
+  i: Integer;
+  lBoundary: Integer;
+  lExtent: Integer;
+  lIndex: Integer;
+  lLastProbe: Integer;
+  lFixedProbeCount: Integer;
+begin
+  FixedCount := aAxis.FixedCellCount;
+  FirstScrollable := aAxis.FirstGridCell;
+  GetExtent := aAxis.GetExtent;
+  LastCandidate := FirstScrollable - 1;
+  Extents := nil;
+  if FixedCount > cMaxTrackedExtents then
+  begin
+    Exit(False);
+  end;
+
+  // Match CalcDrawInfoXY's stopping rule. A run of hidden rows can leave
+  // LastFullVisibleCell behind the last extent the VCL actually inspected.
+  // The cache must keep those extents too, or decline reuse for a long run.
+  lBoundary := aAxis.FixedBoundary;
+  lLastProbe := Min(Pred(aAxis.GridCellCount), FirstScrollable + cMaxTrackedExtents - FixedCount - 1);
+  for i := FirstScrollable to lLastProbe do
+  begin
+    lExtent := GetExtent(i);
+    if lExtent >= 0 then
+    begin
+      Inc(lBoundary, lExtent + aAxis.EffectiveLineWidth);
+      if lBoundary > aClientExtent + aAxis.EffectiveLineWidth then
+      begin
+        LastCandidate := Min(Pred(aAxis.GridCellCount), Max(FirstScrollable, i - 1) + 2);
+        lLastProbe := Max(i, LastCandidate);
+        Break;
+      end;
+      LastCandidate := i;
+    end;
+  end;
+  Result := (lBoundary > aClientExtent + aAxis.EffectiveLineWidth) or
+    (lLastProbe = Pred(aAxis.GridCellCount));
+  if Result and (lBoundary <= aClientExtent + aAxis.EffectiveLineWidth) then
+  begin
+    LastCandidate := Min(Pred(aAxis.GridCellCount), Max(FirstScrollable, LastCandidate) + 2);
+  end;
+
+  lFixedProbeCount := FixedCount;
+  if not Result or (FixedCount + Max(0, lLastProbe - FirstScrollable + 1) > cMaxTrackedExtents) then
+  begin
+    // Compare the leading slots directly. Finding a newly visible slot inside an
+    // unsampled hidden run requires the timed refresh.
+    lLastProbe := Min(Pred(aAxis.GridCellCount), FirstScrollable + cFallbackExtents - 1);
+    Result := False;
+  end;
+
+  SetLength(Extents, lFixedProbeCount + Max(0, lLastProbe - FirstScrollable + 1));
+  for i := 0 to Pred(lFixedProbeCount) do
+  begin
+    Extents[i] := GetExtent(i);
+  end;
+  lIndex := lFixedProbeCount;
+  for i := FirstScrollable to lLastProbe do
+  begin
+    Extents[lIndex] := GetExtent(i);
+    Inc(lIndex);
+  end;
+end;
+
+function TAccessibilityGridViewport.TAxis.Matches: Boolean;
+var
+  lExtentAt: TGetExtentsFunc;
+  lExpected: PInteger;
+  lCount: Integer;
+  lIndex: Integer;
+  i: Integer;
+begin
+  lExtentAt := GetExtent;
+  lCount := Length(Extents);
+  lExpected := Pointer(Extents);
+  if FirstScrollable = FixedCount then
+  begin
+    // The fixed and scrollable slots are contiguous at the scroll origin.
+    for i := 0 to lCount - 1 do
+    begin
+      if lExpected^ <> lExtentAt(i) then
+      begin
+        Exit(False);
+      end;
+      Inc(lExpected);
+    end;
+    Exit(True);
+  end;
+  for i := 0 to Min(FixedCount, lCount) - 1 do
+  begin
+    if lExpected^ <> lExtentAt(i) then
+    begin
+      Exit(False);
+    end;
+    Inc(lExpected);
+  end;
+  lIndex := FirstScrollable;
+  for i := FixedCount to lCount - 1 do
+  begin
+    if lExpected^ <> lExtentAt(lIndex) then
+    begin
+      Exit(False);
+    end;
+    Inc(lIndex);
+    Inc(lExpected);
+  end;
+  Result := True;
+end;
+
+procedure TAccessibilityGridViewport.Capture(aGrid: TStringGrid);
+var
+  lDrawInfo: TGridDrawInfo;
+  lColumnsExact: Boolean;
+  lClient: TRect;
+begin
+  fHandle := aGrid.Handle;
+  lClient := aGrid.ClientRect;
+  fClientSize := Point(lClient.Width, lClient.Height);
+  fGridSize := Point(aGrid.ColCount, aGrid.RowCount);
+  fOptions := aGrid.Options;
+  fLineWidth := aGrid.GridLineWidth;
+  fBiDiMode := aGrid.BiDiMode;
+  fPpi := aGrid.CurrentPPI;
+  fFontHeight := aGrid.Font.Height;
+  if (aGrid.FixedCols > 512) or (aGrid.FixedRows > 512) then
+  begin
+    fColumns := Default(TAxis);
+    fRows := Default(TAxis);
+    fColumns.FixedCount := aGrid.FixedCols;
+    fRows.FixedCount := aGrid.FixedRows;
+    fColumns.FirstScrollable := aGrid.LeftCol;
+    fRows.FirstScrollable := aGrid.TopRow;
+    fValid := False;
+  end else begin
+    TAccessibilityStringGridAccess(aGrid).CalcFixedInfo(lDrawInfo); //PALOFF STWA6 protected VCL draw info
+    lColumnsExact := fColumns.Capture(lDrawInfo.Horz, fClientSize.X);
+    fValid := fRows.Capture(lDrawInfo.Vert, fClientSize.Y) and lColumnsExact;
+  end;
+end;
+
+function TAccessibilityGridViewport.IsExact: Boolean;
+begin
+  Result := fValid;
+end;
+
+function TAccessibilityGridViewport.Matches(aGrid: TStringGrid): Boolean;
+var
+  lClient: TRect;
+  lHandle: HWND;
+begin
+  lHandle := TAccessibilityStringGridAccess(aGrid).WindowHandle; //PALOFF STWA6 read the allocated HWND
+  if (lHandle = 0) or (fHandle <> lHandle) then
+  begin
+    Exit(False);
+  end;
+  lClient := aGrid.ClientRect;
+  Result := (fClientSize.X = lClient.Width) and (fClientSize.Y = lClient.Height) and
+    (fGridSize.X = aGrid.ColCount) and (fGridSize.Y = aGrid.RowCount) and
+    (fColumns.FixedCount = aGrid.FixedCols) and (fRows.FixedCount = aGrid.FixedRows) and
+    (fColumns.FirstScrollable = aGrid.LeftCol) and (fRows.FirstScrollable = aGrid.TopRow) and
+    (fOptions = aGrid.Options) and (fLineWidth = aGrid.GridLineWidth) and
+    (fBiDiMode = aGrid.BiDiMode) and (fPpi = aGrid.CurrentPPI) and
+    (fFontHeight = aGrid.Font.Height) and fColumns.Matches and fRows.Matches;
+end;
+
+function TAccessibilityGridViewport.ContainsCell(aCol, aRow: Integer): Boolean;
+begin
+  Result := (aCol >= 0) and (aRow >= 0) and
+    ((aCol < fColumns.FixedCount) or ((aCol >= fColumns.FirstScrollable) and (aCol <= fColumns.LastCandidate))) and
+    ((aRow < fRows.FixedCount) or ((aRow >= fRows.FirstScrollable) and (aRow <= fRows.LastCandidate)));
+end;
+
+function TAccessibilityGridViewport.ColumnAt(aIndex: Integer): Integer;
+begin
+  Result := aIndex;
+  if aIndex >= fColumns.FixedCount then
+  begin
+    Result := fColumns.FirstScrollable + aIndex - fColumns.FixedCount;
+  end;
+end;
+
+function TAccessibilityGridViewport.ColumnCount: Integer;
+begin
+  Result := fColumns.FixedCount + Max(0, fColumns.LastCandidate - fColumns.FirstScrollable + 1);
+end;
+
+function TAccessibilityGridViewport.RowAt(aIndex: Integer): Integer;
+begin
+  Result := aIndex;
+  if aIndex >= fRows.FixedCount then
+  begin
+    Result := fRows.FirstScrollable + aIndex - fRows.FixedCount;
+  end;
+end;
+
+function TAccessibilityGridViewport.RowCount: Integer;
+begin
+  Result := fRows.FixedCount + Max(0, fRows.LastCandidate - fRows.FirstScrollable + 1);
+end;
+
 procedure TAccessibilityStringGridProvider.BuildVisibleCells;
 begin
   RefreshVisibleCells;
+  if GridUsesRowSelection(fGrid) then
+  begin
+    RefreshVisibleRows;
+  end;
   RememberChildrenPreparation;
 end;
 
@@ -6054,23 +6475,18 @@ end;
 function TAccessibilityStringGridProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := False;
-  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not fGrid.HandleAllocated or
-    not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or not fPreparedValid or IsDisconnected then
   begin
     Exit;
   end;
 
-  if GridUsesRowSelection(fGrid) and (fRows.Count = 0) then
+  if fPreparedViewport.IsExact then
   begin
-    Exit;
+    Exit(ControlIsInActiveVisibleTree(fGrid) and fPreparedViewport.Matches(fGrid));
   end;
 
-  Result := (fPreparedHandle = fGrid.Handle) and (fPreparedClientWidth = fGrid.ClientWidth) and
-    (fPreparedClientHeight = fGrid.ClientHeight) and (fPreparedColCount = fGrid.ColCount) and
-    (fPreparedRowCount = fGrid.RowCount) and (fPreparedFixedCols = fGrid.FixedCols) and
-    (fPreparedFixedRows = fGrid.FixedRows) and (fPreparedLeftCol = fGrid.LeftCol) and
-    (fPreparedTopRow = fGrid.TopRow) and (fPreparedVisibleColCount = fGrid.VisibleColCount) and
-    (fPreparedVisibleRowCount = fGrid.VisibleRowCount) and (fPreparedOptions = fGrid.Options);
+  Result := fGrid.Showing and not TAccessibilityStringGridAccess(fGrid).IsUpdating and //PALOFF STWA6 VCL redraw state
+    (fPreparationWatch <> nil) and fPreparationWatch.IsCurrent and fPreparedViewport.Matches(fGrid);
 end;
 
 procedure TAccessibilityStringGridProvider.ClearRowProviders;
@@ -6103,15 +6519,17 @@ end;
 function TAccessibilityStringGridProvider.EnsureCellProvider(aCol: Integer; aRow: Integer):
   IAccessibilityProviderNode;
 begin
+  PrepareChildrenForNavigation;
   Result := CellProvider(aCol, aRow);
-  if (Result <> nil) and ChildrenPreparationIsCurrent then
+  if Result = nil then
   begin
-    Exit;
+    Result := EnsureCellProviderDirect(aCol, aRow);
+    if Result <> nil then
+    begin
+      // A virtual cell added by GetItem is outside the prepared viewport.
+      fPreparedValid := False;
+    end;
   end;
-
-  RefreshVisibleCells;
-  fPreparedValid := False;
-  Result := EnsureCellProviderDirect(aCol, aRow);
 end;
 
 function TAccessibilityStringGridProvider.EnsureCellProviderDirect(aCol: Integer; aRow: Integer):
@@ -6139,8 +6557,7 @@ end;
 
 function TAccessibilityStringGridProvider.EnsureRowProvider(aRow: Integer): IAccessibilityProviderNode;
 begin
-  RefreshVisibleRows;
-  fPreparedValid := False;
+  PrepareChildrenForNavigation;
   Result := EnsureRowProviderDirect(aRow);
 end;
 
@@ -6155,7 +6572,7 @@ begin
   if (Result = nil) and (fGrid <> nil) and GridUsesRowSelection(fGrid) and GridRowIsVisible(fGrid, aRow) then
   begin
     Result := TAccessibilityStringGridRowProvider.Create(Self, fGrid, aRow,
-      [fProviderRuntimeId, aRow, fGrid.ColCount],
+      [fProviderRuntimeId, aRow, -1],
       fUiaApi) as IAccessibilityProviderNode;
     AddChild(Result);
     fRows.Add(aRow, Result);
@@ -6198,7 +6615,7 @@ begin
   if GridRowIsVisible(fGrid, aRow) and (RowProvider(aRow) = nil) then
   begin
     lRowProvider := TAccessibilityStringGridRowProvider.Create(Self, fGrid, aRow,
-      [fProviderRuntimeId, aRow, fGrid.ColCount], fUiaApi) as IAccessibilityProviderNode;
+      [fProviderRuntimeId, aRow, -1], fUiaApi) as IAccessibilityProviderNode;
     AddChild(lRowProvider);
     fRows.Add(aRow, lRowProvider);
     if aMetricsEnabled then
@@ -6437,18 +6854,19 @@ begin
     Exit;
   end;
 
-  fPreparedHandle := fGrid.Handle;
-  fPreparedClientWidth := fGrid.ClientWidth;
-  fPreparedClientHeight := fGrid.ClientHeight;
-  fPreparedColCount := fGrid.ColCount;
-  fPreparedRowCount := fGrid.RowCount;
-  fPreparedFixedCols := fGrid.FixedCols;
-  fPreparedFixedRows := fGrid.FixedRows;
-  fPreparedLeftCol := fGrid.LeftCol;
-  fPreparedTopRow := fGrid.TopRow;
-  fPreparedVisibleColCount := fGrid.VisibleColCount;
-  fPreparedVisibleRowCount := fGrid.VisibleRowCount;
-  fPreparedOptions := fGrid.Options;
+  fPreparedViewport.Capture(fGrid);
+  if not fPreparedViewport.IsExact then
+  begin
+    if fPreparationWatch = nil then
+    begin
+      fPreparationWatch := TAccessibilityGridPreparationWatch.Create;
+    end;
+    fPreparationWatch.Watch(fGrid.Handle);
+    fPreparationWatch.Remember;
+  end else if fPreparationWatch <> nil then
+  begin
+    fPreparationWatch.Watch(0);
+  end;
   fPreparedValid := True;
 end;
 
@@ -6520,6 +6938,7 @@ end;
 
 destructor TAccessibilityStringGridProvider.Destroy;
 begin
+  fPreparationWatch.Free;
   fRows.Free;
   fCells.Free;
   inherited Destroy;
@@ -6881,22 +7300,36 @@ begin
     Exit;
   end;
 
+  if (fGrid.RowHeights[aRow] < 0) or (fGrid.ColWidths[aCol] < 0) then
+  begin
+    Exit;
+  end;
   lCellRect := fGrid.CellRect(aCol, aRow);
   Result := IsVisibleCellRect(lCellRect);
 end;
 
+procedure TAccessibilityStringGridProvider.PrepareForOwnerDisconnect;
+begin
+  if fPreparationWatch <> nil then
+  begin
+    fPreparationWatch.Watch(0);
+  end;
+  inherited PrepareForOwnerDisconnect;
+end;
+
 procedure TAccessibilityStringGridProvider.PrepareChildrenForNavigation;
 begin
+  if ChildrenPreparationIsCurrent then
+  begin
+    inherited PrepareChildrenForNavigation;
+    Exit;
+  end;
   // Keep the prepared semantic items until VCL creates the replacement HWND.
   if TAccessibilityVclAdapters.ShouldRetainGridChildren(fGrid) then
   begin
     Exit;
   end;
   inherited PrepareChildrenForNavigation;
-  if ChildrenPreparationIsCurrent then
-  begin
-    Exit;
-  end;
 
   RefreshVisibleCells;
   RefreshVisibleRows;

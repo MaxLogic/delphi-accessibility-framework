@@ -17,7 +17,7 @@ uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids,
-  AdvGrid, AdvHTML,
+  AdvGrid, AdvHTML, BaseGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
@@ -90,6 +90,26 @@ type
     function Select: HResult; stdcall;
   end;
 
+  TGridCellLayout = record
+    Base: TPoint;
+    Span: TPoint;
+    HasMerge: Boolean;
+    IsBase: Boolean;
+  end;
+
+  TGridScalarLayout = record
+    FixedRightCols: Integer;
+    FixedFooters: Integer;
+    HiddenRows: Integer;
+    HiddenColumns: Integer;
+    GroupColumn: Integer;
+    FilterActive: Boolean;
+    FloatingFooterVisible: Boolean;
+    SearchFooterVisible: Boolean;
+    procedure Capture(aGrid: TAdvStringGrid);
+    function Matches(aGrid: TAdvStringGrid): Boolean; inline;
+  end;
+
   TAccessibilityAdvStringGridProvider = class(TAccessibilityHostedFragmentRoot, IAccessibilityVclControlProviderInfo,
     IAccessibilityFocusedItemProvider, IGridProvider, ISelectionProvider)
   private
@@ -99,24 +119,12 @@ type
     fLiveHelpText: Boolean;
     fLiveName: Boolean;
     fName: string;
-    fPreparedClientHeight: Integer;
-    fPreparedClientWidth: Integer;
-    fPreparedColCount: Integer;
-    fPreparedFixedCols: Integer;
-    fPreparedFixedRows: Integer;
-    fPreparedHandle: HWND;
-    fPreparedLeftCol: Integer;
-    fPreparedRowCount: Integer;
-    fPreparedTopRow: Integer;
+    fPreparedCellLayout: TArray<TGridCellLayout>;
+    fPreparedScalars: TGridScalarLayout;
+    fPreparedExact: Boolean;
     fPreparedValid: Boolean;
-    fPreparedVisibleColCount: Integer;
-    fPreparedVisibleRowCount: Integer;
-    fResolvedCurrentCell: TPoint;
-    fResolvedCurrentColCount: Integer;
-    fResolvedCurrentGridCol: Integer;
-    fResolvedCurrentGridRow: Integer;
-    fResolvedCurrentRowCount: Integer;
-    fResolvedCurrentValid: Boolean;
+    fPreparationWatch: TAccessibilityGridPreparationWatch;
+    fPreparedViewport: TAccessibilityGridViewport;
     fProviderRuntimeId: Integer;
     fUiaApi: IAccessibilityUiaApi;
     function CellBelongsToMerge(aCol: Integer; aRow: Integer; const aBaseCell: TPoint): Boolean;
@@ -124,6 +132,7 @@ type
     function CellIsMasked(aCol, aRow: Integer): Boolean;
     function CellText(aCol: Integer; aRow: Integer): string;
     function ChildrenPreparationIsCurrent: Boolean;
+    function CheckCellLayout(aRemember: Boolean): Boolean;
     function CurrentProviderCell: TPoint;
     function TryGetFocusableCell(out aCell: TPoint): Boolean;
     function CreateSelectionArray(const aProvider: IRawElementProviderSimple): PSafeArray;
@@ -153,6 +162,7 @@ type
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
     function DoSetFocus: HResult; override;
     procedure PrepareChildrenForNavigation; override;
+    procedure PrepareForOwnerDisconnect; override;
   public
     constructor Create(aGrid: TAdvStringGrid; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi);
@@ -1094,21 +1104,129 @@ begin
   Result := ChildrenPreparationIsCurrent and HasCurrentChildIndex(aChild);
 end;
 
+procedure TGridScalarLayout.Capture(aGrid: TAdvStringGrid);
+begin
+  FixedRightCols := aGrid.FixedRightCols;
+  FixedFooters := aGrid.FixedFooters;
+  HiddenRows := aGrid.NumHiddenRows;
+  HiddenColumns := aGrid.NumHiddenColumns;
+  GroupColumn := aGrid.GroupColumn;
+  FilterActive := aGrid.FilterActive;
+  FloatingFooterVisible := aGrid.FloatingFooter.Visible;
+  SearchFooterVisible := aGrid.SearchFooter.Visible;
+end;
+
+function TGridScalarLayout.Matches(aGrid: TAdvStringGrid): Boolean;
+begin
+  Result := (FixedRightCols = aGrid.FixedRightCols) and (FixedFooters = aGrid.FixedFooters) and
+    (HiddenRows = aGrid.NumHiddenRows) and (HiddenColumns = aGrid.NumHiddenColumns) and
+    (GroupColumn = aGrid.GroupColumn) and (FilterActive = aGrid.FilterActive) and
+    (FloatingFooterVisible = aGrid.FloatingFooter.Visible) and
+    (SearchFooterVisible = aGrid.SearchFooter.Visible);
+end;
+
 function TAccessibilityAdvStringGridProvider.ChildrenPreparationIsCurrent: Boolean;
 begin
   Result := False;
-  if (fGrid = nil) or (not fPreparedValid) or IsDisconnected or not fGrid.HandleAllocated or
-    not ControlIsInActiveVisibleTree(fGrid) then
+  if (fGrid = nil) or not fPreparedValid or IsDisconnected then
   begin
     Exit;
   end;
 
-  Result := (fPreparedHandle = fGrid.Handle) and (fPreparedClientWidth = fGrid.ClientWidth) and
-    (fPreparedClientHeight = fGrid.ClientHeight) and (fPreparedColCount = fGrid.ColCount) and
-    (fPreparedRowCount = fGrid.RowCount) and (fPreparedFixedCols = fGrid.FixedCols) and
-    (fPreparedFixedRows = fGrid.FixedRows) and (fPreparedLeftCol = fGrid.LeftCol) and
-    (fPreparedTopRow = fGrid.TopRow) and (fPreparedVisibleColCount = fGrid.VisibleColCount) and
-    (fPreparedVisibleRowCount = fGrid.VisibleRowCount);
+  if fPreparedExact then
+  begin
+    Exit(ControlIsInActiveVisibleTree(fGrid) and fPreparedScalars.Matches(fGrid) and
+      fPreparedViewport.Matches(fGrid) and CheckCellLayout(False));
+  end;
+
+  Result := fGrid.Showing and not fGrid.IsUpdating and (fPreparationWatch <> nil) and
+    fPreparationWatch.IsCurrent and fPreparedScalars.Matches(fGrid) and fPreparedViewport.Matches(fGrid);
+end;
+
+function TAccessibilityAdvStringGridProvider.CheckCellLayout(aRemember: Boolean): Boolean;
+const
+  cMaxTrackedCells = 4096;
+var
+  c, r: Integer;
+  lCell: TGridCellLayout;
+  lColCount: Integer;
+  lRowCount: Integer;
+  lIndex: Integer;
+  lCol: Integer;
+  lRow: Integer;
+  lProperties: TCellProperties;
+begin
+  // The vendor's hidden-axis remapping can scan from the start of the grid.
+  // A plain-grid key cannot prove reuse in grouped, filtered or remapped grids.
+  if (fGrid.NumHiddenRows <> 0) or (fGrid.NumHiddenColumns <> 0) or (fGrid.GroupColumn >= 0) or
+    fGrid.FilterActive then
+  begin
+    Exit(False);
+  end;
+
+  lColCount := fPreparedViewport.ColumnCount;
+  lRowCount := fPreparedViewport.RowCount;
+  if (lColCount = 0) or (lRowCount > cMaxTrackedCells div lColCount) then
+  begin
+    Exit(False);
+  end;
+  if not TAccessibilityAdvStringGridAccess(fGrid).FHasCellProps then //PALOFF STWA6 protected empty-metadata check
+  begin
+    if aRemember then
+    begin
+      fPreparedCellLayout := nil;
+    end;
+    Exit(Length(fPreparedCellLayout) = 0);
+  end;
+  if aRemember then
+  begin
+    SetLength(fPreparedCellLayout, lColCount * lRowCount);
+  end else if Length(fPreparedCellLayout) <> lColCount * lRowCount then
+  begin
+    Exit(False);
+  end;
+  lIndex := 0;
+  for r := 0 to Pred(lRowCount) do
+  begin
+    lRow := fPreparedViewport.RowAt(r);
+    for c := 0 to Pred(lColCount) do
+    begin
+      lCol := fPreparedViewport.ColumnAt(c);
+      lCell := Default(TGridCellLayout);
+      if TAccessibilityAdvStringGridAccess(fGrid).HasCellProperties(lCol, lRow) then //PALOFF STWA6 protected probe avoids creating cell properties
+      begin
+        lProperties := fGrid.CellProperties[lCol, lRow];
+        if lProperties.Control <> nil then
+        begin
+          Exit(False);
+        end;
+        if (lProperties.CellSpanX <> -1) or (lProperties.CellSpanY > 0) then
+        begin
+          lCell.HasMerge := True;
+          lCell.Base := fGrid.BaseCell(lCol, lRow);
+          lCell.Span := fGrid.CellSpan(lCol, lRow);
+          lCell.IsBase := lProperties.IsBaseCell;
+          if not fPreparedViewport.ContainsCell(lCell.Base.X, lCell.Base.Y) or
+            not fPreparedViewport.ContainsCell(lCell.Base.X + lCell.Span.X, lCell.Base.Y + lCell.Span.Y) then
+          begin
+            Exit(False);
+          end;
+        end;
+      end;
+      if aRemember then
+      begin
+        fPreparedCellLayout[lIndex] := lCell;
+      end else if (fPreparedCellLayout[lIndex].Base <> lCell.Base) or
+        (fPreparedCellLayout[lIndex].Span <> lCell.Span) or
+        (fPreparedCellLayout[lIndex].HasMerge <> lCell.HasMerge) or
+        (fPreparedCellLayout[lIndex].IsBase <> lCell.IsBase) then
+      begin
+        Exit(False);
+      end;
+      Inc(lIndex);
+    end;
+  end;
+  Result := True;
 end;
 
 function TAccessibilityAdvStringGridProvider.CreateSelectionArray(
@@ -1150,20 +1268,16 @@ var
   lRealCell: TPoint;
   lRepresentative: TPoint;
 begin
-  Result := Point(-1, -1);
   if fGrid = nil then
   begin
-    Exit;
-  end;
-
-  if fResolvedCurrentValid and (fResolvedCurrentGridCol = fGrid.Col) and
-    (fResolvedCurrentGridRow = fGrid.Row) and (fResolvedCurrentColCount = fGrid.ColCount) and
-    (fResolvedCurrentRowCount = fGrid.RowCount) then
-  begin
-    Exit(fResolvedCurrentCell);
+    Exit(Point(-1, -1));
   end;
 
   Result := NormalizedCell(fGrid.Col, fGrid.Row);
+  if (fGrid.NumHiddenRows = 0) and (fGrid.NumHiddenColumns = 0) then
+  begin
+    Exit;
+  end;
   lRealCell := RealCell(fGrid.Col, fGrid.Row);
   if not fGrid.IsMergedNonBaseCell(lRealCell.X, lRealCell.Y) then
   begin
@@ -1173,17 +1287,11 @@ begin
       Result := lRepresentative;
     end;
   end;
-
-  fResolvedCurrentCell := Result;
-  fResolvedCurrentColCount := fGrid.ColCount;
-  fResolvedCurrentGridCol := fGrid.Col;
-  fResolvedCurrentGridRow := fGrid.Row;
-  fResolvedCurrentRowCount := fGrid.RowCount;
-  fResolvedCurrentValid := True;
 end;
 
 destructor TAccessibilityAdvStringGridProvider.Destroy;
 begin
+  fPreparationWatch.Free;
   fCells.Free;
   inherited Destroy;
 end;
@@ -1331,19 +1439,18 @@ function TAccessibilityAdvStringGridProvider.EnsureCellProvider(aCol: Integer; a
 var
   lCell: TPoint;
 begin
-  if (fGrid <> nil) and ChildrenPreparationIsCurrent then
+  PrepareChildrenForNavigation;
+  lCell := NormalizedCell(aCol, aRow);
+  Result := CellProvider(lCell.X, lCell.Y);
+  if Result = nil then
   begin
-    lCell := NormalizedCell(aCol, aRow);
-    Result := CellProvider(lCell.X, lCell.Y);
+    Result := EnsureCellProviderDirect(aCol, aRow);
     if Result <> nil then
     begin
-      Exit;
+      // A virtual cell added by GetItem is outside the prepared viewport.
+      fPreparedValid := False;
     end;
   end;
-
-  RefreshVisibleCells;
-  fPreparedValid := False;
-  Result := EnsureCellProviderDirect(aCol, aRow);
 end;
 
 function TAccessibilityAdvStringGridProvider.EnsureCellProviderDirect(aCol: Integer; aRow: Integer):
@@ -2016,18 +2123,28 @@ begin
   end;
 end;
 
+procedure TAccessibilityAdvStringGridProvider.PrepareForOwnerDisconnect;
+begin
+  if fPreparationWatch <> nil then
+  begin
+    fPreparationWatch.Watch(0);
+  end;
+  inherited PrepareForOwnerDisconnect;
+end;
+
 procedure TAccessibilityAdvStringGridProvider.PrepareChildrenForNavigation;
 begin
+  if ChildrenPreparationIsCurrent then
+  begin
+    inherited PrepareChildrenForNavigation;
+    Exit;
+  end;
   // Keep the prepared semantic items until VCL creates the replacement HWND.
   if TAccessibilityVclAdapters.ShouldRetainGridChildren(fGrid) then
   begin
     Exit;
   end;
   inherited PrepareChildrenForNavigation;
-  if ChildrenPreparationIsCurrent then
-  begin
-    Exit;
-  end;
 
   RefreshVisibleCells;
   RememberChildrenPreparation;
@@ -2055,7 +2172,6 @@ var
   lRow: Integer;
   lStopwatch: TStopwatch;
 begin
-  fResolvedCurrentValid := False;
   if (fGrid = nil) or IsDisconnected or TAccessibilityVclAdapters.ShouldRetainGridChildren(fGrid) then
   begin
     Exit;
@@ -2170,17 +2286,21 @@ begin
     Exit;
   end;
 
-  fPreparedHandle := fGrid.Handle;
-  fPreparedClientWidth := fGrid.ClientWidth;
-  fPreparedClientHeight := fGrid.ClientHeight;
-  fPreparedColCount := fGrid.ColCount;
-  fPreparedRowCount := fGrid.RowCount;
-  fPreparedFixedCols := fGrid.FixedCols;
-  fPreparedFixedRows := fGrid.FixedRows;
-  fPreparedLeftCol := fGrid.LeftCol;
-  fPreparedTopRow := fGrid.TopRow;
-  fPreparedVisibleColCount := fGrid.VisibleColCount;
-  fPreparedVisibleRowCount := fGrid.VisibleRowCount;
+  fPreparedViewport.Capture(fGrid);
+  fPreparedScalars.Capture(fGrid);
+  fPreparedExact := fPreparedViewport.IsExact and CheckCellLayout(True);
+  if not fPreparedExact then
+  begin
+    if fPreparationWatch = nil then
+    begin
+      fPreparationWatch := TAccessibilityGridPreparationWatch.Create;
+    end;
+    fPreparationWatch.Watch(fGrid.Handle);
+    fPreparationWatch.Remember;
+  end else if fPreparationWatch <> nil then
+  begin
+    fPreparationWatch.Watch(0);
+  end;
   fPreparedValid := True;
 end;
 

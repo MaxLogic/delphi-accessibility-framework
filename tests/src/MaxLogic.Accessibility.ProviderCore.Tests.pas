@@ -13,7 +13,7 @@ type
     [Test]
     procedure FragmentNavigationIsDeterministic;
     [Test]
-    procedure DirectChildCountThenIndexedAccessReusesPreparedChildren;
+    procedure DirectChildCountThenIndexedAccessRevalidatesChildren;
     [Test]
     procedure FragmentSiblingNavigationReusesPreparedChildren;
     [Test]
@@ -929,7 +929,7 @@ begin
   Assert.AreEqual(100, RuntimeIdValue(lFirst, 1));
 end;
 
-procedure TProviderCoreTests.DirectChildCountThenIndexedAccessReusesPreparedChildren;
+procedure TProviderCoreTests.DirectChildCountThenIndexedAccessRevalidatesChildren;
 var
   lAccess: IAccessibilityProviderChildAccess;
   lChild: IRawElementProviderSimple; //PALOFF WARN46 output argument verifies navigation behavior
@@ -947,12 +947,11 @@ begin
   Assert.IsNotNull(lChild);
   Assert.AreEqual(S_OK, lAccess.DirectChildAt(1, lChild));
   Assert.IsNotNull(lChild);
-  Assert.AreEqual(1, lPrepareProbe.PrepareCount,
-    'Direct child count and indexed reads should share one prepared child snapshot.');
+  Assert.AreEqual(3, lPrepareProbe.PrepareCount,
+    'The count and each direct child read must ask the adapter to validate its current children.');
 
   Assert.AreEqual(S_OK, lAccess.DirectChildAt(0, lChild));
-  Assert.AreEqual(2, lPrepareProbe.PrepareCount,
-    'The indexed-read snapshot should be consumed instead of becoming a stale long-lived cache.');
+  Assert.AreEqual(4, lPrepareProbe.PrepareCount, 'Independent reads also validate the current children.');
 end;
 
 procedure TProviderCoreTests.FragmentSiblingNavigationReusesPreparedChildren;

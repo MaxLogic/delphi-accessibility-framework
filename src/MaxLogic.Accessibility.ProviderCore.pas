@@ -108,7 +108,6 @@ type
     fControlTypeProperty: Integer;
     fDisconnected: Boolean;
     fDisconnectNotificationPending: Boolean;
-    fDirectChildAccessReadsRemaining: Integer;
     fFrameworkIdProperty: string;
     fFragmentRootNode: TAccessibilityProviderNode;
     fHasAutomationIdProperty: Boolean;
@@ -175,6 +174,7 @@ type
     procedure AssignApiRecursive(const aApi: IAccessibilityUiaApi);
     function CanUsePreparedSiblingNavigation(aChild: TAccessibilityProviderNode): Boolean; virtual;
     function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; virtual;
+    function DoGetHitTestRectangle(out aValue: UiaRect): Boolean; virtual;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; virtual;
     function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; virtual;
     function DoSetFocus: HResult; virtual;
@@ -613,15 +613,10 @@ begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
-  if fDirectChildAccessReadsRemaining > 0 then
+  PrepareChildrenForNavigation;
+  if fDisconnected then
   begin
-    Dec(fDirectChildAccessReadsRemaining);
-  end else begin
-    PrepareChildrenForNavigation;
-    if fDisconnected then
-    begin
-      Exit(UIA_E_ELEMENTNOTAVAILABLE);
-    end;
+    Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   if aIndex >= ChildCount then
@@ -654,7 +649,6 @@ begin
   end;
 
   aCount := ChildCount;
-  fDirectChildAccessReadsRemaining := aCount;
   Result := S_OK;
 end;
 
@@ -704,7 +698,6 @@ begin
   end;
   lParent.fChildren.Delete(lIndex);
   lParent.fChildrenPreparedForNavigation := False;
-  lParent.fDirectChildAccessReadsRemaining := 0;
   fParent := nil;
   fParentIndex := -1;
   UpdateFragmentRootCacheRecursive(nil);
@@ -731,7 +724,6 @@ begin
       [aIndex, lChildren.Count]);
   end;
 
-  fDirectChildAccessReadsRemaining := 0;
   try
     InsertChildIntoList(lChildren, aIndex, aChild);
     lChild.AssignApiRecursive(fApi);
@@ -912,7 +904,6 @@ begin
   fFragmentRootNode := nil;
   fDisconnected := True;
   fChildrenPreparedForNavigation := False;
-  fDirectChildAccessReadsRemaining := 0;
   ClearHostProviderCache;
   DetachChildrenFromParentDestruction;
 end;
@@ -991,6 +982,11 @@ begin
   Result := Self as IRawElementProviderFragment;
 end;
 
+function TAccessibilityProviderNode.DoGetHitTestRectangle(out aValue: UiaRect): Boolean;
+begin
+  Result := DoGetBoundingRectangle(aValue);
+end;
+
 function TAccessibilityProviderNode.FindDescendantFromPoint(aX: Double; aY: Double;
   out aProvider: IRawElementProviderFragment): Boolean;
 var
@@ -1012,7 +1008,7 @@ begin
   for i := Pred(lChildCount) downto 0 do
   begin
     lChild := FromNode(ChildProviderAt(i));
-    if lChild.IsDisconnected or not lChild.DoGetBoundingRectangle(lBounds) or
+    if lChild.IsDisconnected or not lChild.DoGetHitTestRectangle(lBounds) or
       not UiaRectContainsPoint(lBounds, aX, aY) then
     begin
       Continue;
@@ -1610,7 +1606,6 @@ begin
   fDisconnectNotificationPending := fApi <> nil;
   fFragmentRootNode := nil;
   fChildrenPreparedForNavigation := False;
-  fDirectChildAccessReadsRemaining := 0;
   ClearHostProviderCache;
   if fChildren <> nil then
   begin
@@ -1681,7 +1676,6 @@ begin
 
   fChildren.Delete(lIndex);
   fChildrenPreparedForNavigation := False;
-  fDirectChildAccessReadsRemaining := 0;
   lChild.fParent := nil;
   lChild.fParentIndex := -1;
   RefreshChildIndexesFrom(lIndex);
@@ -1739,7 +1733,6 @@ begin
     try
       ClearRemovedChildParents(lOldChildren, aRemovalFlags);
       fChildrenPreparedForNavigation := False;
-      fDirectChildAccessReadsRemaining := 0;
       RefreshChildIndexesFrom(0);
       FinalizeRemovedChildren(lOldChildren, aRemovalFlags, aDisconnect);
     finally

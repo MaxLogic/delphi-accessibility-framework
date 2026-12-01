@@ -174,6 +174,8 @@ lProvider := TAccessibilityVclProviderBuilder.BuildForm(
   ]));
 ```
 
+For grids with hidden rows or columns, filters, grouping, nodes, or large merges, a silent layout change becomes visible on the first accessibility read after the 100 ms refresh window.
+
 The opt-in TMS registrar adds only `TAdvStringGrid` DataGrid/DataItem support: stripped HTML text, wide text fallback, per-cell hit testing, current-cell focus, hidden column and hidden row remapping, visible representatives for merged ranges whose base row or column is hidden, merged-cell spans that count visible coordinates, fully hidden merge omission, scrolled-cell pruning, and runtime cell-value and row/column reconciliation. `TAccessibilityAdapterRegistry.Compose` registers exactly the explicitly listed registrar set; include `TAccessibilityVclAdapters.RegisterDefaultAdapters` when the explicit registry also needs the defaults.
 
 When `TAdvStringGrid` synchronizes row or column selection through `SyncGrid`, or uses `MouseActions.DisjunctRowSelect`, one UIA cell selection can call `OnCellChanging` twice. If the application rejects a move, the adapter attempts to restore selection and scroll position for the source and each surviving grid in the synchronization chain. Restoring a VCL peer's current cell calls its usual `OnSelectCell` and `OnClick` handlers. `E_FAIL` reports a rejected request. `E_ABORT` reports that a restore failed. With diagnostics enabled, the framework logs failed restores and peers destroyed during rollback.

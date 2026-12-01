@@ -381,7 +381,7 @@ A single-text candidate is a `TCustomEdit` descendant or a control with a readab
 
 The framework protects a single-text candidate when its character or string `PasswordChar` contains a nonzero character or one of its Boolean `Password`, `IsPassword`, or `PasswordMode` properties is true. An existing HWND on the owning thread also qualifies if the window is an edit with the native `ES_PASSWORD` style or the window returns a nonzero answer to `EM_GETPASSWORDCHAR`. Stock forms, panels, group boxes, tab sheets, and page controls lack the qualifying text property and receive no password-character query.
 
-A windowed composite with a readable text property that omits `csAcceptsControls` inherits protection from a masked child in its window subtree. When a single-text candidate accepts child controls, it inherits protection only if its own text property is nonempty and exactly equals the text of a protected child edit window. A caption that happens to equal the password is therefore protected too. A container that delays or changes the forwarded text can expose partial text while the user types and stale text after the edit is cleared. Such a container must publish its own `PasswordChar` or `Password` property so the framework can detect masking directly.
+A windowed composite control that exposes text and does not accept arbitrary child controls (no `csAcceptsControls`) inherits protection whenever a child window inside it is masked. A text control that does accept child controls inherits protection only when its own text is nonempty and exactly matches the text of a protected child edit window; if a container caption happens to equal that password, it is protected too. Because matching requires equal text, a container that forwards the inner password after a delay or transforms it (for example, by trimming whitespace) can expose partial text while typing or stale text after clearing; such a container must expose its own `PasswordChar` or `Password` property so the framework detects masking directly.
 
 Both searches use existing child windows on the owning thread and cover up to two levels and 16 child controls or HWNDs in total. Native edit and rich edit windows count. For a custom composite that forwards a masked edit deeper than two levels or beyond 16 children, publish `PasswordChar` or `Password` on the composite itself. Grid roots never inherit masking or qualify as single-text candidates. The [TMS grid adapter](#tms-password-cells) applies the vendor rules to individual cells and their editors.
 
@@ -429,16 +429,26 @@ Call `TAccessibilityScanner.AuditFormNames(MyForm)` on the VCL thread using `Max
 
 Each entry in `Issues` contains `ControlName`, `ControlClass`, and a `Kind` of `nakMissingName`, `nakFallbackName`, `nakAmbiguousLabel`, or `nakProtected`. The audit checks declared naming sources and, for text inputs, looks for an unambiguous linked or adjacent label under the same parent. It records protected controls even when process-wide masked readback is enabled. The report contains identifiers and reason codes only. The audit creates no HWNDs and reads no editable value as a name. It cannot verify what a native UIA or MSAA client reads.
 
-## Topics pending documentation
+## Native routing and window lifecycle
 
-### Label naming for native edits, memos, lists and trees
+### Label naming for native edits, memos, lists, and trees
 
-added when merged
+Native `TCustomEdit` (excluding `TCustomRichEdit`), plain `TCustomMemo`, `TListBox`, `TCheckListBox`, `TTreeView`, and `TListView` controls keep their standard Windows HWND accessibility providers while the framework annotates their MSAA and UI Automation accessible name through COM Dynamic Annotation on the VCL main thread.
+
+- Explicit links always take precedence: a visible, nonempty `TLabel` linked via `FocusControl` (or `TLabeledEdit.EditLabel`) supplies the name.
+- When no `FocusControl` link points to an edit, memo, list, or tree, the framework falls back to one unambiguous, unlinked, visible same-parent `TLabel` positioned directly to the left of or above the control.
+- An explicit `FocusControl` link blocks adjacent-label inference even if the linked label is hidden, empty, or in another container, and a label linked to another control is never borrowed. Ambiguous or unusable candidates leave naming to Windows.
+- `TComboBox` controls use explicit links on the outer HWND; windowed `TStaticText` labels rely on native Windows naming.
+- Annotations bind lazily when VCL first creates the HWND, refresh on runtime changes, and clear cleanly on `TAccessibilityManager.Uninstall`. Call `TAccessibilityManager.SetNativeLabelNames(False)` before installation to disable native name annotation.
 
 ### Native memo routing
 
-added when merged
+Plain `TCustomMemo` descendants (excluding `TCustomRichEdit`) keep native Win32 HWND routing for `WM_GETOBJECT` (`UiaRootObjectId` and `OBJID_CLIENT`), keyboard focus, text/value access, help text, and direct UIA point lookup. The framework annotates the memo's HWND name from its linked or adjacent `TLabel` and sends no supplemental focus event or notification when the memo receives focus. Framework virtual line fragments remain in the semantic tree for hover, form-level MSAA hit testing, and agent-bridge inspection.
 
-### Window re-creation behaviour
+### Window re-creation behavior
 
-added when merged
+When VCL re-creates the window handle of a hosted `TStringGrid`, described `TDrawGrid`, or opt-in `TAdvStringGrid` — or re-creates an ancestor container or owner form — the grid provider retains its semantic child items across the transient gap between `DestroyWnd` and `CreateWnd` without allocating a replacement HWND prematurely.
+
+- While no HWND exists, stale handles are rejected cleanly (`WM_GETOBJECT` returns `0`, `IOleWindow.GetWindow` fails with `0`), UIA and MSAA continue resolving the retained items, and cells report `IsOffscreen = True` and `HasKeyboardFocus = False`.
+- Once VCL creates the replacement HWND, UIA and MSAA rebind to it automatically.
+- If the grid's replacement HWND holds keyboard focus after re-creation completes, the manager publishes a single UIA focus event for the current cell or row. If keyboard focus moved elsewhere — or sits in the grid's native in-place editor, which publishes its own native focus event — the framework publishes no grid focus event.

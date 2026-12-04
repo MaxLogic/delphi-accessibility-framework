@@ -154,6 +154,18 @@ type
     [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
     procedure NativeRichEditFollowsAdjacentLabel;
     [Test]
+    [Category('NativeCheckListState')]
+    procedure NativeCheckListBoxExposesCheckAndGrayedStatesViaMsaa;
+    [Test]
+    [Category('NativeCheckListState')]
+    procedure NativeCheckListBoxToggleRaisesStateChangeWinEvent;
+    [Test]
+    [Category('NativeCheckListState')]
+    procedure NativeCheckListBoxItemMutationsLeaveNoStaleState;
+    [Test]
+    [Category('NativeCheckListState,ListBoxPerformance')]
+    procedure NativeCheckListBoxNavigationDoesNotWriteStateAnnotations;
+    [Test]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesHandleUnavailableCom;
     [Test]
@@ -24347,6 +24359,300 @@ begin
     Assert.AreEqual('Adjacent Summary', ReadNativeUiaName(lRichEdit.Handle));
   finally
     lFixture.Free;
+  end;
+end;
+
+type
+  TNativeCheckListStateRecorder = class(TInterfacedObject, IAccessibilityNativeCheckListStateAnnotator)
+  private
+    fAttachCalls: Integer;
+    fDetachCalls: Integer;
+    fDelegate: IAccessibilityNativeCheckListStateAnnotator;
+  public
+    function Attach(aHwnd: HWND): HResult;
+    function Detach(aHwnd: HWND): HResult;
+  end;
+
+function TNativeCheckListStateRecorder.Attach(aHwnd: HWND): HResult;
+begin
+  Inc(fAttachCalls);
+  if fDelegate <> nil then
+  begin
+    Result := fDelegate.Attach(aHwnd);
+  end else begin
+    Result := S_OK;
+  end;
+end;
+
+function TNativeCheckListStateRecorder.Detach(aHwnd: HWND): HResult;
+begin
+  Inc(fDetachCalls);
+  if fDelegate <> nil then
+  begin
+    Result := fDelegate.Detach(aHwnd);
+  end else begin
+    Result := S_OK;
+  end;
+end;
+
+function ReadNativeAccChildState(aWindow: HWND; aChildId: Integer): Integer;
+var
+  lAccessible: IAccessible;
+  lState: OleVariant;
+begin
+  OleCheck(AccessibleObjectFromWindow(aWindow, DWORD(OBJID_CLIENT), IAccessible, lAccessible));
+  OleCheck(lAccessible.Get_accState(OleVariant(aChildId), lState));
+  Result := Integer(lState);
+end;
+
+var
+  gCheckListStateEventWindow: HWND;
+  gCheckListStateEventChildId: Longint;
+  gCheckListStateEventCount: Integer;
+
+procedure RecordCheckListStateWinEvent(aHook: THandle; aEvent: DWORD; aWindow: HWND;
+  aObjectId, aChildId: Longint; aEventThread, aEventTime: DWORD); stdcall;
+begin
+  if (aEvent = EVENT_OBJECT_STATECHANGE) and (aWindow = gCheckListStateEventWindow) and
+    (aObjectId = Longint(OBJID_CLIENT)) and (aChildId > 0) then
+  begin
+    Inc(gCheckListStateEventCount);
+    gCheckListStateEventChildId := aChildId;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxExposesCheckAndGrayedStatesViaMsaa;
+var
+  lApi: IManagerTestUiaApi;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lList: TCheckListBox;
+  lState1: Integer;
+  lState2: Integer;
+  lState3: Integer;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lApi := TManagerTestUiaApi.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 120);
+      lList.AllowGrayed := True;
+      lList.Items.Add('Alpha');
+      lList.Items.Add('Beta');
+      lList.Items.Add('Gamma');
+      lList.Checked[0] := True;
+      lList.Checked[1] := False;
+      lList.State[2] := cbGrayed;
+      lList.HandleNeeded;
+
+      TAccessibilityManager.Install(lForm);
+      SendMessage(lList.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId));
+      SendMessage(lList.Handle, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT));
+      Assert.AreEqual(0, lApi.ReturnCalls, 'CheckListBox must stay on native HWND routing');
+
+      lState1 := ReadNativeAccChildState(lList.Handle, 1);
+      lState2 := ReadNativeAccChildState(lList.Handle, 2);
+      lState3 := ReadNativeAccChildState(lList.Handle, 3);
+      Assert.IsTrue((lState1 and STATE_SYSTEM_CHECKED) <> 0, 'Checked item must expose STATE_SYSTEM_CHECKED');
+      Assert.IsTrue((lState1 and STATE_SYSTEM_MIXED) = 0, 'Checked item must not expose STATE_SYSTEM_MIXED');
+      Assert.IsTrue((lState1 and STATE_SYSTEM_SELECTABLE) <> 0, 'Checked item must preserve native list item states');
+      Assert.IsTrue((lState2 and STATE_SYSTEM_CHECKED) = 0, 'Unchecked item must not expose STATE_SYSTEM_CHECKED');
+      Assert.IsTrue((lState2 and STATE_SYSTEM_MIXED) = 0, 'Unchecked item must not expose STATE_SYSTEM_MIXED');
+      Assert.IsTrue((lState3 and STATE_SYSTEM_MIXED) <> 0, 'Grayed item must expose STATE_SYSTEM_MIXED');
+      Assert.IsTrue((lState3 and STATE_SYSTEM_CHECKED) = 0, 'Grayed item must not expose STATE_SYSTEM_CHECKED');
+
+      TAccessibilityManager.Uninstall;
+      lState1 := ReadNativeAccChildState(lList.Handle, 1);
+      Assert.IsTrue((lState1 and STATE_SYSTEM_CHECKED) = 0, 'Uninstall must clear native check state annotation');
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxToggleRaisesStateChangeWinEvent;
+var
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lHook: THandle;
+  lItemRect: TRect;
+  lList: TCheckListBox;
+  lState: Integer;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 120);
+      lList.Items.Add('Alpha');
+      lList.Items.Add('Beta');
+      lList.Checked[0] := True;
+      lList.Checked[1] := False;
+      lList.HandleNeeded;
+      TAccessibilityManager.Install(lForm);
+
+      gCheckListStateEventWindow := lList.Handle;
+      gCheckListStateEventChildId := 0;
+      gCheckListStateEventCount := 0;
+      lHook := SetWinEventHook(EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_STATECHANGE,
+        FindHInstance(@RecordCheckListStateWinEvent), RecordCheckListStateWinEvent,
+        GetCurrentProcessId, GetCurrentThreadId, WINEVENT_INCONTEXT);
+      Assert.IsTrue(lHook <> 0, 'State-change WinEvent hook must install');
+      try
+        lList.ItemIndex := 1;
+        lList.Perform(WM_CHAR, Ord(' '), 0);
+        lState := ReadNativeAccChildState(lList.Handle, 2);
+        Assert.IsTrue((lState and STATE_SYSTEM_CHECKED) <> 0, 'Space must check item 2');
+        Assert.AreEqual(1, gCheckListStateEventCount, 'Space toggle must raise one STATECHANGE event');
+        Assert.AreEqual<Longint>(2, gCheckListStateEventChildId, 'Space toggle must target child id 2');
+
+        gCheckListStateEventCount := 0;
+        gCheckListStateEventChildId := 0;
+        lItemRect := lList.ItemRect(1);
+        lList.Perform(WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(lItemRect.Left + 4, (lItemRect.Top + lItemRect.Bottom) div 2));
+        lList.Perform(WM_LBUTTONUP, 0, MakeLParam(lItemRect.Left + 4, (lItemRect.Top + lItemRect.Bottom) div 2));
+        lState := ReadNativeAccChildState(lList.Handle, 2);
+        Assert.IsTrue((lState and STATE_SYSTEM_CHECKED) = 0, 'Checkbox click must uncheck item 2');
+        Assert.AreEqual(1, gCheckListStateEventCount, 'Checkbox click must raise one STATECHANGE event');
+        Assert.AreEqual<Longint>(2, gCheckListStateEventChildId, 'Checkbox click must target child id 2');
+      finally
+        UnhookWinEvent(lHook);
+        gCheckListStateEventWindow := 0;
+        gCheckListStateEventChildId := 0;
+        gCheckListStateEventCount := 0;
+      end;
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxItemMutationsLeaveNoStaleState;
+var
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lList: TCheckListBox;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 120);
+      lList.Items.Add('Alpha');
+      lList.Items.Add('Beta');
+      lList.Checked[0] := True;
+      lList.Checked[1] := False;
+      lList.HandleNeeded;
+      TAccessibilityManager.Install(lForm);
+
+      Assert.IsTrue((ReadNativeAccChildState(lList.Handle, 1) and STATE_SYSTEM_CHECKED) <> 0);
+      lList.Items.Delete(0);
+      Assert.IsTrue((ReadNativeAccChildState(lList.Handle, 1) and STATE_SYSTEM_CHECKED) = 0,
+        'Deleting checked item 0 must not leave stale checked state on child 1');
+
+      lList.Items.Insert(0, 'Zero');
+      lList.Checked[0] := True;
+      Assert.IsTrue((ReadNativeAccChildState(lList.Handle, 1) and STATE_SYSTEM_CHECKED) <> 0,
+        'Inserted checked item at index 0 must expose STATE_SYSTEM_CHECKED on child 1');
+      Assert.IsTrue((ReadNativeAccChildState(lList.Handle, 2) and STATE_SYSTEM_CHECKED) = 0,
+        'Shifted unchecked item at index 1 must stay unchecked on child 2');
+
+      lList.Items.Clear;
+      lList.Items.Add('Fresh');
+      Assert.IsTrue((ReadNativeAccChildState(lList.Handle, 1) and STATE_SYSTEM_CHECKED) = 0,
+        'Clearing and re-populating must leave no stale checked state');
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxNavigationDoesNotWriteStateAnnotations;
+var
+  lAnnotator: IAccessibilityNativeCheckListStateAnnotator;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lList: TCheckListBox;
+  lRecorder: TNativeCheckListStateRecorder;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lRecorder := TNativeCheckListStateRecorder.Create;
+    lRecorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeCheckListStateAnnotator;
+    lAnnotator := lRecorder;
+    TAccessibilityManagerInternals.SetNativeCheckListStateAnnotator(lAnnotator);
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 120);
+      lList.Items.Add('Alpha');
+      lList.Items.Add('Beta');
+      lList.Items.Add('Gamma');
+      lList.Checked[0] := True;
+      lList.ItemIndex := 0;
+      lList.HandleNeeded;
+
+      TAccessibilityManager.Install(lForm);
+      Assert.AreEqual(1, lRecorder.fAttachCalls, 'Install attaches the checklist state server once');
+      Assert.AreEqual(0, lRecorder.fDetachCalls);
+
+      lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+      lList.Perform(WM_KEYDOWN, VK_DOWN, 0);
+      lList.Perform(WM_KEYDOWN, VK_UP, 0);
+      Assert.AreEqual(1, lRecorder.fAttachCalls, 'Arrow-key navigation must not write state annotations');
+      Assert.AreEqual(0, lRecorder.fDetachCalls, 'Arrow-key navigation must not detach state annotations');
+
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(1, lRecorder.fDetachCalls, 'Uninstall detaches the checklist state server once');
+    finally
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManagerInternals.SetNativeCheckListStateAnnotator(nil);
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
   end;
 end;
 

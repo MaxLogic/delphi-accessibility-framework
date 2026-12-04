@@ -64,6 +64,8 @@ type
     class procedure SetFormInstaller(const aInstaller: IAccessibilityFormInstaller); static;
     // Supplies the annotator for subsequent form installations. Nil restores the default.
     class procedure SetNativeNameAnnotator(const aAnnotator: IAccessibilityNativeNameAnnotator); static;
+    class procedure SetNativeCheckListStateAnnotator(
+      const aAnnotator: IAccessibilityNativeCheckListStateAnnotator); static;
     class procedure SetUiaApi(const aApi: IAccessibilityUiaApi); static;
     class procedure SetWinEventSink(const aSink: IAccessibilityWinEventSink); static;
     class function TryGetInstalledFormProvider(aForm: TCustomForm; out aProvider: IRawElementProviderSimple):
@@ -354,6 +356,7 @@ type
     fListBoxSelectionTracker: IAccessibilityListBoxSelectionTracker;
     fMsaaAccessible: IAccessible;
     fNativeListDispatchActive: Boolean;
+    fCheckListStateAnnotatedHwnd: HWND;
     fCheckListSpaceInProgress: Boolean;
     fOriginalWindowProc: TWndMethod;
     fPassive: Boolean;
@@ -391,7 +394,9 @@ type
     procedure RequestHostedGridFocusCheck;
     procedure PublishRecreatedHostedGridFocus;
     procedure HandleHostedGridWheel(var aMessage: TMessage);
-    procedure HandleCheckListSpace(var aMessage: TMessage);
+    procedure AttachCheckListStateAnnotation(aHwnd: HWND);
+    procedure DetachCheckListStateAnnotation;
+    procedure HandleCheckListToggle(var aMessage: TMessage);
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -554,6 +559,7 @@ var
   gNativeLabelNames: Boolean = True;
   gNativeListDispatchDepth: Integer;
   gNativeNameAnnotator: IAccessibilityNativeNameAnnotator;
+  gNativeCheckListStateAnnotator: IAccessibilityNativeCheckListStateAnnotator;
   // The handler that preceded the framework's active-form handler. It outlives the state, so the class handler keeps
   // forwarding to it after an uninstall under a covering handler and after unit finalization.
   gPreviousActiveFormChange: TNotifyEvent;
@@ -4428,6 +4434,10 @@ begin
   begin
     ProviderPublishesControlNativeWindowHandle;
   end;
+  if (fControl is TCustomCheckListBox) and fControl.HandleAllocated then
+  begin
+    AttachCheckListStateAnnotation(fControl.Handle);
+  end;
   fControl.FreeNotification(Self);
   fControl.WindowProc := WindowProc;
   if Supports(fProvider, IAccessibilityListBoxSelectionTracker, fListBoxSelectionTracker) then
@@ -4443,6 +4453,7 @@ end;
 
 destructor TAccessibilityControlWindowHook.Destroy;
 begin
+  DetachCheckListStateAnnotation;
   if fRetained then
   begin
     gRetainedControlHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
@@ -4853,6 +4864,7 @@ var
   lHwnd: HWND;
 begin
   CancelHostedGridFocusCheck;
+  DetachCheckListStateAnnotation;
   if fDirectGridEditor and Supports(fProvider, IAccessibilityProviderNode, lEditorNode) then
   begin
     lHwnd := ProviderNativeWindowHandle(fProvider);
@@ -5158,10 +5170,11 @@ begin
         ((aMessage.Msg = WM_MOUSEWHEEL) or (aMessage.Msg = CM_MOUSEWHEEL)) and OwnsFocusWindow(GetFocus) then
       begin
         HandleHostedGridWheel(aMessage);
-      end else if (aMessage.Msg = WM_CHAR) and (aMessage.WParam = Ord(' ')) and
-        not fCheckListSpaceInProgress and (fControl is TCustomCheckListBox) then
+      end else if not fCheckListSpaceInProgress and (fControl is TCustomCheckListBox) and
+        (((aMessage.Msg = WM_CHAR) and (aMessage.WParam = Ord(' '))) or
+        (aMessage.Msg = WM_LBUTTONDOWN) or (aMessage.Msg = WM_LBUTTONDBLCLK)) then
       begin
-        HandleCheckListSpace(aMessage);
+        HandleCheckListToggle(aMessage);
       end else begin
         HandleActiveWindowMessage(aMessage);
       end;
@@ -5202,7 +5215,57 @@ begin
   end;
 end;
 
-procedure TAccessibilityControlWindowHook.HandleCheckListSpace(var aMessage: TMessage);
+procedure TAccessibilityControlWindowHook.AttachCheckListStateAnnotation(aHwnd: HWND);
+var
+  lAnnotator: IAccessibilityNativeCheckListStateAnnotator;
+begin
+  if (aHwnd = 0) or (fCheckListStateAnnotatedHwnd = aHwnd) then
+  begin
+    Exit;
+  end;
+  if fCheckListStateAnnotatedHwnd <> 0 then
+  begin
+    DetachCheckListStateAnnotation;
+  end;
+  try
+    lAnnotator := gNativeCheckListStateAnnotator;
+    if lAnnotator = nil then
+    begin
+      lAnnotator := TAccessibilityMsaaBridge.CreateNativeCheckListStateAnnotator;
+    end;
+    if Succeeded(lAnnotator.Attach(aHwnd)) then
+    begin
+      fCheckListStateAnnotatedHwnd := aHwnd;
+    end;
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('Attach checklist state annotation', ExceptObject);
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.DetachCheckListStateAnnotation;
+var
+  lAnnotator: IAccessibilityNativeCheckListStateAnnotator;
+  lHwnd: HWND;
+begin
+  if fCheckListStateAnnotatedHwnd = 0 then
+  begin
+    Exit;
+  end;
+  lHwnd := fCheckListStateAnnotatedHwnd;
+  fCheckListStateAnnotatedHwnd := 0;
+  try
+    lAnnotator := gNativeCheckListStateAnnotator;
+    if lAnnotator = nil then
+    begin
+      lAnnotator := TAccessibilityMsaaBridge.CreateNativeCheckListStateAnnotator;
+    end;
+    lAnnotator.Detach(lHwnd);
+  except
+    TAccessibilityDiagnostics.LogBoundaryException('Detach checklist state annotation', ExceptObject);
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.HandleCheckListToggle(var aMessage: TMessage);
 var
   lBefore, lAfter: TCheckBoxState;
   lCount, lIndex: Integer;
@@ -5217,10 +5280,14 @@ begin
   lReadState := False;
   lList := fControl as TCustomCheckListBox;
   try
-    if (lList <> nil) and lList.HandleAllocated and Supports(fProvider, IAccessibilityCheckListStatePublisher,
-      lPublisher) and TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+    if (lList <> nil) and lList.HandleAllocated then
     begin
-      lIndex := lList.ItemIndex;
+      if aMessage.Msg = WM_CHAR then
+      begin
+        lIndex := lList.ItemIndex;
+      end else begin
+        lIndex := lList.ItemAtPos(MouseClientPoint(aMessage.LParam), True);
+      end;
       lCount := lList.Items.Count;
       if (lIndex >= 0) and (lIndex < lCount) and not lList.Header[lIndex] then
       begin
@@ -5230,7 +5297,7 @@ begin
       end;
     end;
   except
-    TAccessibilityDiagnostics.LogBoundaryException('CheckList state before Space', ExceptObject);
+    TAccessibilityDiagnostics.LogBoundaryException('CheckList state before toggle', ExceptObject);
   end;
 
   fCheckListSpaceInProgress := True;
@@ -5247,11 +5314,16 @@ begin
           lAfter := lList.State[lIndex];
           if lAfter <> lBefore then
           begin
-            lPublisher.PublishCheckStateChange(lIndex, ToggleState(Ord(lBefore)), ToggleState(Ord(lAfter)));
+            NotifyAccessibilityWinEvent(EVENT_OBJECT_STATECHANGE, lList.Handle, cMsaaObjIdClient, lIndex + 1);
+            if Supports(fProvider, IAccessibilityCheckListStatePublisher, lPublisher) and
+              TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+            begin
+              lPublisher.PublishCheckStateChange(lIndex, ToggleState(Ord(lBefore)), ToggleState(Ord(lAfter)));
+            end;
           end;
         end;
       except
-        TAccessibilityDiagnostics.LogBoundaryException('CheckList state after Space', ExceptObject);
+        TAccessibilityDiagnostics.LogBoundaryException('CheckList state after toggle', ExceptObject);
       end;
     end;
   end;
@@ -5737,12 +5809,16 @@ begin
     Exit;
   end;
 
-  if (aMessage.Msg = WM_DESTROY) and (fFormHook <> nil) then
+  if aMessage.Msg = WM_DESTROY then
   begin
-    try
-      fFormHook.NativeLabelNameWindowDestroying(fControl);
-    except
-      TAccessibilityDiagnostics.LogBoundaryException('Native label window destruction', ExceptObject);
+    DetachCheckListStateAnnotation;
+    if fFormHook <> nil then
+    begin
+      try
+        fFormHook.NativeLabelNameWindowDestroying(fControl);
+      except
+        TAccessibilityDiagnostics.LogBoundaryException('Native label window destruction', ExceptObject);
+      end;
     end;
   end;
 
@@ -5908,12 +5984,19 @@ begin
   begin
     fFormHook.HookGridEditor(TCMControlChange(aMessage).Control as TInplaceEdit); //PALOFF WARN44 insert notification
   end;
-  if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and not fPassive and (fFormHook <> nil) then
+  if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and not fPassive then
   begin
-    try
-      fFormHook.NativeLabelNameWindowCreated(fControl);
-    except
-      TAccessibilityDiagnostics.LogBoundaryException('Native label window creation', ExceptObject);
+    if (fControl is TCustomCheckListBox) and fControl.HandleAllocated then
+    begin
+      AttachCheckListStateAnnotation(fControl.Handle);
+    end;
+    if fFormHook <> nil then
+    begin
+      try
+        fFormHook.NativeLabelNameWindowCreated(fControl);
+      except
+        TAccessibilityDiagnostics.LogBoundaryException('Native label window creation', ExceptObject);
+      end;
     end;
   end;
   if (aMessage.Msg = WM_PARENTNOTIFY) and (TWMParentNotify(aMessage).Event = WM_CREATE) and
@@ -7696,6 +7779,12 @@ class procedure TAccessibilityManagerInternals.SetNativeNameAnnotator(
   const aAnnotator: IAccessibilityNativeNameAnnotator);
 begin
   gNativeNameAnnotator := aAnnotator;
+end;
+
+class procedure TAccessibilityManagerInternals.SetNativeCheckListStateAnnotator(
+  const aAnnotator: IAccessibilityNativeCheckListStateAnnotator);
+begin
+  gNativeCheckListStateAnnotator := aAnnotator;
 end;
 
 class procedure TAccessibilityManagerInternals.SetUiaApi(const aApi: IAccessibilityUiaApi);

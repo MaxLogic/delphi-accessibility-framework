@@ -4,6 +4,7 @@
 
 ### Fixed
 - `TRichEdit` (`TCustomRichEdit`) now uses native HWND routing with COM Dynamic Annotation for its linked or unambiguous adjacent `TLabel` name, matching plain `TMemo` controls and eliminating duplicate label announcements and false "blank" speech on focus.
+- Native `TCheckListBox` windows now expose per-item `STATE_SYSTEM_CHECKED` and `STATE_SYSTEM_MIXED` states via MSAA Dynamic Annotation (`IAccPropServer` on `PROPID_ACC_STATE`) and publish `EVENT_OBJECT_STATECHANGE` on Space and checkbox clicks while keeping native HWND routing and zero navigation overhead.
 
 ## 2026-11-29
 

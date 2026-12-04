@@ -17,11 +17,19 @@ type
     procedure EndBatch;
   end;
 
+  // Supplies native MSAA item check state annotations (PROPID_ACC_STATE) to TCustomCheckListBox HWNDs.
+  IAccessibilityNativeCheckListStateAnnotator = interface
+    ['{3F95E4A2-7D31-4C5E-A2E8-4B18D6E07419}']
+    function Attach(aHwnd: HWND): HResult;
+    function Detach(aHwnd: HWND): HResult;
+  end;
+
   TAccessibilityMsaaBridge = record
   public
     class function CreateAccessible(const aProvider: IRawElementProviderSimple): IAccessible; static;
     // Creates an annotator that holds the COM service only between BeginBatch and EndBatch.
     class function CreateNativeNameAnnotator: IAccessibilityNativeNameAnnotator; static;
+    class function CreateNativeCheckListStateAnnotator: IAccessibilityNativeCheckListStateAnnotator; static;
     class function TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;
       const aProvider: IRawElementProviderSimple; out aResult: LRESULT): Boolean; overload; static;
     class function TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;
@@ -34,7 +42,7 @@ implementation
 uses
   System.Classes, System.Math, System.SysUtils, System.Types, System.Variants, System.Win.ComObj,
   Winapi.ActiveX,
-  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Controls, Vcl.Forms,
+  Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.CheckLst, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text,
   MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
 
@@ -43,7 +51,7 @@ type
   TActionMenuBarAccess = class(TCustomActionMenuBar);
 
   // Windows SDK 10.0.26100.0 oleacc.h passes HWND by value. The Delphi 12 Winapi.OleAcc
-  // declaration uses var _RemotableHandle. The five unused slots below are never called.
+  // declaration uses var _RemotableHandle. Unused slots below are never called.
   IAccPropServicesHwnd = interface(IUnknown)
     ['{6E26E776-04F0-495D-80E4-3330352E3169}']
     procedure SetPropValue; stdcall;
@@ -52,9 +60,13 @@ type
     procedure SetHwndProp; stdcall;
     function SetHwndPropStr(aHwnd: HWND; aObjectId, aChildId: DWORD; aPropertyId: TGUID;
       aText: PWideChar): HResult; stdcall;
-    procedure SetHwndPropServer; stdcall;
+    function SetHwndPropServer(aHwnd: HWND; aObjectId, aChildId: DWORD; aProperties: PGUID;
+      aPropertyCount: Integer; const aServer: IAccPropServer; aScope: AnnoScope): HResult; stdcall;
     function ClearHwndProps(aHwnd: HWND; aObjectId, aChildId: DWORD; aProperties: PGUID;
       aPropertyCount: Integer): HResult; stdcall;
+    procedure ComposeHwndIdentityString; stdcall;
+    function DecomposeHwndIdentityString(aIdString: PByte; aIdStringLen: DWORD;
+      out aHwnd: HWND; out aObjectId, aChildId: DWORD): HResult; stdcall;
   end;
 
   TAccessibilityNativeNameAnnotator = class(TInterfacedObject, IAccessibilityNativeNameAnnotator)
@@ -65,6 +77,19 @@ type
     function SetName(aHwnd: HWND; const aName: string): HResult;
     function ClearName(aHwnd: HWND): HResult;
     procedure EndBatch;
+  end;
+
+  TAccessibilityCheckListStateServer = class(TInterfacedObject, IAccPropServer)
+  public
+    function GetPropValue(var aIdString: Byte; aIdStringLen: LongWord; aPropertyId: TGUID;
+      out aValue: OleVariant; out aHasProp: Integer): HResult; stdcall;
+  end;
+
+  TAccessibilityNativeCheckListStateAnnotator = class(TInterfacedObject,
+    IAccessibilityNativeCheckListStateAnnotator)
+  public
+    function Attach(aHwnd: HWND): HResult;
+    function Detach(aHwnd: HWND): HResult;
   end;
 
   TAccessibilityMsaaProvider = class(TInterfacedObject, IDispatch, IAccessible)
@@ -198,6 +223,133 @@ end;
 procedure TAccessibilityNativeNameAnnotator.EndBatch;
 begin
   fServices := nil;
+end;
+
+function TAccessibilityCheckListStateServer.GetPropValue(var aIdString: Byte; aIdStringLen: LongWord;
+  aPropertyId: TGUID; out aValue: OleVariant; out aHasProp: Integer): HResult;
+var
+  lChildId: DWORD;
+  lControl: TWinControl;
+  lHwnd: HWND;
+  lIndex: Integer;
+  lList: TCustomCheckListBox;
+  lNativeState: OleVariant;
+  lObjectId: DWORD;
+  lServices: IAccPropServicesHwnd;
+  lState: TCheckBoxState;
+  lStateBits: Integer;
+  lStdAcc: IAccessible;
+  lStdPtr: Pointer;
+begin
+  aValue := Unassigned;
+  aHasProp := 0;
+  Result := S_OK;
+  try
+    if not IsEqualGUID(aPropertyId, PROPID_ACC_STATE) then
+    begin
+      Exit;
+    end;
+    if Failed(CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER,
+      IAccPropServicesHwnd, lServices)) or (lServices = nil) then
+    begin
+      Exit;
+    end;
+    if Failed(lServices.DecomposeHwndIdentityString(@aIdString, aIdStringLen, lHwnd, lObjectId, lChildId)) then
+    begin
+      Exit;
+    end;
+    if (lObjectId <> DWORD(OBJID_CLIENT)) or (lChildId = CHILDID_SELF) then
+    begin
+      Exit;
+    end;
+    lControl := FindControl(lHwnd);
+    if not (lControl is TCustomCheckListBox) then
+    begin
+      Exit;
+    end;
+    lList := TCustomCheckListBox(lControl);
+    if (csDestroying in lList.ComponentState) or not lList.HandleAllocated or (lList.Handle <> lHwnd) then
+    begin
+      Exit;
+    end;
+    lIndex := Integer(lChildId) - 1;
+    if (lIndex < 0) or (lIndex >= lList.Items.Count) or lList.Header[lIndex] then
+    begin
+      Exit;
+    end;
+    lState := lList.State[lIndex];
+    if lState = cbUnchecked then
+    begin
+      Exit;
+    end;
+    lStdPtr := nil;
+    if Failed(CreateStdAccessibleObject(lHwnd, Longint(OBJID_CLIENT), IAccessible, lStdPtr)) or
+      (lStdPtr = nil) then
+    begin
+      Exit;
+    end;
+    Pointer(lStdAcc) := lStdPtr;
+    lNativeState := Unassigned;
+    if Failed(lStdAcc.Get_accState(OleVariant(Integer(lChildId)), lNativeState)) or VarIsEmpty(lNativeState) or
+      VarIsNull(lNativeState) then
+    begin
+      Exit;
+    end;
+    lStateBits := Integer(lNativeState);
+    if lState = cbChecked then
+    begin
+      lStateBits := lStateBits or STATE_SYSTEM_CHECKED;
+    end else if lState = cbGrayed then
+    begin
+      lStateBits := lStateBits or STATE_SYSTEM_MIXED;
+    end;
+    aValue := lStateBits;
+    aHasProp := 1;
+  except
+    // Translate Delphi exceptions before they cross the COM callback boundary.
+    aValue := Unassigned;
+    aHasProp := 0;
+    Result := S_OK;
+  end;
+end;
+
+function TAccessibilityNativeCheckListStateAnnotator.Attach(aHwnd: HWND): HResult;
+var
+  lProperty: TGUID;
+  lServices: IAccPropServicesHwnd;
+begin
+  if aHwnd = 0 then
+  begin
+    Exit(E_INVALIDARG);
+  end;
+  Result := CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER,
+    IAccPropServicesHwnd, lServices);
+  if Failed(Result) then
+  begin
+    Exit;
+  end;
+  lProperty := PROPID_ACC_STATE;
+  Result := lServices.SetHwndPropServer(aHwnd, DWORD(OBJID_CLIENT), CHILDID_SELF, @lProperty, 1,
+    TAccessibilityCheckListStateServer.Create, ANNO_CONTAINER);
+end;
+
+function TAccessibilityNativeCheckListStateAnnotator.Detach(aHwnd: HWND): HResult;
+var
+  lProperty: TGUID;
+  lServices: IAccPropServicesHwnd;
+begin
+  if aHwnd = 0 then
+  begin
+    Exit(E_INVALIDARG);
+  end;
+  Result := CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER,
+    IAccPropServicesHwnd, lServices);
+  if Failed(Result) then
+  begin
+    Exit;
+  end;
+  lProperty := PROPID_ACC_STATE;
+  Result := lServices.ClearHwndProps(aHwnd, DWORD(OBJID_CLIENT), CHILDID_SELF, @lProperty, 1);
 end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;
@@ -1916,6 +2068,11 @@ end;
 class function TAccessibilityMsaaBridge.CreateNativeNameAnnotator: IAccessibilityNativeNameAnnotator;
 begin
   Result := TAccessibilityNativeNameAnnotator.Create; //PALOFF WARN53 intentional object-to-interface bridge
+end;
+
+class function TAccessibilityMsaaBridge.CreateNativeCheckListStateAnnotator: IAccessibilityNativeCheckListStateAnnotator;
+begin
+  Result := TAccessibilityNativeCheckListStateAnnotator.Create; //PALOFF WARN53 intentional object-to-interface bridge
 end;
 
 class function TAccessibilityMsaaBridge.TryHandleGetObject(aWParam: WPARAM; aLParam: LPARAM;

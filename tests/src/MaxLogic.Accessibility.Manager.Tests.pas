@@ -19,7 +19,7 @@ type
 
   TNativeLabelClearRecovery = (nlcrUninstall, nlcrRevision, nlcrRecreate);
   TNativeLabelRecreation = (nlrwInput, nlrwParent, nlrwForm);
-  TGetObjectWindow = (gowForm, gowRichEdit, gowGrid, gowGroupBox);
+  TGetObjectWindow = (gowForm, gowStatusBar, gowGrid, gowGroupBox);
   TFocusEntryCase = (
     feTabControl, feGroupBox, feGroupBoxChild, feRadioGroup, feNestedRadioGroup,
     feEdit, feLabeledEdit, feComboBox, feButton, feBitBtn,
@@ -142,6 +142,17 @@ type
     [Test]
     [Category('MemoNativeRouting,MemoValueEvents')]
     procedure NativeMemoTextChangeUsesOnlyNativeValueEvents;
+    [Test]
+    [TestCase('MSAA', 'False')]
+    [TestCase('UIA', 'True')]
+    [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
+    procedure FormInstallForwardsBothGetObjectIdRepresentationsToNativeRichEdit(aUia: Boolean);
+    [Test]
+    [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
+    procedure NativeRichEditExposesLinkedLabelAndNativeValueWithoutFocusHint;
+    [Test]
+    [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
+    procedure NativeRichEditFollowsAdjacentLabel;
     [Test]
     [Category('NativeLabelNames')]
     procedure NativeLabelNamesHandleUnavailableCom;
@@ -964,11 +975,11 @@ type
     [Test]
     [Category('Msaa')]
     [TestCase('Form MSAA', 'gowForm,False')]
-    [TestCase('Rich edit MSAA', 'gowRichEdit,False')]
+    [TestCase('Status bar MSAA', 'gowStatusBar,False')]
     [TestCase('String grid MSAA', 'gowGrid,False')]
     [TestCase('Group box MSAA', 'gowGroupBox,False')]
     [TestCase('Form UIA', 'gowForm,True')]
-    [TestCase('Rich edit UIA', 'gowRichEdit,True')]
+    [TestCase('Status bar UIA', 'gowStatusBar,True')]
     [TestCase('String grid UIA', 'gowGrid,True')]
     [TestCase('Group box UIA', 'gowGroupBox,True')]
     procedure FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow; aUia: Boolean);
@@ -1992,6 +2003,15 @@ type
   end;
 
   TNativeAccessibleProbeMemo = class(TMemo)
+  private
+    fGetObjectCalls: Integer;
+  protected
+    procedure WndProc(var aMessage: TMessage); override;
+  public
+    property GetObjectCalls: Integer read fGetObjectCalls;
+  end;
+
+  TNativeAccessibleProbeRichEdit = class(TRichEdit)
   private
     fGetObjectCalls: Integer;
   protected
@@ -3122,6 +3142,18 @@ begin
   begin
     Inc(fGetObjectCalls);
     aMessage.Result := 71802;
+    Exit;
+  end;
+
+  inherited WndProc(aMessage);
+end;
+
+procedure TNativeAccessibleProbeRichEdit.WndProc(var aMessage: TMessage);
+begin
+  if aMessage.Msg = WM_GETOBJECT then
+  begin
+    Inc(fGetObjectCalls);
+    aMessage.Result := 71803;
     Exit;
   end;
 
@@ -17849,7 +17881,7 @@ end;
 procedure TAccessibilityManagerTests.FormInstallRoutesBothGetObjectIdRepresentations(aTarget: TGetObjectWindow;
   aUia: Boolean);
 const
-  cChildClasses: array[gowRichEdit..gowGroupBox] of TWinControlClass = (TRichEdit, TStringGrid, TGroupBox);
+  cChildClasses: array[gowStatusBar..gowGroupBox] of TWinControlClass = (TStatusBar, TStringGrid, TGroupBox);
 var
   lApi: IManagerTestUiaApi;
   lCoInit: HRESULT;
@@ -22353,6 +22385,8 @@ begin
       lRichEdit := lWindows[TNativeLabelInput.nliRichEdit];
       lNativeMemoAccName := ReadNativeAccName(lMemo);
       lNativeMemoUiaName := ReadNativeUiaName(lMemo);
+      lRichEditAccName := ReadNativeAccName(lRichEdit);
+      lRichEditUiaName := ReadNativeUiaName(lRichEdit);
       lRecorder := TNativeNameRecorder.Create;
       lAnnotator := lRecorder;
       lRecorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeNameAnnotator;
@@ -22363,10 +22397,8 @@ begin
       AssertNativeLabelWindowRoutes(lMemo);
       Assert.AreEqual(lNativeMemoAccName, ReadNativeAccName(lMemo), 'Opted-out memo MSAA name');
       Assert.AreEqual(lNativeMemoUiaName, ReadNativeUiaName(lMemo), 'Opted-out memo UIA name');
-      lRichEditAccName := ReadNativeAccName(lRichEdit);
-      lRichEditUiaName := ReadNativeUiaName(lRichEdit);
-      Assert.AreEqual('Rich text', lRichEditAccName, 'Framework rich edit MSAA name');
-      Assert.AreEqual('Rich text', lRichEditUiaName, 'Framework rich edit UIA name');
+      Assert.AreEqual(lRichEditAccName, ReadNativeAccName(lRichEdit), 'Opted-out rich edit MSAA name');
+      Assert.AreEqual(lRichEditUiaName, ReadNativeUiaName(lRichEdit), 'Opted-out rich edit UIA name');
       TAccessibilityManager.Uninstall;
       Assert.AreEqual(0, lRecorder.fBeginCalls, 'Opt-out must bypass the annotator');
       Assert.AreEqual(0, lRecorder.fEndCalls);
@@ -22378,21 +22410,20 @@ begin
       AssertNativeLabelWindowRoutes(lMemo);
       Assert.AreEqual('Notes', ReadNativeAccName(lMemo));
       Assert.AreEqual('Notes', ReadNativeUiaName(lMemo));
-      Assert.AreEqual(lRichEditAccName, ReadNativeAccName(lRichEdit));
-      Assert.AreEqual(lRichEditUiaName, ReadNativeUiaName(lRichEdit));
+      Assert.AreEqual('Rich text', ReadNativeAccName(lRichEdit));
+      Assert.AreEqual('Rich text', ReadNativeUiaName(lRichEdit));
       Assert.AreEqual(1, lRecorder.fBeginCalls, 'All install annotations use one batch');
       Assert.AreEqual(1, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(7, Length(lRecorder.fSetWindows), 'Only the seven eligible outer HWNDs may be annotated');
+      Assert.AreEqual<NativeInt>(8, Length(lRecorder.fSetWindows), 'Only the eight eligible outer HWNDs may be annotated');
       for lWindow in lRecorder.fSetWindows do
       begin
-        Assert.AreNotEqual<HWND>(lRichEdit, lWindow, 'Rich edit was passed to the annotator');
         Assert.AreNotEqual<HWND>(lWindows[TNativeLabelInput.nliComboChild], lWindow,
           'The inner edit inherits the outer combo name');
       end;
       TAccessibilityManager.Uninstall;
       Assert.AreEqual(2, lRecorder.fBeginCalls, 'All uninstall clears use one batch');
       Assert.AreEqual(2, lRecorder.fEndCalls);
-      Assert.AreEqual<NativeInt>(7, Length(lRecorder.fClearWindows));
+      Assert.AreEqual<NativeInt>(8, Length(lRecorder.fClearWindows));
     finally
       TAccessibilityManager.Uninstall;
       TAccessibilityManagerInternals.SetNativeNameAnnotator(nil);
@@ -24182,6 +24213,140 @@ begin
     TFile.WriteAllLines(lRequest[1], lResult, TEncoding.UTF8);
   finally
     CoUninitialize;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.FormInstallForwardsBothGetObjectIdRepresentationsToNativeRichEdit(
+  aUia: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lGetObjectCalls: Integer;
+  lObjectId: Longint;
+  lRichEdit: TNativeAccessibleProbeRichEdit;
+begin
+  ResetManager;
+  lCoInit := CoInitialize(nil);
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lRichEdit := TNativeAccessibleProbeRichEdit.Create(lForm);
+    lRichEdit.Parent := lForm;
+    lRichEdit.Lines.Text := 'Rich alpha line';
+    lRichEdit.HandleNeeded;
+    TAccessibilityManager.Install(lForm);
+
+    if aUia then
+    begin
+      lObjectId := UiaRootObjectId;
+    end else begin
+      lObjectId := Longint(OBJID_CLIENT);
+    end;
+    lGetObjectCalls := lRichEdit.GetObjectCalls;
+    Assert.AreEqual<LRESULT>(71803, SendMessage(lRichEdit.Handle, WM_GETOBJECT, 0, LPARAM(lObjectId)),
+      'Sign-extended object ID must reach the native rich edit procedure');
+    Assert.AreEqual<LRESULT>(71803, SendMessage(lRichEdit.Handle, WM_GETOBJECT, 0, LPARAM(DWORD(lObjectId))),
+      'Zero-extended object ID must reach the native rich edit procedure');
+    Assert.AreEqual(lGetObjectCalls + 2, lRichEdit.GetObjectCalls);
+    Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
+    ResetManager;
+    if Succeeded(lCoInit) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+function ReadNativeAccValue(aWindow: HWND): string;
+var
+  lAccessible: IAccessible;
+  lValue: WideString;
+begin
+  OleCheck(AccessibleObjectFromWindow(aWindow, DWORD(OBJID_CLIENT), IAccessible, lAccessible));
+  OleCheck(lAccessible.Get_accValue(CHILDID_SELF, lValue));
+  Result := lValue;
+end;
+
+procedure TAccessibilityManagerTests.NativeRichEditExposesLinkedLabelAndNativeValueWithoutFocusHint;
+var
+  lApi: IManagerTestUiaApi;
+  lFixture: TNativeLabelRuntimeFixture;
+  lLabel: TLabel;
+  lRichEdit: TRichEdit;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lApi := TManagerTestUiaApi.Create;
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
+
+    lRichEdit := TRichEdit.Create(lFixture.Form);
+    lRichEdit.Parent := lFixture.Form;
+    lRichEdit.SetBounds(16, 40, 220, 80);
+    lRichEdit.Lines.Text := 'Rich alpha line';
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.SetBounds(16, 16, 120, 16);
+    lLabel.Caption := 'Rich Summary';
+    lLabel.FocusControl := lRichEdit;
+    lRichEdit.HandleNeeded;
+
+    lFixture.Install(False);
+    lFixture.CheckCalls([lRichEdit.Handle], []);
+    SendMessage(lRichEdit.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId));
+    SendMessage(lRichEdit.Handle, WM_GETOBJECT, 0, LPARAM(OBJID_CLIENT));
+    Assert.AreEqual(0, lApi.ReturnCalls, 'Rich edit WM_GETOBJECT must not return a framework provider');
+    Assert.AreEqual('Rich Summary', ReadNativeAccName(lRichEdit.Handle));
+    Assert.AreEqual('Rich Summary', ReadNativeUiaName(lRichEdit.Handle));
+    Assert.AreEqual('Rich alpha line', TrimRight(ReadNativeAccValue(lRichEdit.Handle)));
+
+    lRichEdit.Perform(WM_SETFOCUS, 0, 0);
+    lRichEdit.Perform(CM_ENTER, 0, 0);
+    Assert.AreEqual(0, lApi.NotificationCalls, 'Focusing a native rich edit must not emit vcl-focus-hint');
+
+    lRichEdit.Lines.Clear;
+    Assert.AreEqual('Rich Summary', ReadNativeAccName(lRichEdit.Handle));
+    Assert.AreEqual('Rich Summary', ReadNativeUiaName(lRichEdit.Handle));
+    Assert.AreEqual('', TrimRight(ReadNativeAccValue(lRichEdit.Handle)));
+
+    lLabel.Caption := '&Updated Summary';
+    RunNativeLabelIdle;
+    lFixture.CheckCalls([lRichEdit.Handle], []);
+    Assert.AreEqual('Updated Summary', ReadNativeAccName(lRichEdit.Handle));
+    Assert.AreEqual('Updated Summary', ReadNativeUiaName(lRichEdit.Handle));
+  finally
+    lFixture.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeRichEditFollowsAdjacentLabel;
+var
+  lFixture: TNativeLabelRuntimeFixture;
+  lLabel: TLabel;
+  lRichEdit: TRichEdit;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    lLabel.SetBounds(16, 16, 140, 16);
+    lLabel.Caption := 'Adjacent Summary';
+
+    lRichEdit := TRichEdit.Create(lFixture.Form);
+    lRichEdit.Parent := lFixture.Form;
+    lRichEdit.SetBounds(16, 36, 220, 80);
+    lRichEdit.Lines.Text := 'Rich alpha line';
+    lRichEdit.HandleNeeded;
+
+    lFixture.Install(False);
+    lFixture.CheckCalls([lRichEdit.Handle], []);
+    Assert.AreEqual('Adjacent Summary', ReadNativeAccName(lRichEdit.Handle));
+    Assert.AreEqual('Adjacent Summary', ReadNativeUiaName(lRichEdit.Handle));
+  finally
+    lFixture.Free;
   end;
 end;
 

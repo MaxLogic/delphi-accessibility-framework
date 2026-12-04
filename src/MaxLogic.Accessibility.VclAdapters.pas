@@ -5184,11 +5184,7 @@ constructor TAccessibilityMemoProvider.Create(aMemo: TCustomMemo; aRuntimeId: In
 begin
   inherited Create(aMemo, [aRuntimeId], UIA_EditControlTypeId, aName, aHelpText, aApi);
   SetMsaaChildrenAreVirtual;
-  // Plain memos retain the native edit HWND; their virtual lines stay in the semantic tree.
-  if aMemo is TCustomRichEdit then
-  begin
-    SetPublishNativeWindowHandle(True);
-  end;
+  // Memos and rich edits retain their native HWND; their virtual lines stay in the semantic tree.
   fMemo := aMemo;
   fProviderRuntimeId := aRuntimeId;
   fUiaApi := aApi;

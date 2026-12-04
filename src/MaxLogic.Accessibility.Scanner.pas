@@ -2514,7 +2514,7 @@ var
   lCandidate: TScannerLabelCandidate;
   lLabel: TControl;
 begin
-  if aIsCollection or ((aControl is TCustomEdit) and not (aControl is TCustomRichEdit)) then
+  if aIsCollection or (aControl is TCustomEdit) then
   begin
     if FindAssociatedLabel(aControl, aLabels, aFocusLabels, lCandidate, aNativeLinkedInputs) <> slrResolved then
     begin

@@ -2644,11 +2644,6 @@ begin
   inherited Destroy;
 end;
 
-function IsPlainMemo(aObject: TObject): Boolean;
-begin
-  Result := (aObject is TCustomMemo) and not (aObject is TCustomRichEdit);
-end;
-
 function TAccessibilityFormWindowHook.TryGetNativeLabelName(const aAssociation: TAccessibilityNativeLabelAssociation;
   out aEntry: TNativeLabelNameEntry): Boolean;
 var
@@ -2682,6 +2677,9 @@ begin
   Result.EstablishBaseline := aEstablishBaseline;
 end;
 
+const
+  cEmSetUiaName = WM_USER + 320;
+
 procedure TAccessibilityFormWindowHook.ApplyNativeLabelName(const aChange: TNativeLabelNameChange;
   const aAnnotator: IAccessibilityNativeNameAnnotator);
 var
@@ -2700,13 +2698,18 @@ begin
   begin
     Exit;
   end;
+  // RichEdit's native UIA provider ignores MSAA PROPID_ACC_NAME and reads EM_SETUIANAME instead.
+  if (lRequested.Control is TCustomRichEdit) and (FindControl(lRequested.Hwnd) = lRequested.Control) then
+  begin
+    SendMessage(lRequested.Hwnd, cEmSetUiaName, 0, LPARAM(PWideChar(lRequested.Text)));
+  end;
   // The callout may have passivated the form or destroyed the window.
   if fNativeLabelNames.TryGetValue(lRequested.Control, lEntry) and (lEntry.Hwnd = lRequested.Hwnd) then
   begin
     lEntry.AppliedText := lRequested.Text;
     fNativeLabelNames.AddOrSetValue(lRequested.Control, lEntry);
     // A newly annotated HWND already has this name when clients first discover it.
-    if aChange.EstablishBaseline and IsPlainMemo(lEntry.Control) and
+    if aChange.EstablishBaseline and (lEntry.Control is TCustomMemo) and
       fRuntimeProperties.TryGetValue(lEntry.Control, lSnapshot) then
     begin
       lSnapshot.Name := lEntry.AppliedText;
@@ -2726,15 +2729,21 @@ procedure TAccessibilityFormWindowHook.ApplyNativeLabelNameClear(const aEntry: T
 var
   lEntry: TNativeLabelNameEntry;
 begin
-  if Succeeded(aAnnotator.ClearName(aEntry.Hwnd)) and
-    fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) and
-    (lEntry.Text = '') then
+  if Succeeded(aAnnotator.ClearName(aEntry.Hwnd)) then
   begin
-    fNativeLabelNames.Remove(aEntry.Control);
-    if fNativeLabelNamesEnabled and (FindControl(aEntry.Hwnd) = aEntry.Control) and
-      aEntry.IsCollection then
+    if (aEntry.Control is TCustomRichEdit) and (FindControl(aEntry.Hwnd) = aEntry.Control) then
     begin
-      NotifyAccessibilityWinEvent(EVENT_OBJECT_NAMECHANGE, aEntry.Hwnd, cMsaaObjIdClient, CHILDID_SELF);
+      SendMessage(aEntry.Hwnd, cEmSetUiaName, 0, 0);
+    end;
+    if fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) and
+      (lEntry.Text = '') then
+    begin
+      fNativeLabelNames.Remove(aEntry.Control);
+      if fNativeLabelNamesEnabled and (FindControl(aEntry.Hwnd) = aEntry.Control) and
+        aEntry.IsCollection then
+      begin
+        NotifyAccessibilityWinEvent(EVENT_OBJECT_NAMECHANGE, aEntry.Hwnd, cMsaaObjIdClient, CHILDID_SELF);
+      end;
     end;
   end;
 end;
@@ -3870,7 +3879,7 @@ begin
   end;
   lNewSnapshot := Default(TRuntimeProviderSnapshot);
   lNewSnapshot.Provider := aProvider;
-  if IsPlainMemo(lObject) and not ProviderPublishesNativeWindowHandleForHwnd(aProvider,
+  if (lObject is TCustomMemo) and not ProviderPublishesNativeWindowHandleForHwnd(aProvider,
     ProviderNativeWindowHandle(aProvider)) then
   begin
     // The native edit publishes its own property changes. Dynamic Annotation is the only name we set.
@@ -5816,7 +5825,7 @@ begin
     end;
   end;
   if lPublishFocus and ((fControl is TCustomTabControl) or (fControl is TCustomListBox) or
-    IsPlainMemo(fControl)) then
+    (fControl is TCustomMemo)) then
   begin
     // The HWND reports native memo focus and the selected tab or list item.
     lPublishFocus := FrameworkOwnsControlWindow;

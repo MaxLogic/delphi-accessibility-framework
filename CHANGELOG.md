@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05
+
+### Fixed
+- `TRichEdit` (`TCustomRichEdit`) now uses native HWND routing with COM Dynamic Annotation for its linked or unambiguous adjacent `TLabel` name, matching plain `TMemo` controls and eliminating duplicate label announcements and false "blank" speech on focus.
+
 ## 2026-11-29
 
 ### Changed

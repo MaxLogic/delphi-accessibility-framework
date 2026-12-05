@@ -129,8 +129,8 @@ type
     [Category('LabeledBy,ScannerLabelCompatibility')]
     procedure ScannerLabelCompatibilityPreservesFrameworkAndAgentNames(aInput: Integer);
     [Test]
-    [Category('NativeLabelNames,MemoNativeRouting')]
-    procedure NativeLabelNamesOptOutLeavesMemoNativeAndRichEditUnannotated;
+    [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
+    procedure NativeLabelNamesOptOutLeavesMemoAndRichEditNative;
     [Test]
     [Category('NativeLabelNames,MemoNativeRouting')]
     procedure NativeMemoLabelFollowsCaptionRelationAndRecreatedWindow;
@@ -154,11 +154,22 @@ type
     [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
     procedure NativeRichEditFollowsAdjacentLabel;
     [Test]
+    [TestCase('Linked', 'True')]
+    [TestCase('Adjacent', 'False')]
+    [Category('NativeLabelNames,MemoNativeRouting,RichEditNativeRouting')]
+    procedure NativeRichEditClearsNameOnUninstallAndLabelChange(aLinked: Boolean);
+    [Test]
     [Category('NativeCheckListState')]
     procedure NativeCheckListBoxExposesCheckAndGrayedStatesViaMsaa;
     [Test]
     [Category('NativeCheckListState')]
     procedure NativeCheckListBoxToggleRaisesStateChangeWinEvent;
+    [Test]
+    [Category('NativeCheckListState')]
+    procedure NativeCheckListBoxScrolledClickRaisesAbsoluteChildIdStateChange;
+    [Test]
+    [Category('NativeCheckListState')]
+    procedure NativeCheckListBoxRecreateWndReattachesStateAnnotation;
     [Test]
     [Category('NativeCheckListState')]
     procedure NativeCheckListBoxItemMutationsLeaveNoStaleState;
@@ -22372,7 +22383,7 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.NativeLabelNamesOptOutLeavesMemoNativeAndRichEditUnannotated;
+procedure TAccessibilityManagerTests.NativeLabelNamesOptOutLeavesMemoAndRichEditNative;
 var
   lAnnotator: IAccessibilityNativeNameAnnotator;
   lForm: TForm;
@@ -24362,6 +24373,76 @@ begin
   end;
 end;
 
+procedure TAccessibilityManagerTests.NativeRichEditClearsNameOnUninstallAndLabelChange(aLinked: Boolean);
+var
+  lExpectedName: string;
+  lFixture: TNativeLabelRuntimeFixture;
+  lLabel: TLabel;
+  lPreInstallAccName: string;
+  lPreInstallUiaName: string;
+  lRichEdit: TRichEdit;
+begin
+  lFixture := TNativeLabelRuntimeFixture.Create;
+  try
+    lRichEdit := TRichEdit.Create(lFixture.Form);
+    lRichEdit.Parent := lFixture.Form;
+    lRichEdit.SetBounds(16, 40, 220, 80);
+    lRichEdit.Lines.Text := 'Rich alpha line';
+
+    lLabel := TLabel.Create(lFixture.Form);
+    lLabel.Parent := lFixture.Form;
+    if aLinked then
+    begin
+      // Keep the linked label out of adjacent range so unlinking clears the name instead of falling back to adjacency.
+      lLabel.SetBounds(280, 180, 140, 16);
+      lLabel.Caption := 'Rich Summary';
+      lLabel.FocusControl := lRichEdit;
+      lExpectedName := 'Rich Summary';
+    end else begin
+      lLabel.SetBounds(16, 16, 140, 16);
+      lLabel.Caption := 'Adjacent Summary';
+      lExpectedName := 'Adjacent Summary';
+    end;
+    lRichEdit.HandleNeeded;
+
+    lPreInstallAccName := ReadNativeAccName(lRichEdit.Handle);
+    lPreInstallUiaName := ReadNativeUiaName(lRichEdit.Handle);
+
+    lFixture.Install(False);
+    Assert.AreEqual(lExpectedName, ReadNativeAccName(lRichEdit.Handle), 'Installed MSAA name');
+    Assert.AreEqual(lExpectedName, ReadNativeUiaName(lRichEdit.Handle), 'Installed UIA name');
+
+    if aLinked then
+    begin
+      lLabel.FocusControl := nil;
+      RunNativeLabelIdle;
+      Assert.AreEqual(lPreInstallAccName, ReadNativeAccName(lRichEdit.Handle), 'MSAA name after unlink');
+      Assert.AreEqual(lPreInstallUiaName, ReadNativeUiaName(lRichEdit.Handle), 'UIA name after unlink');
+
+      lLabel.FocusControl := lRichEdit;
+      RunNativeLabelIdle;
+      Assert.AreEqual(lExpectedName, ReadNativeAccName(lRichEdit.Handle), 'MSAA name after relink');
+      Assert.AreEqual(lExpectedName, ReadNativeUiaName(lRichEdit.Handle), 'UIA name after relink');
+    end;
+
+    lLabel.Visible := False;
+    RunNativeLabelIdle;
+    Assert.AreEqual(lPreInstallAccName, ReadNativeAccName(lRichEdit.Handle), 'MSAA name after hiding label');
+    Assert.AreEqual(lPreInstallUiaName, ReadNativeUiaName(lRichEdit.Handle), 'UIA name after hiding label');
+
+    lLabel.Visible := True;
+    RunNativeLabelIdle;
+    Assert.AreEqual(lExpectedName, ReadNativeAccName(lRichEdit.Handle), 'MSAA name after showing label');
+    Assert.AreEqual(lExpectedName, ReadNativeUiaName(lRichEdit.Handle), 'UIA name after showing label');
+
+    TAccessibilityManager.Uninstall;
+    Assert.AreEqual(lPreInstallAccName, ReadNativeAccName(lRichEdit.Handle), 'MSAA name after uninstall');
+    Assert.AreEqual(lPreInstallUiaName, ReadNativeUiaName(lRichEdit.Handle), 'UIA name after uninstall');
+  finally
+    lFixture.Free;
+  end;
+end;
+
 type
   TNativeCheckListStateRecorder = class(TInterfacedObject, IAccessibilityNativeCheckListStateAnnotator)
   private
@@ -24540,6 +24621,137 @@ begin
       end;
     finally
       TAccessibilityManager.Uninstall;
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxScrolledClickRaisesAbsoluteChildIdStateChange;
+var
+  i: Integer;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lHook: THandle;
+  lItemRect: TRect;
+  lList: TCheckListBox;
+  lState: Integer;
+  lTargetIndex: Integer;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 60);
+      for i := 0 to 14 do
+      begin
+        lList.Items.Add(Format('Item %d', [i]));
+      end;
+      lList.HandleNeeded;
+      TAccessibilityManager.Install(lForm);
+
+      lList.TopIndex := 5;
+      Assert.IsTrue(lList.TopIndex > 0, 'Checklist must be scrolled before clicking');
+      lTargetIndex := lList.TopIndex + 1;
+
+      gCheckListStateEventWindow := lList.Handle;
+      gCheckListStateEventChildId := 0;
+      gCheckListStateEventCount := 0;
+      lHook := SetWinEventHook(EVENT_OBJECT_STATECHANGE, EVENT_OBJECT_STATECHANGE,
+        FindHInstance(@RecordCheckListStateWinEvent), RecordCheckListStateWinEvent,
+        GetCurrentProcessId, GetCurrentThreadId, WINEVENT_INCONTEXT);
+      Assert.IsTrue(lHook <> 0, 'State-change WinEvent hook must install');
+      try
+        lItemRect := lList.ItemRect(lTargetIndex);
+        lList.Perform(WM_LBUTTONDOWN, MK_LBUTTON,
+          MakeLParam(lItemRect.Left + 4, (lItemRect.Top + lItemRect.Bottom) div 2));
+        lList.Perform(WM_LBUTTONUP, 0,
+          MakeLParam(lItemRect.Left + 4, (lItemRect.Top + lItemRect.Bottom) div 2));
+        Assert.IsTrue(lList.Checked[lTargetIndex], 'Click on scrolled item checkbox must check it');
+        lState := ReadNativeAccChildState(lList.Handle, lTargetIndex + 1);
+        Assert.IsTrue((lState and STATE_SYSTEM_CHECKED) <> 0,
+          'Scrolled checked item must expose STATE_SYSTEM_CHECKED at absolute child id');
+        Assert.AreEqual(1, gCheckListStateEventCount,
+          'Scrolled checkbox click must raise one STATECHANGE event');
+        Assert.AreEqual<Longint>(lTargetIndex + 1, gCheckListStateEventChildId,
+          'Scrolled checkbox click must use absolute index + 1 as child id');
+      finally
+        UnhookWinEvent(lHook);
+        gCheckListStateEventWindow := 0;
+        gCheckListStateEventChildId := 0;
+        gCheckListStateEventCount := 0;
+      end;
+    finally
+      TAccessibilityManager.Uninstall;
+      lForm.Free;
+      ResetManager;
+    end;
+  finally
+    if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
+    begin
+      CoUninitialize;
+    end;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeCheckListBoxRecreateWndReattachesStateAnnotation;
+var
+  lAnnotator: IAccessibilityNativeCheckListStateAnnotator;
+  lCoInit: HRESULT;
+  lForm: TForm;
+  lList: TCheckListBox;
+  lOldHandle: HWND;
+  lRecorder: TNativeCheckListStateRecorder;
+  lState: Integer;
+begin
+  ResetManager;
+  lCoInit := CoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  try
+    Assert.IsTrue((lCoInit = S_OK) or (lCoInit = S_FALSE) or (lCoInit = RPC_E_CHANGED_MODE));
+    lRecorder := TNativeCheckListStateRecorder.Create;
+    lRecorder.fDelegate := TAccessibilityMsaaBridge.CreateNativeCheckListStateAnnotator;
+    lAnnotator := lRecorder;
+    TAccessibilityManagerInternals.SetNativeCheckListStateAnnotator(lAnnotator);
+    lForm := TForm.CreateNew(nil);
+    try
+      lList := TCheckListBox.Create(lForm);
+      lList.Parent := lForm;
+      lList.SetBounds(16, 16, 200, 120);
+      lList.Items.Add('Alpha');
+      lList.Items.Add('Beta');
+      lList.Checked[0] := True;
+      lList.Checked[1] := False;
+      lList.HandleNeeded;
+
+      TAccessibilityManager.Install(lForm);
+      Assert.AreEqual(1, lRecorder.fAttachCalls, 'Initial install must attach once');
+      Assert.AreEqual(0, lRecorder.fDetachCalls, 'Initial install must not detach');
+
+      lOldHandle := lList.Handle;
+      TWinControlAccess(lList).RecreateWnd;
+      lList.HandleNeeded;
+      Assert.AreNotEqual<HWND>(lOldHandle, lList.Handle, 'RecreateWnd must allocate a new HWND');
+      Assert.AreEqual(2, lRecorder.fAttachCalls, 'RecreateWnd must reattach the checklist state server');
+      Assert.AreEqual(1, lRecorder.fDetachCalls, 'RecreateWnd must detach the destroyed HWND');
+
+      lState := ReadNativeAccChildState(lList.Handle, 1);
+      Assert.IsTrue((lState and STATE_SYSTEM_CHECKED) <> 0,
+        'Recreated checklist HWND child 1 must expose STATE_SYSTEM_CHECKED');
+
+      TAccessibilityManager.Uninstall;
+      Assert.AreEqual(2, lRecorder.fDetachCalls, 'Uninstall must detach the recreated HWND');
+    finally
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManagerInternals.SetNativeCheckListStateAnnotator(nil);
       lForm.Free;
       ResetManager;
     end;

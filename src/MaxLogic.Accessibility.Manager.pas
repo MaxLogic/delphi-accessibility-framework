@@ -2684,6 +2684,7 @@ begin
 end;
 
 const
+  cDefaultRichEditUiaName = 'RichEdit Control';
   cEmSetUiaName = WM_USER + 320;
 
 procedure TAccessibilityFormWindowHook.ApplyNativeLabelName(const aChange: TNativeLabelNameChange;
@@ -2739,7 +2740,9 @@ begin
   begin
     if (aEntry.Control is TCustomRichEdit) and (FindControl(aEntry.Hwnd) = aEntry.Control) then
     begin
-      SendMessage(aEntry.Hwnd, cEmSetUiaName, 0, 0);
+      // RICHEDIT50W ignores EM_SETUIANAME with lParam = 0 and treats '' as a custom empty name;
+      // restore msftedit.dll's default UIA name when clearing our annotation.
+      SendMessage(aEntry.Hwnd, cEmSetUiaName, 0, LPARAM(PWideChar(cDefaultRichEditUiaName)));
     end;
     if fNativeLabelNames.TryGetValue(aEntry.Control, lEntry) and (lEntry.Hwnd = aEntry.Hwnd) and
       (lEntry.Text = '') then

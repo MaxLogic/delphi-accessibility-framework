@@ -101,6 +101,14 @@ type
     Handler: TAgentBridgeCommandHandler;
   end;
 
+  TLayoutCheckControlSnapshot = record
+    Bounds: TRect;
+    Control: TControl;
+    FontHeight: Integer;
+    HasOwnFont: Boolean;
+    Path: string;
+  end;
+
   TAgentBridgeOperationStatus = (abosQueued, abosRunning, abosSucceeded, abosFailed);
 
   TAgentBridgeOperation = class(TComponent)
@@ -3508,6 +3516,35 @@ begin
   end;
 end;
 
+procedure CaptureLayoutControlSnapshots(aParent: TWinControl; const aParentPath: string;
+  aSnapshots: TList<TLayoutCheckControlSnapshot>);
+var
+  k: Integer;
+  lChild: TControl;
+  lChildPath: string;
+  lEntry: TLayoutCheckControlSnapshot;
+begin
+  for k := 0 to Pred(aParent.ControlCount) do
+  begin
+    lChild := aParent.Controls[k];
+    lChildPath := LayoutCheckControlPath(aParentPath, lChild, k);
+    lEntry := Default(TLayoutCheckControlSnapshot);
+    lEntry.Control := lChild;
+    lEntry.Path := lChildPath;
+    lEntry.Bounds := lChild.BoundsRect;
+    lEntry.HasOwnFont := not TAgentBridgeControlAccess(lChild).ParentFont;
+    if lEntry.HasOwnFont then
+    begin
+      lEntry.FontHeight := TAgentBridgeControlAccess(lChild).Font.Height;
+    end;
+    aSnapshots.Add(lEntry);
+    if lChild is TWinControl then
+    begin
+      CaptureLayoutControlSnapshots(TWinControl(lChild), lChildPath, aSnapshots);
+    end;
+  end;
+end;
+
 procedure TAccessibilityAgentBridgeState.CheckLayoutContainer(aForm: TCustomForm; aParent: TWinControl;
   const aParentPath: string; aPpi: Integer; aIsBaseline: Boolean; aBitmap: TBitmap;
   aBaselineOverlaps: THashSet<string>; aFindings: TJSONArray);
@@ -3527,11 +3564,37 @@ var
   lOtherRect: TRect;
   lPairKey: string;
   lParentClient: TRect;
+  lScrollEdge: Integer;
+  lScrollParent: TScrollingWinControl;
   lShowAccelChar: Boolean;
   lVisibleChildren: TList<TControl>;
   lVisiblePaths: TList<string>;
 begin
   lParentClient := Rect(0, 0, aParent.ClientWidth, aParent.ClientHeight);
+  if aParent is TScrollingWinControl then
+  begin
+    lScrollParent := TScrollingWinControl(aParent);
+    if lScrollParent.HorzScrollBar.Visible and
+      ((lScrollParent.HorzScrollBar.Range > 0) or (lScrollParent.HorzScrollBar.Position > 0)) then
+    begin
+      lParentClient.Left := -lScrollParent.HorzScrollBar.Position;
+      lScrollEdge := lScrollParent.HorzScrollBar.Range - lScrollParent.HorzScrollBar.Position;
+      if lScrollEdge > lParentClient.Right then
+      begin
+        lParentClient.Right := lScrollEdge;
+      end;
+    end;
+    if lScrollParent.VertScrollBar.Visible and
+      ((lScrollParent.VertScrollBar.Range > 0) or (lScrollParent.VertScrollBar.Position > 0)) then
+    begin
+      lParentClient.Top := -lScrollParent.VertScrollBar.Position;
+      lScrollEdge := lScrollParent.VertScrollBar.Range - lScrollParent.VertScrollBar.Position;
+      if lScrollEdge > lParentClient.Bottom then
+      begin
+        lParentClient.Bottom := lScrollEdge;
+      end;
+    end;
+  end;
   lVisibleChildren := TList<TControl>.Create;
   lVisiblePaths := TList<string>.Create;
   try
@@ -3626,10 +3689,22 @@ function TAccessibilityAgentBridgeState.ExecuteFormLayoutCheck(aRequest: TJSONOb
 var
   i: Integer;
   j: Integer;
+  lAnyRestoreIncomplete: Boolean;
+  lAttemptedPpi: Integer;
   lBaselineOverlaps: THashSet<string>;
   lBitmap: TBitmap;
   lCheckedPpis: TJSONArray;
+  lControlDrift: TJSONObject;
+  lControlDrifts: TJSONArray;
+  lControlSnapshots: TList<TLayoutCheckControlSnapshot>;
+  lCtrlBounds: TRect;
+  lCtrlDriftFontHeight: Integer;
+  lCtrlDriftHeight: Integer;
+  lCtrlDriftLeft: Integer;
+  lCtrlDriftTop: Integer;
+  lCtrlDriftWidth: Integer;
   lDrift: TJSONObject;
+  lDriftFontHeight: Integer;
   lDriftHeight: Integer;
   lDriftLeft: Integer;
   lDriftPpi: Integer;
@@ -3637,6 +3712,7 @@ var
   lDriftWidth: Integer;
   lError: string;
   lFindings: TJSONArray;
+  lFirstScaleError: string;
   lForm: TCustomForm;
   lFormEntry: TJSONObject;
   lFormName: string;
@@ -3647,12 +3723,17 @@ var
   lMatchCount: Integer;
   lNeedsMutation: Boolean;
   lOriginalBounds: TRect;
+  lOriginalFormFontHeight: Integer;
   lOriginalPpi: Integer;
   lPpi: Integer;
   lPpis: TArray<Integer>;
+  lRestoreIncomplete: Boolean;
   lRestoredBounds: TRect;
   lRestoredPpi: Integer;
   lResponse: TJSONObject;
+  lScaleError: string;
+  lScaleSucceeded: Boolean;
+  lSnapshot: TLayoutCheckControlSnapshot;
   lTargetValue: string;
   lWildcard: Boolean;
 begin
@@ -3679,6 +3760,10 @@ begin
       end else if lFormName <> '' then
       begin
         lForm := FindFormByName(lFormName, lMatchCount);
+        if lMatchCount > 1 then
+        begin
+          Exit(Failure('ambiguous_form', 'More than one current form has the requested name: ' + lFormName));
+        end;
         if lForm = nil then
         begin
           Exit(Failure('form_not_found', 'Requested form was not found.'));
@@ -3736,6 +3821,8 @@ begin
         'Bridge mutations are disabled. Only current-PPI layout checks are allowed.'));
     end;
 
+    lAnyRestoreIncomplete := False;
+    lFirstScaleError := '';
     lFindings := TJSONArray.Create;
     lFormsJson := TJSONArray.Create;
     lBitmap := TBitmap.Create;
@@ -3746,43 +3833,103 @@ begin
         lForm := lForms[i];
         lOriginalPpi := lForm.PixelsPerInch;
         lOriginalBounds := lForm.BoundsRect;
+        lOriginalFormFontHeight := lForm.Font.Height;
         lFormPath := lForm.Name;
         if lFormPath = '' then
         begin
           lFormPath := lForm.ClassName;
         end;
 
+        lRestoreIncomplete := False;
+        lScaleError := '';
         lCheckedPpis := TJSONArray.Create;
+        lControlSnapshots := TList<TLayoutCheckControlSnapshot>.Create;
         try
+          CaptureLayoutControlSnapshots(lForm, lFormPath, lControlSnapshots);
           lCheckedPpis.Add(lOriginalPpi);
           lBaselineOverlaps := THashSet<string>.Create(TStringComparer.Ordinal);
           try
             CheckLayoutContainer(lForm, lForm, lFormPath, lOriginalPpi, True, lBitmap, lBaselineOverlaps,
               lFindings);
 
-            try
-              for j := 0 to High(lPpis) do
+            for j := 0 to High(lPpis) do
+            begin
+              lPpi := lPpis[j];
+              if lPpi = lOriginalPpi then
               begin
-                lPpi := lPpis[j];
-                if lPpi = lOriginalPpi then
-                begin
-                  Continue;
-                end;
-                lForm.ScaleForPPI(lPpi);
-                lForm.Realign;
-                lCheckedPpis.Add(lPpi);
-                CheckLayoutContainer(lForm, lForm, lFormPath, lPpi, False, lBitmap, lBaselineOverlaps,
-                  lFindings);
+                Continue;
               end;
-            finally
+
+              lAttemptedPpi := lPpi;
+              lScaleSucceeded := False;
+              try
+                try
+                  lForm.ScaleForPPI(lPpi);
+                  lForm.Realign;
+                  lScaleSucceeded := True;
+                  lCheckedPpis.Add(lPpi);
+                  CheckLayoutContainer(lForm, lForm, lFormPath, lPpi, False, lBitmap, lBaselineOverlaps,
+                    lFindings);
+                except
+                  on lEx: Exception do
+                  begin
+                    lScaleError := lEx.ClassName + ': ' + lEx.Message;
+                  end;
+                end;
+              finally
+                if (lForm.PixelsPerInch <> lOriginalPpi) or (lAttemptedPpi <> lOriginalPpi) then
+                begin
+                  try
+                    if lForm.PixelsPerInch <> lOriginalPpi then
+                    begin
+                      lForm.ScaleForPPI(lOriginalPpi);
+                      lForm.Realign;
+                    end else if not lScaleSucceeded then
+                    begin
+                      // ScaleForPPI raised before updating FPixelsPerInch; child controls and bounds
+                      // may already be partially scaled, so unwind what VCL allows and flag restoreIncomplete.
+                      TAgentBridgeWinControlAccess(lForm).ScaleControlsForDpi(lOriginalPpi);
+                      lForm.BoundsRect := lOriginalBounds;
+                      lForm.Font.Height := lOriginalFormFontHeight;
+                      lForm.Realign;
+                      lRestoreIncomplete := True;
+                    end;
+                  except
+                    on lRestoreEx: Exception do
+                    begin
+                      lRestoreIncomplete := True;
+                      if lScaleError <> '' then
+                      begin
+                        lScaleError := lScaleError + '; restore failed: ' + lRestoreEx.ClassName + ': ' +
+                          lRestoreEx.Message;
+                      end else begin
+                        lScaleError := 'Restore failed: ' + lRestoreEx.ClassName + ': ' + lRestoreEx.Message;
+                      end;
+                    end;
+                  end;
+                end;
+              end;
+
               if lForm.PixelsPerInch <> lOriginalPpi then
               begin
-                lForm.ScaleForPPI(lOriginalPpi);
-                lForm.Realign;
+                lRestoreIncomplete := True;
+              end;
+              if lScaleError <> '' then
+              begin
+                Break;
               end;
             end;
           finally
             lBaselineOverlaps.Free;
+          end;
+
+          if lRestoreIncomplete then
+          begin
+            lAnyRestoreIncomplete := True;
+          end;
+          if (lScaleError <> '') and (lFirstScaleError = '') then
+          begin
+            lFirstScaleError := lScaleError;
           end;
 
           lRestoredPpi := lForm.PixelsPerInch;
@@ -3792,6 +3939,41 @@ begin
           lDriftWidth := lRestoredBounds.Width - lOriginalBounds.Width;
           lDriftHeight := lRestoredBounds.Height - lOriginalBounds.Height;
           lDriftPpi := lRestoredPpi - lOriginalPpi;
+          lDriftFontHeight := lForm.Font.Height - lOriginalFormFontHeight;
+
+          lControlDrifts := TJSONArray.Create;
+          for j := 0 to Pred(lControlSnapshots.Count) do
+          begin
+            lSnapshot := lControlSnapshots[j];
+            if csDestroying in lSnapshot.Control.ComponentState then
+            begin
+              Continue;
+            end;
+            lCtrlBounds := lSnapshot.Control.BoundsRect;
+            lCtrlDriftLeft := lCtrlBounds.Left - lSnapshot.Bounds.Left;
+            lCtrlDriftTop := lCtrlBounds.Top - lSnapshot.Bounds.Top;
+            lCtrlDriftWidth := lCtrlBounds.Width - lSnapshot.Bounds.Width;
+            lCtrlDriftHeight := lCtrlBounds.Height - lSnapshot.Bounds.Height;
+            lCtrlDriftFontHeight := 0;
+            if lSnapshot.HasOwnFont then
+            begin
+              lCtrlDriftFontHeight := TAgentBridgeControlAccess(lSnapshot.Control).Font.Height - lSnapshot.FontHeight;
+            end;
+            if (lCtrlDriftLeft <> 0) or (lCtrlDriftTop <> 0) or (lCtrlDriftWidth <> 0) or
+              (lCtrlDriftHeight <> 0) or (lCtrlDriftFontHeight <> 0) then
+            begin
+              lControlDrift := TJSONObject.Create;
+              lControlDrift.AddPair('control', lSnapshot.Control.Name);
+              lControlDrift.AddPair('path', lSnapshot.Path);
+              lControlDrift.AddPair('className', lSnapshot.Control.ClassName);
+              AddInt(lControlDrift, 'left', lCtrlDriftLeft);
+              AddInt(lControlDrift, 'top', lCtrlDriftTop);
+              AddInt(lControlDrift, 'width', lCtrlDriftWidth);
+              AddInt(lControlDrift, 'height', lCtrlDriftHeight);
+              AddInt(lControlDrift, 'fontHeight', lCtrlDriftFontHeight);
+              lControlDrifts.AddElement(lControlDrift);
+            end;
+          end;
 
           lDrift := TJSONObject.Create;
           AddInt(lDrift, 'left', lDriftLeft);
@@ -3799,8 +3981,11 @@ begin
           AddInt(lDrift, 'width', lDriftWidth);
           AddInt(lDrift, 'height', lDriftHeight);
           AddInt(lDrift, 'ppi', lDriftPpi);
+          AddInt(lDrift, 'fontHeight', lDriftFontHeight);
+          AddInt(lDrift, 'controlDriftCount', lControlDrifts.Count);
+          lDrift.AddPair('controls', lControlDrifts);
           AddBool(lDrift, 'drifted', (lDriftPpi <> 0) or (lDriftLeft <> 0) or (lDriftTop <> 0) or
-            (lDriftWidth <> 0) or (lDriftHeight <> 0));
+            (lDriftWidth <> 0) or (lDriftHeight <> 0) or (lDriftFontHeight <> 0) or (lControlDrifts.Count > 0));
 
           lFormEntry := TJSONObject.Create;
           lFormEntry.AddPair('formName', lForm.Name);
@@ -3812,8 +3997,14 @@ begin
           lFormEntry.AddPair('originalBounds', RectJson(lOriginalBounds));
           lFormEntry.AddPair('restoredBounds', RectJson(lRestoredBounds));
           lFormEntry.AddPair('drift', lDrift);
+          AddBool(lFormEntry, 'restoreIncomplete', lRestoreIncomplete);
+          if lScaleError <> '' then
+          begin
+            lFormEntry.AddPair('error', lScaleError);
+          end;
           lFormsJson.AddElement(lFormEntry);
         finally
+          lControlSnapshots.Free;
           lCheckedPpis.Free;
         end;
       end;
@@ -3828,6 +4019,11 @@ begin
         AddBool(lResponse, 'mayBlockSynchronously', False);
       end;
       AddBool(lResponse, 'mutated', lNeedsMutation);
+      AddBool(lResponse, 'restoreIncomplete', lAnyRestoreIncomplete);
+      if lFirstScaleError <> '' then
+      begin
+        lResponse.AddPair('error', lFirstScaleError);
+      end;
       AddInt(lResponse, 'formCount', lFormsJson.Count);
       lResponse.AddPair('forms', lFormsJson);
       AddInt(lResponse, 'findingCount', lFindings.Count);

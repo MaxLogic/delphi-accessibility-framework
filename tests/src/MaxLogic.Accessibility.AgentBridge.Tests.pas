@@ -210,6 +210,18 @@ type
     [Category('AgentBridge,A11Y230')]
     procedure FormLayoutCheckRespectsMutationGateWildcardAndValidation;
     [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckSkipsOutsideInsideScrollingWinControl;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRejectsAmbiguousFormName;
+    [Test]
     [Category('AgentBridge,A11Y231')]
     procedure DBGridControlInfoReadsVisibleBufferRowsWithoutScrolling;
   end;
@@ -242,6 +254,25 @@ type
     procedure HandleFormResize(aSender: TObject);
   public
     constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+  end;
+
+  TBridgeRaisingResizeControl = class(TGraphicControl)
+  public
+    property OnResize;
+  end;
+
+  TBridgeLayoutCheckRaisingForm = class(TForm)
+  private
+    fChildButton: TButton;
+    fRaisingControl: TBridgeRaisingResizeControl;
+    fRaiseOnNextResize: Boolean;
+    fRaiseCount: Integer;
+    procedure HandleChildResize(aSender: TObject);
+  public
+    constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+    property ChildButton: TButton read fChildButton;
+    property RaiseCount: Integer read fRaiseCount;
+    property RaiseOnNextResize: Boolean read fRaiseOnNextResize write fRaiseOnNextResize;
   end;
 
   TBridgeDBGridScrollCounter = class
@@ -6596,6 +6627,265 @@ begin
     end;
   finally
     lHiddenForm.Free;
+    lFormB.Free;
+    lFormA.Free;
+  end;
+end;
+
+constructor TBridgeLayoutCheckRaisingForm.CreateNew(aOwner: TComponent; aDummy: Integer);
+begin
+  inherited CreateNew(aOwner, aDummy);
+  Name := 'LayoutCheckRaisingForm';
+  AutoScroll := False;
+  Scaled := True;
+  ScalingFlags := [];
+  ClientWidth := 320;
+  ClientHeight := 200;
+
+  fChildButton := TButton.Create(Self);
+  fChildButton.Parent := Self;
+  fChildButton.Name := 'ChildBtn';
+  fChildButton.Caption := 'OK';
+  fChildButton.SetBounds(12, 16, 80, 24);
+
+  fRaisingControl := TBridgeRaisingResizeControl.Create(Self);
+  fRaisingControl.Parent := Self;
+  fRaisingControl.Name := 'RaisingResizeCtrl';
+  fRaisingControl.SetBounds(12, 56, 120, 60);
+  fRaisingControl.OnResize := HandleChildResize;
+end;
+
+procedure TBridgeLayoutCheckRaisingForm.HandleChildResize(aSender: TObject);
+begin
+  if fRaiseOnNextResize then
+  begin
+    fRaiseOnNextResize := False;
+    Inc(fRaiseCount);
+    raise Exception.Create('Simulated resize failure');
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
+var
+  lCtrlDrifts: TJSONArray;
+  lDrift: TJSONObject;
+  lForm: TForm;
+  lFormEntry: TJSONObject;
+  lOddButton: TButton;
+  lOrigBtnBounds: TRect;
+  lOrigOwnFontHeight: Integer;
+  lOwnFontLabel: TLabel;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'LayoutOddDriftForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.Font.Name := 'Tahoma';
+    lForm.Font.Height := -11;
+    lForm.ClientWidth := 300;
+    lForm.ClientHeight := 200;
+
+    lOddButton := TButton.Create(lForm);
+    lOddButton.Parent := lForm;
+    lOddButton.Name := 'OddBtn';
+    lOddButton.Caption := 'OK';
+    lOddButton.SetBounds(7, 11, 83, 23);
+
+    lOwnFontLabel := TLabel.Create(lForm);
+    lOwnFontLabel.Parent := lForm;
+    lOwnFontLabel.Name := 'OwnFontLbl';
+    lOwnFontLabel.AutoSize := False;
+    lOwnFontLabel.ParentFont := False;
+    lOwnFontLabel.Font.Name := 'Tahoma';
+    lOwnFontLabel.Font.Height := -11;
+    lOwnFontLabel.Caption := 'Label';
+    lOwnFontLabel.SetBounds(7, 45, 71, 17);
+
+    lForm.Visible := True;
+    lOrigBtnBounds := lOddButton.BoundsRect;
+    lOrigOwnFontHeight := lOwnFontLabel.Font.Height;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      // Default ppis ([144, 192]) must scale original->target->original per PPI so no chain drift occurs.
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutOddDriftForm"}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsFalse(lResponse.GetValue<Boolean>('restoreIncomplete'));
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          'Default [144, 192] check from 96 PPI must restore Tahoma -11 and odd coords without drift: ' +
+          lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(-11, lForm.Font.Height, 'Form Tahoma font height must restore to -11');
+        Assert.AreEqual(lOrigOwnFontHeight, lOwnFontLabel.Font.Height, 'Own-font height must restore exactly');
+        Assert.AreEqual(lOrigBtnBounds.Left, lOddButton.Left, 'OddButton Left must restore exactly');
+        Assert.AreEqual(lOrigBtnBounds.Width, lOddButton.Width, 'OddButton Width must restore exactly');
+      finally
+        lResponse.Free;
+      end;
+
+      // Down-then-up case: form at 144 PPI with odd coords checked at 96 PPI incurs unavoidable MulDiv drift,
+      // which must be detected and reported in drift.controls and drift.drifted.
+      lForm.ScaleForPPI(144);
+      lOddButton.SetBounds(7, 11, 83, 23);
+      lOwnFontLabel.Font.Height := -16;
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutOddDriftForm","ppis":[96]}'));
+      try
+        AssertOk(lResponse);
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsTrue(lDrift.GetValue<Boolean>('drifted'),
+          '144->96->144 rounding drift on odd coords / own font must set drift.drifted = True');
+        lCtrlDrifts := lDrift.GetValue<TJSONArray>('controls');
+        Assert.IsTrue(lCtrlDrifts.Count >= 1, 'Expected at least one per-control drift entry');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
+var
+  lForm: TBridgeLayoutCheckRaisingForm;
+  lFormEntry: TJSONObject;
+  lOrigBounds: TRect;
+  lOrigChildBounds: TRect;
+  lOrigPpi: Integer;
+  lResponse: TJSONObject;
+begin
+  lForm := TBridgeLayoutCheckRaisingForm.CreateNew(nil);
+  try
+    lForm.Visible := True;
+    lOrigPpi := lForm.PixelsPerInch;
+    lOrigBounds := lForm.BoundsRect;
+    lOrigChildBounds := lForm.ChildButton.BoundsRect;
+    lForm.RaiseOnNextResize := True;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutCheckRaisingForm","ppis":[192]}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(1, lForm.RaiseCount, 'OnResize should have raised once');
+        Assert.IsTrue(lResponse.GetValue<Boolean>('restoreIncomplete'),
+          'Top-level response must report restoreIncomplete when ScaleForPPI raises partway');
+        Assert.Contains(JsonText(lResponse, 'error'), 'Simulated resize failure');
+
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        Assert.IsTrue(lFormEntry.GetValue<Boolean>('restoreIncomplete'),
+          'Form entry must report restoreIncomplete');
+        Assert.Contains(JsonText(lFormEntry, 'error'), 'Simulated resize failure');
+
+        Assert.AreEqual(lOrigPpi, lForm.PixelsPerInch, 'Form PixelsPerInch must remain at original PPI');
+        Assert.AreEqual(lOrigBounds.Width, lForm.Width, 'Form width must be restored after partial scale');
+        Assert.AreEqual(lOrigChildBounds.Width, lForm.ChildButton.Width,
+          'Child control width must be restored back from partial 192 PPI scaling');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckSkipsOutsideInsideScrollingWinControl;
+var
+  i: Integer;
+  lBeyondBtn: TButton;
+  lEntry: TJSONObject;
+  lFindings: TJSONArray;
+  lForm: TForm;
+  lResponse: TJSONObject;
+  lScrollBox: TScrollBox;
+  lTopBtn: TButton;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'LayoutScrollBoxForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.ClientWidth := 300;
+    lForm.ClientHeight := 220;
+
+    lScrollBox := TScrollBox.Create(lForm);
+    lScrollBox.Parent := lForm;
+    lScrollBox.Name := 'ContentScrollBox';
+    lScrollBox.SetBounds(10, 10, 140, 100);
+
+    lTopBtn := TButton.Create(lForm);
+    lTopBtn.Parent := lScrollBox;
+    lTopBtn.Name := 'TopScrollBtn';
+    lTopBtn.Caption := 'Top';
+    lTopBtn.SetBounds(8, 8, 80, 24);
+
+    lBeyondBtn := TButton.Create(lForm);
+    lBeyondBtn.Parent := lScrollBox;
+    lBeyondBtn.Name := 'BeyondScrollBtn';
+    lBeyondBtn.Caption := 'Beyond';
+    lBeyondBtn.SetBounds(8, 160, 180, 24);
+
+    lForm.Visible := True;
+    lScrollBox.VertScrollBar.Position := 40;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutScrollBoxForm","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      lFindings := lResponse.GetValue<TJSONArray>('findings');
+      for i := 0 to Pred(lFindings.Count) do
+      begin
+        lEntry := lFindings.Items[i] as TJSONObject;
+        if JsonText(lEntry, 'kind') = 'OUTSIDE' then
+        begin
+          Assert.Fail('Unexpected OUTSIDE finding inside TScrollBox: ' + JsonText(lEntry, 'control'));
+        end;
+      end;
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRejectsAmbiguousFormName;
+var
+  lFormA: TForm;
+  lFormB: TForm;
+  lResponse: TJSONObject;
+begin
+  lFormA := TForm.CreateNew(nil);
+  lFormB := TForm.CreateNew(nil);
+  try
+    lFormA.Name := 'AmbiguousLayoutForm';
+    lFormB.Name := 'AmbiguousLayoutForm';
+    lFormA.Visible := True;
+    lFormB.Visible := True;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"AmbiguousLayoutForm","ppis":[]}'));
+    try
+      AssertFailure(lResponse, 'ambiguous_form');
+    finally
+      lResponse.Free;
+    end;
+  finally
     lFormB.Free;
     lFormA.Free;
   end;

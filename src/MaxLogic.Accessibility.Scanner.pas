@@ -2949,6 +2949,7 @@ var
   lNativeLabelSnapshot: TArray<TAccessibilityNativeLabelAssociation>;
   lOwnerOrder: TDictionary<TComponent, Integer>;
   lRoot: TAccessibilityScanNode;
+  lRootNode: IAccessibilityScanNode;
 begin
   if aForm = nil then
   begin
@@ -2957,6 +2958,8 @@ begin
 
   lRoot := TAccessibilityScanNode.Create(aForm, TAccessibilityText.Clean(aForm.Caption),
     TAccessibilityText.Clean(aForm.Hint), nil);
+  // Reference-count the root at once: if an adapter raises during the walk, this releases the partial tree.
+  lRootNode := lRoot;
   lCache := TRttiPropertyCache.Create;
   lNativeLabels := nil;
   lOwnerOrder := nil;
@@ -2980,7 +2983,7 @@ begin
     begin
       lNativeLabelSnapshot := lNativeLabels.ToArray;
     end;
-    Result := TAccessibilityScanTree.Create(lRoot, aRevision, lNativeLabelSnapshot); //PALOFF WARN53 scan tree owns the concrete root
+    Result := TAccessibilityScanTree.Create(lRootNode, aRevision, lNativeLabelSnapshot);
   finally
     lNativeLabels.Free;
     lOwnerOrder.Free;

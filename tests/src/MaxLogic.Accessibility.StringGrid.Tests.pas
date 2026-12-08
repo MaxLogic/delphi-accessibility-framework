@@ -1859,6 +1859,7 @@ var
   lRecorder: TGridScrollUiaRecorder;
   lRegistry: IAccessibilityAdapterRegistry;
   lTms: TAdvStringGrid;
+  lUnusedRegistry: IAccessibilityAdapterRegistry;
   lValue: OleVariant;
   lCanRead: Boolean;
 
@@ -1907,7 +1908,10 @@ begin
     begin
       lGrid.Options := lGrid.Options + [goRowSelect];
       lProbe.ChangeColumn := 2;
-      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(TAccessibilityAdapterRegistry.Create);
+      // The TMS adapter goes to a registry the form does not use. Hold it in a variable: a new object passed
+      // straight to a const interface parameter is never released.
+      lUnusedRegistry := TAccessibilityAdapterRegistry.Create;
+      TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lUnusedRegistry);
     end else begin
       TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters(lRegistry);
     end;

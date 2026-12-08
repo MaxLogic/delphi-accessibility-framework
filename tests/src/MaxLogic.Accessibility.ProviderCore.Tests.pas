@@ -102,6 +102,10 @@ uses
   MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
 
 type
+  // Simulates a failed allocation. EOutOfMemory is not used: the RTL never frees EHeapException objects that
+  // user code creates, so each raise would leak.
+  EControlledProviderFailure = class(Exception);
+
   IPropertyProbeProvider = interface
     ['{DE586BD4-2E94-4FD5-BC77-BECA33D52749}']
     function PropertyProbeCount: Integer;
@@ -415,7 +419,7 @@ begin
   Inc(fDisconnectCalls);
   if fDisconnectCalls = fRaiseOnDisconnectCall then
   begin
-    raise EOutOfMemory.Create('Controlled disconnect failure.');
+    raise EControlledProviderFailure.Create('Controlled disconnect failure.');
   end;
   Result := S_OK;
 end;
@@ -705,7 +709,7 @@ begin
   if fFailNextInsertion then
   begin
     fFailNextInsertion := False;
-    raise EOutOfMemory.Create('Controlled child insertion failure.');
+    raise EControlledProviderFailure.Create('Controlled child insertion failure.');
   end;
 end;
 
@@ -1002,7 +1006,7 @@ begin
   try
     lFailingParent.AddChild(lChild);
   except
-    on EOutOfMemory do
+    on EControlledProviderFailure do
     begin
       lInsertionFailed := True;
     end;
@@ -1051,7 +1055,7 @@ begin
     TBatchRemovalProviderNode((lParent as IAccessibilityProviderNodeInternal).ProviderObject).RemoveChildren(
       lFirstChild, lSecondChild);
   except
-    on EOutOfMemory do
+    on EControlledProviderFailure do
     begin
       lDisconnectFailed := True;
     end;

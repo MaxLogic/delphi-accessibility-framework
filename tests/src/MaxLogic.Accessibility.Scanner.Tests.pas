@@ -12,6 +12,9 @@ type
   public
     [Test]
     procedure AdapterRegistryResolvesNearestRegisteredClass;
+    // The per-test leak monitor fails if a raising adapter leaves the partially built scan tree alive.
+    [Test]
+    procedure ScanFormReleasesPartialTreeWhenAdapterRaises;
     [Test]
     [Category('Scanner,AdapterRegistrars')]
     procedure AdapterRegistrarsComposeExplicitRegistryInOrderWithoutDefaults;
@@ -87,6 +90,14 @@ type
     fAccessibleName: string;
   published
     property AccessibleName: string read fAccessibleName write fAccessibleName;
+  end;
+
+  EScanAdapterFailure = class(Exception);
+
+  // Fails the scan from inside the control walk, after the root and earlier nodes exist.
+  TRaisingAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
+  public
+    function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
   end;
 
   TNamedAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
@@ -172,6 +183,12 @@ procedure TNativeEditWrapper.CreateParams(var aParams: TCreateParams);
 begin
   inherited CreateParams(aParams);
   CreateSubClass(aParams, 'EDIT');
+end;
+
+function TRaisingAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
+  TAccessibilityControlInfo;
+begin
+  raise EScanAdapterFailure.Create('Synthetic adapter failure.');
 end;
 
 constructor TNamedAdapter.Create(const aName: string);
@@ -433,6 +450,33 @@ begin
     begin
       Result := lTicks;
     end;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.ScanFormReleasesPartialTreeWhenAdapterRaises;
+var
+  lButton: TButton;
+  lForm: TForm;
+  lPanel: TPanel;
+  lRegistry: IAccessibilityAdapterRegistry;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lPanel;
+    lRegistry := TAccessibilityAdapterRegistry.Create;
+    lRegistry.RegisterAdapter(TControl, TNamedAdapter.Create('control adapter'));
+    lRegistry.RegisterAdapter(TButton, TRaisingAdapter.Create);
+
+    Assert.WillRaise(
+      procedure
+      begin
+        TAccessibilityScanner.ScanForm(lForm, lRegistry);
+      end, EScanAdapterFailure);
+  finally
+    lForm.Free;
   end;
 end;
 

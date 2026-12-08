@@ -264,6 +264,7 @@ type
   TBridgeLayoutCheckRaisingForm = class(TForm)
   private
     fChildButton: TButton;
+    fPreGraphicControl: TShape;
     fRaisingControl: TBridgeRaisingResizeControl;
     fRaiseOnNextResize: Boolean;
     fRaiseCount: Integer;
@@ -271,6 +272,7 @@ type
   public
     constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
     property ChildButton: TButton read fChildButton;
+    property PreGraphicControl: TShape read fPreGraphicControl;
     property RaiseCount: Integer read fRaiseCount;
     property RaiseOnNextResize: Boolean read fRaiseOnNextResize write fRaiseOnNextResize;
   end;
@@ -6648,6 +6650,11 @@ begin
   fChildButton.Caption := 'OK';
   fChildButton.SetBounds(12, 16, 80, 24);
 
+  fPreGraphicControl := TShape.Create(Self);
+  fPreGraphicControl.Parent := Self;
+  fPreGraphicControl.Name := 'PreScaleShape';
+  fPreGraphicControl.SetBounds(7, 11, 53, 21);
+
   fRaisingControl := TBridgeRaisingResizeControl.Create(Self);
   fRaisingControl.Parent := Self;
   fRaisingControl.Name := 'RaisingResizeCtrl';
@@ -6758,11 +6765,17 @@ end;
 
 procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
 var
+  i: Integer;
+  lCtrlDrift: TJSONObject;
+  lCtrlDrifts: TJSONArray;
+  lDrift: TJSONObject;
   lForm: TBridgeLayoutCheckRaisingForm;
   lFormEntry: TJSONObject;
+  lFoundRaisingDrift: Boolean;
   lOrigBounds: TRect;
   lOrigChildBounds: TRect;
   lOrigPpi: Integer;
+  lOrigPreBounds: TRect;
   lResponse: TJSONObject;
 begin
   lForm := TBridgeLayoutCheckRaisingForm.CreateNew(nil);
@@ -6771,6 +6784,7 @@ begin
     lOrigPpi := lForm.PixelsPerInch;
     lOrigBounds := lForm.BoundsRect;
     lOrigChildBounds := lForm.ChildButton.BoundsRect;
+    lOrigPreBounds := lForm.PreGraphicControl.BoundsRect;
     lForm.RaiseOnNextResize := True;
 
     TAccessibilityAgentBridge.SetMutationEnabled(True);
@@ -6793,6 +6807,32 @@ begin
         Assert.AreEqual(lOrigBounds.Width, lForm.Width, 'Form width must be restored after partial scale');
         Assert.AreEqual(lOrigChildBounds.Width, lForm.ChildButton.Width,
           'Child control width must be restored back from partial 192 PPI scaling');
+
+        Assert.AreEqual(lOrigPreBounds.Left, lForm.PreGraphicControl.Left,
+          'Pre-raise graphic control Left must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Top, lForm.PreGraphicControl.Top,
+          'Pre-raise graphic control Top must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Width, lForm.PreGraphicControl.Width,
+          'Pre-raise graphic control Width must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Height, lForm.PreGraphicControl.Height,
+          'Pre-raise graphic control Height must be unwound back to original bounds');
+
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsTrue(lDrift.GetValue<Boolean>('drifted'),
+          'Raising control remains partially scaled and must be reported in drift');
+        lCtrlDrifts := lDrift.GetValue<TJSONArray>('controls');
+        lFoundRaisingDrift := False;
+        for i := 0 to Pred(lCtrlDrifts.Count) do
+        begin
+          lCtrlDrift := lCtrlDrifts.Items[i] as TJSONObject;
+          if JsonText(lCtrlDrift, 'control') = 'RaisingResizeCtrl' then
+          begin
+            lFoundRaisingDrift := True;
+            Break;
+          end;
+        end;
+        Assert.IsTrue(lFoundRaisingDrift,
+          'drift.controls must include RaisingResizeCtrl (stays scaled after partial unwind): ' + lDrift.ToJSON);
       finally
         lResponse.Free;
       end;
@@ -6811,6 +6851,7 @@ var
   lEntry: TJSONObject;
   lFindings: TJSONArray;
   lForm: TForm;
+  lFoundBeyondOutside: Boolean;
   lResponse: TJSONObject;
   lScrollBox: TScrollBox;
   lTopBtn: TButton;
@@ -6856,6 +6897,32 @@ begin
           Assert.Fail('Unexpected OUTSIDE finding inside TScrollBox: ' + JsonText(lEntry, 'control'));
         end;
       end;
+    finally
+      lResponse.Free;
+    end;
+
+    lScrollBox.AutoScroll := False;
+    lScrollBox.HorzScrollBar.Visible := False;
+    lScrollBox.VertScrollBar.Visible := False;
+    lScrollBox.VertScrollBar.Position := 0;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutScrollBoxForm","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      lFindings := lResponse.GetValue<TJSONArray>('findings');
+      lFoundBeyondOutside := False;
+      for i := 0 to Pred(lFindings.Count) do
+      begin
+        lEntry := lFindings.Items[i] as TJSONObject;
+        if (JsonText(lEntry, 'kind') = 'OUTSIDE') and (JsonText(lEntry, 'control') = 'BeyondScrollBtn') then
+        begin
+          lFoundBeyondOutside := True;
+          Break;
+        end;
+      end;
+      Assert.IsTrue(lFoundBeyondOutside,
+        'TScrollBox with AutoScroll=False and hidden scroll bars must report OUTSIDE for BeyondScrollBtn');
     finally
       lResponse.Free;
     end;

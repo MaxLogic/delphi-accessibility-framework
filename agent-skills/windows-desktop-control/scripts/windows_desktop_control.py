@@ -188,6 +188,30 @@ def configure_dpi_awareness() -> str:
     return _DPI_AWARENESS_MODE
 
 
+POWERSHELL_DPI_AWARENESS_PREAMBLE = """
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class MaxLogicDpiAwareness {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+}
+'@ -ErrorAction Stop
+    if (-not [MaxLogicDpiAwareness]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+        [void][MaxLogicDpiAwareness]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    }
+} catch {
+    # Older Windows builds without SetProcessDpiAwarenessContext fall back to system DPI awareness.
+    try { [void][MaxLogicDpiAwareness]::SetProcessDPIAware() } catch { <# Fallback unavailable; continue with host DPI context. #> }
+}
+""".strip()
+
+
 ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
 
@@ -2604,6 +2628,7 @@ def parse_dialog_button_id_from_automation_id(automation_id: str) -> int | None:
 
 def build_task_dialog_inspect_script(hwnd: int) -> str:
     return f"""
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
@@ -2651,6 +2676,7 @@ def build_task_dialog_invoke_script(hwnd: int, automation_id: str, caption: str)
     aid_json = json.dumps(automation_id)
     cap_json = json.dumps(caption)
     return f"""
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
@@ -2658,13 +2684,14 @@ if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
 $lWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $lTargetAid = ConvertFrom-Json '{aid_json.replace("'", "''")}'
 $lTargetCap = ConvertFrom-Json '{cap_json.replace("'", "''")}'
-$lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Button)
 $lMatches = @()
-foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
+foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {{
     $lCur = $lBtn.Current
     if ($lCur.IsOffscreen -or (-not $lCur.IsEnabled)) {{ continue }}
+    $lAid = [string]$lCur.AutomationId
+    $lCls = [string]$lCur.ClassName
+    $lIsBtn = ($lCur.ControlType -eq [System.Windows.Automation.ControlType]::Button) -or ($lCls -eq 'CCPushButton') -or ($lAid -match '^(?i)CommandButton_\\d+$')
+    if (-not $lIsBtn) {{ continue }}
     $lInTitleBar = $false
     $lAnc = $lWalker.GetParent($lBtn)
     while ($null -ne $lAnc -and $lAnc -ne $lRoot) {{
@@ -2675,7 +2702,7 @@ foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descenda
         $lAnc = $lWalker.GetParent($lAnc)
     }}
     if ($lInTitleBar) {{ continue }}
-    if (($lTargetAid -ne '') -and ([string]$lCur.AutomationId -eq $lTargetAid)) {{
+    if (($lTargetAid -ne '') -and ($lAid -eq $lTargetAid)) {{
         $lMatches += $lBtn
     }} elseif (($lTargetAid -eq '') -and ([string]$lCur.Name -eq $lTargetCap)) {{
         $lMatches += $lBtn
@@ -2848,17 +2875,22 @@ def inspect_native_dialog(hwnd: wintypes.HWND, pid: int, timeout_ms: int = 5000)
                     file_name_hwnd = hwnd_to_int(child)
 
     kind = "dialog"
+    uia_error: str | None = None
     if file_name_hwnd != 0:
         kind = "file-dialog"
         message_parts = []
     elif has_direct_ui:
         kind = "task-dialog"
-        uia_buttons, uia_message = inspect_task_dialog_uia(hwnd_to_int(hwnd), timeout_ms)
-        buttons = merge_task_dialog_buttons(buttons, uia_buttons)
-        if uia_message:
-            message_parts = [uia_message]
+        try:
+            uia_buttons, uia_message = inspect_task_dialog_uia(hwnd_to_int(hwnd), timeout_ms)
+        except Exception as exc:  # noqa: BLE001 - fall back to Win32 dialog info when UIA probe fails
+            uia_error = str(exc) or exc.__class__.__name__
+        else:
+            buttons = merge_task_dialog_buttons(buttons, uia_buttons)
+            if uia_message:
+                message_parts = [uia_message]
 
-    return {
+    result: dict[str, object] = {
         "hwnd": hwnd_to_int(hwnd),
         "pid": pid,
         "className": DIALOG_CLASS_NAME,
@@ -2869,6 +2901,9 @@ def inspect_native_dialog(hwnd: wintypes.HWND, pid: int, timeout_ms: int = 5000)
         "hasFileNameInput": file_name_hwnd != 0,
         "fileNameHwnd": file_name_hwnd,
     }
+    if uia_error is not None:
+        result["uiaError"] = uia_error
+    return result
 
 
 def list_native_dialogs(pid: int, timeout_ms: int = 5000) -> list[dict[str, object]]:
@@ -3587,6 +3622,7 @@ def build_uia_cache_map_script(
     focused_literal = "$true" if focused else "$false"
     return f"""
 $ErrorActionPreference = 'Stop'
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 $lHwnd = [Int64]{int(hwnd)}
 $lFocused = {focused_literal}

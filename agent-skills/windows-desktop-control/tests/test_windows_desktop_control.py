@@ -26,6 +26,19 @@ def load_helper_module():
 
 
 class WindowsDesktopControlTests(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self._load_real_helper_module = load_helper_module
+
+        def load_with_noop_dpi():
+            module = self._load_real_helper_module()
+            module.configure_dpi_awareness = lambda: "mocked"
+            return module
+
+        patcher = mock.patch.object(sys.modules[__name__], "load_helper_module", side_effect=load_with_noop_dpi)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_helper(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
@@ -4534,7 +4547,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertEqual(["dpi", "dispatch"], events)
 
     def test_configure_dpi_awareness_prefers_v2_and_falls_back_cleanly(self) -> None:
-        helper = load_helper_module()
+        helper = self._load_real_helper_module()
 
         # 1. Primary path: SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2), idempotent.
         v2_calls: list[object] = []
@@ -4740,6 +4753,110 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertEqual("file-dialog", dlg["kind"])
         self.assertEqual("", dlg["message"])
         self.assertEqual(["ok", "cancel"], [b["role"] for b in dlg["buttons"]])
+
+    def test_powershell_uia_scripts_enable_per_monitor_dpi_awareness_before_uia_calls(self) -> None:
+        helper = load_helper_module()
+        scripts = {
+            "uia-cache-map": helper.build_uia_cache_map_script(1234, False, 2, 20, "full"),
+            "task-dialog-inspect": helper.build_task_dialog_inspect_script(5001),
+            "task-dialog-invoke": helper.build_task_dialog_invoke_script(5001, "CommandButton_6", "Yes"),
+        }
+        for name, script in scripts.items():
+            with self.subTest(script=name):
+                self.assertIn("SetProcessDpiAwarenessContext", script)
+                self.assertIn("SetThreadDpiAwarenessContext", script)
+                self.assertIn("[IntPtr](-4)", script)
+                dpi_idx = script.index("SetProcessDpiAwarenessContext")
+                uia_idx = script.index("Add-Type -AssemblyName UIAutomationClient")
+                self.assertLess(dpi_idx, uia_idx)
+
+    def test_task_dialog_invoke_script_matches_ccpushbutton_and_commandbutton_like_inspect(self) -> None:
+        helper = load_helper_module()
+        invoke_script = helper.build_task_dialog_invoke_script(5001, "CommandButton_6", "Yes")
+        self.assertIn("[System.Windows.Automation.Condition]::TrueCondition", invoke_script)
+        self.assertIn("[System.Windows.Automation.ControlType]::Button", invoke_script)
+        self.assertIn("CCPushButton", invoke_script)
+        self.assertIn("CommandButton_", invoke_script)
+        self.assertNotIn("PropertyCondition(", invoke_script)
+
+    def test_inspect_native_dialog_falls_back_to_win32_and_reports_uia_error_on_uia_failure(self) -> None:
+        helper = load_helper_module()
+        classes = {
+            7001: "#32770",
+            7010: "DirectUIHWND",
+            7011: "Static",
+            7012: "Button",
+        }
+        texts = {
+            7001: "Confirm",
+            7011: "Proceed anyway?",
+            7012: "&OK",
+        }
+        children = {
+            7001: [helper.int_to_hwnd(7010), helper.int_to_hwnd(7011), helper.int_to_hwnd(7012)],
+        }
+
+        class FakeUser32:
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
+            def IsWindowEnabled(_hwnd):
+                return True
+
+            @staticmethod
+            def GetDlgCtrlID(_hwnd):
+                return 0
+
+            @staticmethod
+            def GetWindowLongW(_hwnd, _idx):
+                return 0  # BS_PUSHBUTTON
+
+            @staticmethod
+            def GetAncestor(_hwnd, _flag):
+                return 0
+
+        for exc in (
+            subprocess.TimeoutExpired(cmd="powershell", timeout=1.0),
+            RuntimeError("UIA probe crashed"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                clicked: list[int] = []
+                with (
+                    mock.patch.object(helper, "user32", FakeUser32()),
+                    mock.patch.object(helper, "enum_top_windows", return_value=[helper.int_to_hwnd(7001)]),
+                    mock.patch.object(helper, "get_window_pid_and_thread", return_value=(7171, 1)),
+                    mock.patch.object(helper, "get_class_name", side_effect=lambda h: classes.get(helper.hwnd_to_int(h), "")),
+                    mock.patch.object(helper, "get_window_text", side_effect=lambda h: texts.get(helper.hwnd_to_int(h), "")),
+                    mock.patch.object(helper, "hwnd_child_windows", side_effect=lambda h: children.get(helper.hwnd_to_int(h), [])),
+                    mock.patch.object(helper, "run_powershell_json", side_effect=exc),
+                    mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: clicked.append(h)),
+                    mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
+                ):
+                    out_list = StringIO()
+                    with redirect_stdout(out_list):
+                        rc_list = helper.main(["dialog-list", "--pid", "7171"])
+                    out_dismiss = StringIO()
+                    with redirect_stdout(out_dismiss):
+                        rc_dismiss = helper.main(["dialog-dismiss", "--pid", "7171", "--button", "OK"])
+
+                self.assertEqual(0, rc_list)
+                list_payload = json.loads(out_list.getvalue())
+                dlg = list_payload["dialogs"][0]
+                self.assertEqual("task-dialog", dlg["kind"])
+                self.assertEqual("Proceed anyway?", dlg["message"])
+                self.assertTrue(dlg["uiaError"])
+                self.assertEqual(1, len(dlg["buttons"]))
+                self.assertEqual(7012, dlg["buttons"][0]["hwnd"])
+                self.assertEqual("win32", dlg["buttons"][0]["source"])
+
+                self.assertEqual(0, rc_dismiss)
+                dismiss_payload = json.loads(out_dismiss.getvalue())
+                self.assertTrue(dismiss_payload["ok"])
+                self.assertEqual("BM_CLICK", dismiss_payload["method"])
+                self.assertTrue(dismiss_payload["dismissed"])
+                self.assertEqual([7012], clicked)
 
 
 if __name__ == "__main__":

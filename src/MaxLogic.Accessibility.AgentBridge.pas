@@ -12,14 +12,27 @@ uses
 type
   TAgentBridgeCommandHandler = reference to function(const aArgs: TJSONObject): TJSONValue;
 
+  TAgentBridgeGridSnapshot = record
+    Columns: TArray<string>;
+    CurrentRow: Integer;
+    HasMaskedCells: Boolean;
+    Rows: TArray<TArray<string>>;
+    TabText: string;
+  end;
+
+  TAgentBridgeGridReader = function(aControl: TObject; aIncludeMaskedText: Boolean;
+    out aSnapshot: TAgentBridgeGridSnapshot): Boolean;
+
   TAccessibilityAgentBridge = record
   public
     class function Execute(const aRequestJson: string): string; static;
     class function MutationEnabled: Boolean; static;
     class procedure RegisterCommand(const aName: string; const aDescription: string;
       const aHandler: TAgentBridgeCommandHandler); static;
+    class procedure RegisterGridReader(aReader: TAgentBridgeGridReader); static;
     class procedure SetMutationEnabled(aValue: Boolean); static;
     class function UnregisterCommand(const aName: string): Boolean; static;
+    class function UnregisterGridReader(aReader: TAgentBridgeGridReader): Boolean; static;
   end;
 
 {$IFDEF DEBUG}
@@ -252,6 +265,7 @@ type
 var
   gBridgeState: TAccessibilityAgentBridgeState;
   gCommandsLock: TObject;
+  gGridReaders: TList<TAgentBridgeGridReader>;
   gMutationEnabled: Boolean;
   gRegisteredCommands: TDictionary<string, TAgentBridgeRegisteredCommand>;
 
@@ -1432,7 +1446,7 @@ begin
     Exit(UIA_GroupControlTypeId);
   end;
 
-  if aControl is TStringGrid then
+  if aControl is TCustomGrid then
   begin
     Exit(UIA_DataGridControlTypeId);
   end;
@@ -2183,6 +2197,68 @@ begin
   end;
 end;
 
+function TryReadRegisteredGridSnapshot(aControl: TControl; aIncludeMaskedText: Boolean;
+  out aSnapshot: TAgentBridgeGridSnapshot): Boolean;
+var
+  i: Integer;
+  lReaders: TArray<TAgentBridgeGridReader>;
+begin
+  Result := False;
+  aSnapshot := Default(TAgentBridgeGridSnapshot);
+  if (aControl = nil) or (gCommandsLock = nil) then
+  begin
+    Exit;
+  end;
+
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if (gGridReaders = nil) or (gGridReaders.Count = 0) then
+    begin
+      Exit;
+    end;
+    lReaders := gGridReaders.ToArray;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+
+  for i := 0 to High(lReaders) do
+  begin
+    if Assigned(lReaders[i]) and lReaders[i](aControl, aIncludeMaskedText, aSnapshot) then
+    begin
+      Exit(True);
+    end;
+  end;
+end;
+
+procedure AddGridSnapshotToState(aState: TJSONObject; const aSnapshot: TAgentBridgeGridSnapshot);
+var
+  i: Integer;
+  j: Integer;
+  lColumns: TJSONArray;
+  lRowJson: TJSONArray;
+  lRows: TJSONArray;
+begin
+  lColumns := TJSONArray.Create;
+  for i := 0 to High(aSnapshot.Columns) do
+  begin
+    lColumns.Add(aSnapshot.Columns[i]);
+  end;
+  aState.AddPair('columns', lColumns);
+
+  lRows := TJSONArray.Create;
+  for i := 0 to High(aSnapshot.Rows) do
+  begin
+    lRowJson := TJSONArray.Create;
+    for j := 0 to High(aSnapshot.Rows[i]) do
+    begin
+      lRowJson.Add(aSnapshot.Rows[i][j]);
+    end;
+    lRows.AddElement(lRowJson);
+  end;
+  aState.AddPair('rows', lRows);
+  AddInt(aState, 'currentRow', aSnapshot.CurrentRow);
+end;
+
 procedure TAccessibilityAgentBridgeState.AddControlState(aJson: TJSONObject; aControl: TControl;
   const aTree: IAccessibilityScanTree; aRttiCache: TAgentBridgeRttiPropertyCache; aIncludeMaskedText: Boolean);
 var
@@ -2191,8 +2267,11 @@ var
   lCellIsPassword: Boolean;
   lGrid: TStringGrid;
   lGridRow: Integer;
+  lGridSnapshot: TAgentBridgeGridSnapshot;
+  lHasGridSnapshot: Boolean;
   lIsPassword: Boolean;
   lNode: IAccessibilityScanNode;
+  lStateValue: TJSONValue;
   lStoredCol: Integer;
   lValue: string;
 begin
@@ -2206,6 +2285,8 @@ begin
   lGrid := nil;
   lGridRow := 0;
   lStoredCol := 0;
+  lHasGridSnapshot := False;
+  lGridSnapshot := Default(TAgentBridgeGridSnapshot);
   if aControl is TStringGrid then
   begin
     lGrid := aControl as TStringGrid;
@@ -2221,6 +2302,10 @@ begin
         Exit;
       end;
     end;
+  end else if TryReadRegisteredGridSnapshot(aControl, aIncludeMaskedText, lGridSnapshot) then
+  begin
+    lHasGridSnapshot := True;
+    lCellIsPassword := lGridSnapshot.HasMaskedCells;
   end;
   if lIsPassword or lCellIsPassword or (aControl is TCustomEdit) then
   begin
@@ -2231,21 +2316,26 @@ begin
     lCaption := ReadStringProperty(aControl, 'Caption', aRttiCache);
   end;
   AddBridgeControlText(aJson, 'caption', lCaption, aControl, lIsPassword);
-  if lGrid <> nil then
+  if lHasGridSnapshot then
   begin
-    if (not lCellIsPassword or TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText)) and
-      (lStoredCol >= 0) and (lStoredCol < lGrid.ColCount) and (lGridRow >= 0) and (lGridRow < lGrid.RowCount) then
+    aJson.AddPair('value', lGridSnapshot.TabText);
+  end else begin
+    if lGrid <> nil then
     begin
-      lValue := lGrid.Cells[lStoredCol, lGridRow];
+      if (not lCellIsPassword or TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText)) and
+        (lStoredCol >= 0) and (lStoredCol < lGrid.ColCount) and (lGridRow >= 0) and (lGridRow < lGrid.RowCount) then
+      begin
+        lValue := lGrid.Cells[lStoredCol, lGridRow];
+      end;
+    end else if not lIsPassword then
+    begin
+      lValue := ReadStringProperty(aControl, 'Text', aRttiCache);
+    end else if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
+    begin
+      lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
     end;
-  end else if not lIsPassword then
-  begin
-    lValue := ReadStringProperty(aControl, 'Text', aRttiCache);
-  end else if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
-  begin
-    lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
+    AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword or lCellIsPassword, False, aIncludeMaskedText);
   end;
-  AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword or lCellIsPassword, False, aIncludeMaskedText);
   AddBridgeControlText(aJson, 'hint', TAccessibilityText.Clean(aControl.Hint), aControl, lIsPassword, True);
 
   AddBridgeControlText(aJson, 'accessibleName', lAccessibleName, aControl, lIsPassword, True);
@@ -2257,6 +2347,14 @@ begin
   end;
 
   AddNativeControlState(aJson, aControl, aRttiCache, lIsPassword);
+  if lHasGridSnapshot then
+  begin
+    lStateValue := aJson.GetValue('state');
+    if lStateValue is TJSONObject then
+    begin
+      AddGridSnapshotToState(TJSONObject(lStateValue), lGridSnapshot);
+    end;
+  end;
 end;
 
 function TAccessibilityAgentBridgeState.BuildControlAncestors(aControl: TControl): TJSONArray;
@@ -6120,6 +6218,28 @@ begin
   end;
 end;
 
+class procedure TAccessibilityAgentBridge.RegisterGridReader(aReader: TAgentBridgeGridReader);
+begin
+  if not Assigned(aReader) then
+  begin
+    raise EArgumentNilException.Create('Agent bridge grid reader must not be nil.');
+  end;
+
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if gGridReaders = nil then
+    begin
+      gGridReaders := TList<TAgentBridgeGridReader>.Create;
+    end;
+    if not gGridReaders.Contains(aReader) then
+    begin
+      gGridReaders.Add(aReader);
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
+
 class procedure TAccessibilityAgentBridge.SetMutationEnabled(aValue: Boolean);
 begin
   gMutationEnabled := aValue;
@@ -6150,6 +6270,26 @@ begin
   end;
 end;
 
+class function TAccessibilityAgentBridge.UnregisterGridReader(aReader: TAgentBridgeGridReader): Boolean;
+begin
+  Result := False;
+  if (not Assigned(aReader)) or (gCommandsLock = nil) then
+  begin
+    Exit;
+  end;
+
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if (gGridReaders <> nil) and gGridReaders.Contains(aReader) then
+    begin
+      gGridReaders.Remove(aReader);
+      Result := True;
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
+
 initialization
   gCaptureAdmissionLock := TObject.Create;
   gCommandsLock := TObject.Create;
@@ -6157,6 +6297,7 @@ initialization
 finalization
   gCaptureAdmission := nil;
   gCaptureAdmissionLock.Free;
+  FreeAndNil(gGridReaders);
   FreeAndNil(gRegisteredCommands);
   FreeAndNil(gCommandsLock);
   FreeAndNil(gBridgeState);

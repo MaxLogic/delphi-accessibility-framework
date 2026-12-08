@@ -209,6 +209,9 @@ type
     [Test]
     [Category('AgentBridge,A11Y230')]
     procedure FormLayoutCheckRespectsMutationGateWildcardAndValidation;
+    [Test]
+    [Category('AgentBridge,A11Y231')]
+    procedure DBGridControlInfoReadsVisibleBufferRowsWithoutScrolling;
   end;
 
 implementation
@@ -216,10 +219,12 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
   System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  Data.DB, Datasnap.DBClient, MidasLib,
   Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
+  Vcl.DBGrids, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
+  MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.DBGrid, MaxLogic.Accessibility.Diagnostics,
+  MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
 const
@@ -237,6 +242,14 @@ type
     procedure HandleFormResize(aSender: TObject);
   public
     constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+  end;
+
+  TBridgeDBGridScrollCounter = class
+  private
+    fScrollCount: Integer;
+  public
+    procedure HandleScroll(aDataSet: TDataSet);
+    property ScrollCount: Integer read fScrollCount write fScrollCount;
   end;
 
   TBridgePropertyTestForm = class(TForm)
@@ -6585,6 +6598,194 @@ begin
     lHiddenForm.Free;
     lFormB.Free;
     lFormA.Free;
+  end;
+end;
+
+procedure TBridgeDBGridScrollCounter.HandleScroll(aDataSet: TDataSet);
+begin
+  Inc(fScrollCount);
+end;
+
+function MaskCustomerFieldPolicy(aGrid: TCustomDBGrid; aColumn: TColumn; aField: TField): Boolean;
+begin
+  Result := (aField <> nil) and SameText(aField.FieldName, 'Name');
+end;
+
+procedure TAccessibilityAgentBridgeTests.DBGridControlInfoReadsVisibleBufferRowsWithoutScrolling;
+var
+  lCol: TColumn;
+  lColumns: TJSONArray;
+  lControl: TJSONObject;
+  lDataSet: TClientDataSet;
+  lDataSource: TDataSource;
+  lForm: TForm;
+  lGrid: TDBGrid;
+  lGridRef: string;
+  lMap: TJSONObject;
+  lResponse: TJSONObject;
+  lRow0: TJSONArray;
+  lRow1: TJSONArray;
+  lRow2: TJSONArray;
+  lRows: TJSONArray;
+  lScrollCounter: TBridgeDBGridScrollCounter;
+  lState: TJSONObject;
+  lValue: string;
+begin
+  lForm := TForm.CreateNew(nil);
+  lScrollCounter := TBridgeDBGridScrollCounter.Create;
+  try
+    lForm.Name := 'DBGridTestForm';
+    lForm.ClientWidth := 420;
+    lForm.ClientHeight := 260;
+
+    lDataSet := TClientDataSet.Create(lForm);
+    lDataSet.FieldDefs.Add('Id', ftInteger);
+    lDataSet.FieldDefs.Add('Name', ftString, 40);
+    lDataSet.FieldDefs.Add('Pin', ftString, 16);
+    lDataSet.CreateDataSet;
+    lDataSet.FieldByName('Pin').EditMask := '!9999;1;_';
+
+    lDataSet.AppendRecord([1, 'Alice', '1111']);
+    lDataSet.AppendRecord([2, 'Bob', '2222']);
+    lDataSet.AppendRecord([3, 'Cara', '3333']);
+    lDataSet.First;
+
+    lDataSource := TDataSource.Create(lForm);
+    lDataSource.DataSet := lDataSet;
+
+    lGrid := TDBGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Name := 'CustomersGrid';
+    lGrid.SetBounds(10, 10, 400, 220);
+    lGrid.DataSource := lDataSource;
+
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Id';
+    lCol.Title.Caption := 'ID';
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Name';
+    lCol.Title.Caption := 'Customer';
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Pin';
+    lCol.Title.Caption := 'PIN';
+
+    lForm.Visible := True;
+    lGrid.HandleNeeded;
+
+    lDataSet.RecNo := 2;
+    lDataSet.BeforeScroll := lScrollCounter.HandleScroll;
+    lDataSet.AfterScroll := lScrollCounter.HandleScroll;
+
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.map","target":"name","name":"DBGridTestForm","detail":"geometry"}'));
+    try
+      AssertOk(lMap);
+      lGridRef := ControlRefByName(lMap, 'CustomersGrid');
+      Assert.AreNotEqual('', lGridRef, 'CustomersGrid must be present in form.map');
+    finally
+      lMap.Free;
+    end;
+
+    // Default read: column titles, 3 visible rows, currentRow=1, Pin masked, zero dataset scrolling.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      Assert.AreEqual('DataGrid', JsonText(lControl, 'uiaControlType'));
+      Assert.IsTrue(lControl.GetValue<Boolean>('isPassword'), 'Grid with EditMask field must report isPassword');
+
+      lState := lControl.GetValue<TJSONObject>('state');
+      lColumns := lState.GetValue<TJSONArray>('columns');
+      Assert.AreEqual(3, lColumns.Count);
+      Assert.AreEqual('ID', lColumns.Items[0].Value);
+      Assert.AreEqual('Customer', lColumns.Items[1].Value);
+      Assert.AreEqual('PIN', lColumns.Items[2].Value);
+
+      lRows := lState.GetValue<TJSONArray>('rows');
+      Assert.AreEqual(3, lRows.Count);
+      lRow0 := lRows.Items[0] as TJSONArray;
+      lRow1 := lRows.Items[1] as TJSONArray;
+      lRow2 := lRows.Items[2] as TJSONArray;
+      Assert.AreEqual('1', lRow0.Items[0].Value);
+      Assert.AreEqual('Alice', lRow0.Items[1].Value);
+      Assert.AreEqual('', lRow0.Items[2].Value, 'Masked PIN column must be redacted by default');
+      Assert.AreEqual('2', lRow1.Items[0].Value);
+      Assert.AreEqual('Bob', lRow1.Items[1].Value);
+      Assert.AreEqual('', lRow1.Items[2].Value);
+      Assert.AreEqual('3', lRow2.Items[0].Value);
+      Assert.AreEqual('Cara', lRow2.Items[1].Value);
+      Assert.AreEqual('', lRow2.Items[2].Value);
+
+      Assert.AreEqual(1, JsonInt(lState, 'currentRow'));
+
+      lValue := JsonText(lControl, 'value');
+      Assert.IsTrue(lValue.StartsWith('ID'#9'Customer'#9'PIN'#10'1'#9'Alice'#9),
+        'Tab-separated value must start with titles and first row: ' + lValue);
+      Assert.IsFalse(lValue.Contains('1111'), 'Default value must not leak masked PIN');
+      Assert.IsFalse(lValue.Contains('2222'), 'Default value must not leak masked PIN');
+      Assert.IsFalse(lValue.Contains('3333'), 'Default value must not leak masked PIN');
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(2, lDataSet.RecNo, 'Reading DBGrid must not change dataset RecNo');
+    Assert.AreEqual(0, lScrollCounter.ScrollCount, 'Reading DBGrid must not scroll the dataset');
+
+    // Request-local includeMaskedText opt-in exposes masked PIN values.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '","includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      lState := lControl.GetValue<TJSONObject>('state');
+      lRows := lState.GetValue<TJSONArray>('rows');
+      Assert.AreEqual('1111', (lRows.Items[0] as TJSONArray).Items[2].Value);
+      Assert.AreEqual('2222', (lRows.Items[1] as TJSONArray).Items[2].Value);
+      Assert.AreEqual('3333', (lRows.Items[2] as TJSONArray).Items[2].Value);
+      Assert.IsTrue(JsonText(lControl, 'value').Contains('2222'));
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(2, lDataSet.RecNo);
+    Assert.AreEqual(0, lScrollCounter.ScrollCount);
+
+    // Host field mask policy also masks matching columns.
+    TAccessibilityDBGridBridge.RegisterFieldMaskPolicy(MaskCustomerFieldPolicy);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+      try
+        AssertOk(lResponse);
+        lControl := lResponse.GetValue<TJSONObject>('control');
+        lRows := lControl.GetValue<TJSONObject>('state').GetValue<TJSONArray>('rows');
+        Assert.AreEqual('', (lRows.Items[0] as TJSONArray).Items[1].Value,
+          'Host-marked protected column must be redacted');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityDBGridBridge.RegisterFieldMaskPolicy(nil);
+    end;
+
+    // Closed dataset returns empty rows and currentRow=-1 without error.
+    lDataSet.BeforeScroll := nil;
+    lDataSet.AfterScroll := nil;
+    lDataSet.Close;
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      lState := lControl.GetValue<TJSONObject>('state');
+      Assert.AreEqual(0, lState.GetValue<TJSONArray>('rows').Count);
+      Assert.AreEqual(-1, JsonInt(lState, 'currentRow'));
+      Assert.AreEqual('', JsonText(lControl, 'value'));
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lScrollCounter.Free;
+    lForm.Free;
   end;
 end;
 

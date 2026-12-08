@@ -109,7 +109,7 @@ workflow; do not silently substitute foreground input.
   consume the opener with `bridge-operation-status`. Do not use synchronous
   legacy `control.click` for modal openers.
 - Use narrow `bridge-control-info`/`bridge-controls-info` reads after mapping;
-  add `--include-accessibility` only when those properties are needed.
+  add `--include-accessibility` only when those properties are needed. When the host links `MaxLogic.Accessibility.AgentBridge.DBGrid`, `bridge-control-info` on a `TDBGrid` returns tab-separated visible titles/rows in `value` plus `state.columns`, `state.rows`, and `state.currentRow` without scrolling the dataset.
   `bridge-batch` reuses a connection but raw requests may mutate. Inspect each
   result before dependent actions; never parallelize actions on changing UI.
 

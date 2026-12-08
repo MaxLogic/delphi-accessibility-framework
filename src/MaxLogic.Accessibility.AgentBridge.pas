@@ -1051,12 +1051,23 @@ begin
       end;
     tkVariant:
       begin
-        lVarVal := GetVariantProp(aTargetObject, aPropInfo);
-        if VarIsNull(lVarVal) or VarIsEmpty(lVarVal) then
+        lIsMasked := (aTargetObject = aRootControl) and TAccessibilityEditProtection.IsMasked(aRootControl);
+        if lIsMasked and not TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
         begin
-          Result := TJSONNull.Create;
+          Result := TJSONString.Create(TAccessibilityEditProtection.ProtectText(aRootControl, '', True, False));
         end else begin
-          Result := TJSONString.Create(VarToStr(lVarVal));
+          lVarVal := GetVariantProp(aTargetObject, aPropInfo);
+          if VarIsNull(lVarVal) or VarIsEmpty(lVarVal) then
+          begin
+            Result := TJSONNull.Create;
+          end else begin
+            lStrVal := VarToStr(lVarVal);
+            if lIsMasked then
+            begin
+              lStrVal := TAccessibilityEditProtection.ProtectText(aRootControl, lStrVal, False, False);
+            end;
+            Result := TJSONString.Create(lStrVal);
+          end;
         end;
       end;
   else
@@ -1132,6 +1143,12 @@ begin
 
   aSetValue := StringToSet(aTypeInfo, lNormalized);
   Result := True;
+end;
+
+function IsProtectedMaskingPropertyName(const aName: string): Boolean;
+begin
+  Result := SameText(aName, 'PasswordChar') or SameText(aName, 'Password') or SameText(aName, 'IsPassword') or
+    SameText(aName, 'PasswordMode');
 end;
 
 function TryValidateAndParsePropertyValue(aPropInfo: PPropInfo; aValue: TJSONValue; out aOrdValue: Int64;
@@ -2850,7 +2867,7 @@ begin
       end;
     end;
 
-    lResponse := SuccessMutation('app.call', 'application-command');
+    lResponse := SuccessMutation('app.call', 'application-command', True);
     lResponse.AddPair('name', lName);
     if lResult = nil then
     begin
@@ -2911,6 +2928,7 @@ var
   lName: string;
   lNameValue: TJSONValue;
   lPropInfo: PPropInfo;
+  lPropValue: TJSONValue;
   lResponse: TJSONObject;
   lTargetObject: TObject;
 begin
@@ -2937,11 +2955,17 @@ begin
   end;
 
   lIncludeMaskedText := RequestIncludesMaskedText(aRequest);
-  lResponse := SuccessCommand('control.getProperty');
-  lResponse.AddPair('name', lName);
-  lResponse.AddPair('kind', PropertyKindName(lPropInfo));
-  lResponse.AddPair('value', ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText));
-  Result := lResponse;
+  lPropValue := ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText);
+  try
+    lResponse := SuccessCommand('control.getProperty');
+    lResponse.AddPair('name', lName);
+    lResponse.AddPair('kind', PropertyKindName(lPropInfo));
+    lResponse.AddPair('value', lPropValue);
+    lPropValue := nil;
+    Result := lResponse;
+  finally
+    lPropValue.Free;
+  end;
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteSetProperty(aRequest: TJSONObject): TJSONObject;
@@ -2955,6 +2979,7 @@ var
   lIncludeMaskedText: Boolean;
   lName: string;
   lNameValue: TJSONValue;
+  lNewValue: TJSONValue;
   lOldValue: TJSONValue;
   lOrdValue: Int64;
   lPropInfo: PPropInfo;
@@ -2996,6 +3021,12 @@ begin
     Exit(lResponse);
   end;
 
+  if TAccessibilityEditProtection.IsMasked(lControl) and IsProtectedMaskingPropertyName(string(lPropInfo.Name)) then
+  begin
+    Exit(Failure('masked_property_protected',
+      'Cannot modify masking property on a masked control: ' + string(lPropInfo.Name)));
+  end;
+
   if not TryValidateAndParsePropertyValue(lPropInfo, lValue, lOrdValue, lFloatValue, lStringValue,
     lErrorCode, lErrorMessage) then
   begin
@@ -3016,13 +3047,19 @@ begin
       end;
     end;
 
-    lResponse := SuccessMutation('control.setProperty', 'rtti-property-assignment');
-    lResponse.AddPair('name', lName);
-    lResponse.AddPair('kind', PropertyKindName(lPropInfo));
-    lResponse.AddPair('oldValue', lOldValue);
-    lOldValue := nil;
-    lResponse.AddPair('newValue', ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText));
-    Result := lResponse;
+    lNewValue := ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText);
+    try
+      lResponse := SuccessMutation('control.setProperty', 'rtti-property-assignment');
+      lResponse.AddPair('name', lName);
+      lResponse.AddPair('kind', PropertyKindName(lPropInfo));
+      lResponse.AddPair('oldValue', lOldValue);
+      lOldValue := nil;
+      lResponse.AddPair('newValue', lNewValue);
+      lNewValue := nil;
+      Result := lResponse;
+    finally
+      lNewValue.Free;
+    end;
   finally
     lOldValue.Free;
   end;

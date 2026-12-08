@@ -4178,6 +4178,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
             mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
         ):
             out = StringIO()
             with redirect_stdout(out):
@@ -4185,6 +4186,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertEqual(0, rc)
         payload = json.loads(out.getvalue())
         self.assertEqual("BM_CLICK", payload["method"])
+        self.assertTrue(payload["dismissed"])
         self.assertEqual([("bm_click", 2011)], actions)
 
         actions.clear()
@@ -4192,11 +4194,13 @@ class WindowsDesktopControlTests(unittest.TestCase):
             mock.patch.object(helper, "list_native_dialogs", return_value=[file_dialog]),
             mock.patch.object(helper, "set_dialog_file_name", side_effect=lambda h, name: actions.append(("set_file", h, name))),
             mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
         ):
             out = StringIO()
             with redirect_stdout(out):
                 rc = helper.main(["dialog-dismiss", "--pid", "77", "--file-name", r"C:\tmp\demo.txt", "--button", "ok"])
         self.assertEqual(0, rc)
+        self.assertTrue(json.loads(out.getvalue())["dismissed"])
         self.assertEqual([("set_file", 2021, r"C:\tmp\demo.txt"), ("bm_click", 2022)], actions)
 
         actions.clear()
@@ -4207,6 +4211,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
                 "invoke_task_dialog_button_uia",
                 side_effect=lambda h, btn, _t: actions.append(("uia_invoke", h, btn["automationId"])),
             ),
+            mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
         ):
             out = StringIO()
             with redirect_stdout(out):
@@ -4214,6 +4219,7 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertEqual(0, rc)
         payload = json.loads(out.getvalue())
         self.assertEqual("uia-invoke", payload["method"])
+        self.assertTrue(payload["dismissed"])
         self.assertEqual([("uia_invoke", 2003, "CommandButton_2")], actions)
 
         # Ambiguous button must fail without dispatching any action.
@@ -4239,6 +4245,82 @@ class WindowsDesktopControlTests(unittest.TestCase):
                 rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "ok"])
         self.assertNotEqual(0, rc)
         self.assertEqual([], actions)
+
+    def test_dialog_dismiss_verifies_handle_closure_and_reports_dismissed_flag(self) -> None:
+        helper = load_helper_module()
+        classic_dialog = {
+            "hwnd": 2101,
+            "pid": 77,
+            "className": "#32770",
+            "kind": "dialog",
+            "title": "Confirm",
+            "message": "Continue?",
+            "buttons": [
+                {"caption": "&OK", "cleanCaption": "OK", "id": 1, "role": "ok", "hwnd": 2111, "source": "win32", "automationId": "", "enabled": True},
+            ],
+            "hasFileNameInput": False,
+            "fileNameHwnd": 0,
+        }
+
+        open_states = iter([True, False])
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
+            mock.patch.object(helper, "click_classic_dialog_button"),
+            mock.patch.object(helper, "is_dialog_open", side_effect=lambda _h: next(open_states, False)),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "ok", "--timeout-ms", "200"])
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["dismissed"])
+
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
+            mock.patch.object(helper, "click_classic_dialog_button"),
+            mock.patch.object(helper, "is_dialog_open", return_value=True),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "ok", "--timeout-ms", "40"])
+        self.assertNotEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["dismissed"])
+
+    def test_task_dialog_uia_excludes_title_bar_close_button_and_keeps_command_button_8(self) -> None:
+        helper = load_helper_module()
+        inspect_script = helper.build_task_dialog_inspect_script(3001)
+        invoke_script = helper.build_task_dialog_invoke_script(3001, "CommandButton_8", "Close")
+        self.assertIn("ControlType]::TitleBar", inspect_script)
+        self.assertIn("ControlType]::TitleBar", invoke_script)
+        self.assertIsNone(helper.parse_dialog_button_id_from_automation_id("Close"))
+        self.assertEqual(8, helper.parse_dialog_button_id_from_automation_id("CommandButton_8"))
+
+        yes_no_tree = {
+            "buttons": [
+                {"caption": "Close", "automationId": "Close", "enabled": True},
+                {"caption": "Yes", "automationId": "CommandButton_6", "enabled": True},
+                {"caption": "No", "automationId": "CommandButton_7", "enabled": True},
+            ],
+            "texts": ["Proceed?"],
+        }
+        with mock.patch.object(helper, "run_powershell_json", return_value=yes_no_tree):
+            buttons, message = helper.inspect_task_dialog_uia(3001, 2000)
+        self.assertEqual("Proceed?", message)
+        self.assertEqual([(6, "yes", "Yes"), (7, "no", "No")], [(b["id"], b["role"], b["caption"]) for b in buttons])
+
+        close_btn_tree = {
+            "buttons": [
+                {"caption": "Close", "automationId": "Close", "enabled": True},
+                {"caption": "Close", "automationId": "CommandButton_8", "enabled": True},
+            ],
+            "texts": ["Done."],
+        }
+        with mock.patch.object(helper, "run_powershell_json", return_value=close_btn_tree):
+            buttons, _ = helper.inspect_task_dialog_uia(3001, 2000)
+        self.assertEqual([(8, "close", "CommandButton_8")], [(b["id"], b["role"], b["automationId"]) for b in buttons])
 
     def test_screenshot_control_resolves_via_bridge_and_crops_window_bitmap(self) -> None:
         helper = load_helper_module()

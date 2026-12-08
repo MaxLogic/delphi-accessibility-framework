@@ -190,6 +190,12 @@ type
     procedure SetPropertyValidatesAndMutatesPublishedProperties;
     [Test]
     [Category('AgentBridge,A11Y226')]
+    procedure SetPropertyRefusesMaskingPropertiesWhileControlIsMasked;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure PropertyAccessWithRaisingGetterDoesNotLeak;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
     procedure AppCommandsListCallHandleExceptionsAndLifecycle;
     [Test]
     [Category('AgentBridge,A11Y226')]
@@ -217,13 +223,37 @@ type
   TBridgePropertyTestForm = class(TForm)
   private
     fAgentGuide: string;
+    fBigCounter: Int64;
     fCheckClicks: Integer;
+    fRaiseOnGet: Boolean;
+    fRaisingText: string;
+    fRatio: Double;
     fReadOnlyTag: string;
+    function GetRaisingText: string;
+    procedure SetRaisingText(const aValue: string);
   published
     procedure ButtonClick(aSender: TObject);
     procedure CheckListClickCheck(aSender: TObject);
     property AgentGuide: string read fAgentGuide write fAgentGuide;
+    property BigCounter: Int64 read fBigCounter write fBigCounter;
+    property RaisingText: string read GetRaisingText write SetRaisingText;
+    property Ratio: Double read fRatio write fRatio;
     property ReadOnlyTag: string read fReadOnlyTag;
+  end;
+
+  TVariantPasswordWrapper = class(TCustomControl)
+  private
+    fEditValue: Variant;
+    fIsPassword: Boolean;
+    fPassword: Boolean;
+    fPasswordChar: Char;
+    fPasswordMode: Integer;
+  published
+    property EditValue: Variant read fEditValue write fEditValue;
+    property IsPassword: Boolean read fIsPassword write fIsPassword;
+    property Password: Boolean read fPassword write fPassword;
+    property PasswordChar: Char read fPasswordChar write fPasswordChar;
+    property PasswordMode: Integer read fPasswordMode write fPasswordMode;
   end;
 
   TBridgeCheckListWinEventSink = class(TInterfacedObject, IAccessibilityWinEventSink)
@@ -5310,6 +5340,24 @@ begin
   end;
 end;
 
+function TBridgePropertyTestForm.GetRaisingText: string;
+begin
+  if fRaiseOnGet then
+  begin
+    raise EInvalidOperation.Create('Simulated raising property getter.');
+  end;
+  Result := fRaisingText;
+end;
+
+procedure TBridgePropertyTestForm.SetRaisingText(const aValue: string);
+begin
+  fRaisingText := aValue;
+  if aValue = 'trip' then
+  begin
+    fRaiseOnGet := True;
+  end;
+end;
+
 constructor TBridgeCheckListWinEventSink.Create;
 begin
   inherited Create;
@@ -5508,6 +5556,8 @@ var
   lForm: TForm;
   lMap: TJSONObject;
   lResponse: TJSONObject;
+  lVariantRef: string;
+  lVariantWrapper: TVariantPasswordWrapper;
 begin
   lForm := TForm.CreateNew(nil);
   try
@@ -5518,9 +5568,16 @@ begin
     lEdit.PasswordChar := '*';
     lEdit.Text := 'TopSecret42';
 
+    lVariantWrapper := TVariantPasswordWrapper.Create(lForm);
+    lVariantWrapper.Parent := lForm;
+    lVariantWrapper.Name := 'edtVariantSecret';
+    lVariantWrapper.PasswordChar := '*';
+    lVariantWrapper.EditValue := 'VariantSecret99';
+
     lMap := MapForm(lForm);
     try
       lEditRef := ControlRefByName(lMap, 'edtSecret');
+      lVariantRef := ControlRefByName(lMap, 'edtVariantSecret');
     finally
       lMap.Free;
     end;
@@ -5547,6 +5604,33 @@ begin
     try
       AssertOk(lResponse);
       Assert.AreEqual('TopSecret42', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lControlInfo := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lVariantRef + '"}'));
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"MaskPropForm","controlName":"edtVariantSecret"},' +
+      '"name":"EditValue"}'));
+    try
+      AssertOk(lControlInfo);
+      AssertOk(lResponse);
+      Assert.AreEqual('variant', JsonText(lResponse, 'kind'));
+      Assert.AreEqual(JsonText(lControlInfo.GetValue<TJSONObject>('control'), 'value'),
+        JsonText(lResponse, 'value'));
+      Assert.IsFalse(Pos('VariantSecret99', lResponse.ToJSON) > 0, 'Masked Variant text must not leak without opt-in');
+    finally
+      lResponse.Free;
+      lControlInfo.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"MaskPropForm","controlName":"edtVariantSecret"},' +
+      '"name":"EditValue","includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('VariantSecret99', JsonText(lResponse, 'value'));
     finally
       lResponse.Free;
     end;
@@ -5713,6 +5797,147 @@ begin
       finally
         lResponse.Free;
       end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Enabled","value":false}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsFalse(lEdit.Enabled);
+        Assert.IsTrue(lResponse.GetValue<Boolean>('oldValue'));
+        Assert.IsFalse(lResponse.GetValue<Boolean>('newValue'));
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm"},"name":"Ratio","value":1.5}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(Double(1.5), lForm.Ratio, 1e-9);
+        Assert.AreEqual(Double(1.5), lResponse.GetValue<Double>('newValue'), 1e-9);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm"},"name":"BigCounter","value":5000000000}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(Int64(5000000000), lForm.BigCounter);
+        Assert.AreEqual(Int64(5000000000), lResponse.GetValue<Int64>('newValue'));
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.SetPropertyRefusesMaskingPropertiesWhileControlIsMasked;
+var
+  lEdit: TEdit;
+  lForm: TForm;
+  lResponse: TJSONObject;
+  lWrapper: TVariantPasswordWrapper;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'MaskWriteForm';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Name := 'edtSecret';
+    lEdit.PasswordChar := '*';
+    lEdit.Text := 'KeepHidden';
+
+    lWrapper := TVariantPasswordWrapper.Create(lForm);
+    lWrapper.Parent := lForm;
+    lWrapper.Name := 'edtWrapper';
+    lWrapper.Password := True;
+    lWrapper.IsPassword := True;
+    lWrapper.PasswordMode := 1;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"MaskWriteForm","controlName":"edtSecret"},' +
+        '"name":"PasswordChar","value":""}'));
+      try
+        AssertFailure(lResponse, 'masked_property_protected');
+        Assert.AreEqual('*', lEdit.PasswordChar);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"MaskWriteForm","controlName":"edtWrapper"},' +
+        '"name":"Password","value":false}'));
+      try
+        AssertFailure(lResponse, 'masked_property_protected');
+        Assert.IsTrue(lWrapper.Password);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"MaskWriteForm","controlName":"edtWrapper"},' +
+        '"name":"IsPassword","value":false}'));
+      try
+        AssertFailure(lResponse, 'masked_property_protected');
+        Assert.IsTrue(lWrapper.IsPassword);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"MaskWriteForm","controlName":"edtWrapper"},' +
+        '"name":"PasswordMode","value":0}'));
+      try
+        AssertFailure(lResponse, 'masked_property_protected');
+        Assert.AreEqual(1, lWrapper.PasswordMode);
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.PropertyAccessWithRaisingGetterDoesNotLeak;
+var
+  lForm: TBridgePropertyTestForm;
+  lResponse: TJSONObject;
+begin
+  lForm := TBridgePropertyTestForm.CreateNew(nil);
+  try
+    lForm.Name := 'RaisePropForm';
+    lForm.fRaiseOnGet := True;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"RaisePropForm"},"name":"RaisingText"}'));
+    try
+      AssertFailure(lResponse, 'exception');
+    finally
+      lResponse.Free;
+    end;
+
+    lForm.fRaiseOnGet := False;
+    lForm.fRaisingText := 'initial';
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"RaisePropForm"},"name":"RaisingText","value":"trip"}'));
+      try
+        AssertFailure(lResponse, 'exception');
+      finally
+        lResponse.Free;
+      end;
     finally
       TAccessibilityAgentBridge.SetMutationEnabled(False);
     end;
@@ -5785,6 +6010,7 @@ begin
         try
           AssertOk(lResponse);
           Assert.AreEqual('true', JsonText(lResponse, 'snapshotInvalidated'));
+          Assert.AreEqual('true', JsonText(lResponse, 'mayBlockSynchronously'));
           Assert.AreEqual('hi', lResponse.GetValue<TJSONObject>('result').GetValue<string>('echo'));
         finally
           lResponse.Free;

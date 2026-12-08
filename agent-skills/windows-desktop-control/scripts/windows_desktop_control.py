@@ -243,6 +243,8 @@ user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.IsWindowEnabled.argtypes = [wintypes.HWND]
@@ -2525,6 +2527,9 @@ def clean_mnemonic_caption(text: str) -> str:
     return "".join(result).strip()
 
 
+TASK_DIALOG_TITLEBAR_AUTOMATION_IDS = frozenset({"close", "minimize", "maximize", "system"})
+
+
 def parse_dialog_button_id_from_automation_id(automation_id: str) -> int | None:
     text = (automation_id or "").strip()
     if not text:
@@ -2535,8 +2540,6 @@ def parse_dialog_button_id_from_automation_id(automation_id: str) -> int | None:
         suffix = text.split("_", 1)[1]
         if suffix.isdigit():
             return int(suffix)
-    if text.lower() == "close":
-        return 8
     return None
 
 
@@ -2546,6 +2549,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
 if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
+$lWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
     [System.Windows.Automation.ControlType]::Button)
@@ -2556,6 +2560,16 @@ $lButtons = @()
 foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
     $lCur = $lBtn.Current
     if ($lCur.IsOffscreen) {{ continue }}
+    $lInTitleBar = $false
+    $lAnc = $lWalker.GetParent($lBtn)
+    while ($null -ne $lAnc -and $lAnc -ne $lRoot) {{
+        if ($lAnc.Current.ControlType -eq [System.Windows.Automation.ControlType]::TitleBar) {{
+            $lInTitleBar = $true
+            break
+        }}
+        $lAnc = $lWalker.GetParent($lAnc)
+    }}
+    if ($lInTitleBar) {{ continue }}
     $lButtons += [pscustomobject]@{{
         caption = [string]$lCur.Name
         automationId = [string]$lCur.AutomationId
@@ -2584,6 +2598,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
 if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
+$lWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $lTargetAid = ConvertFrom-Json '{aid_json.replace("'", "''")}'
 $lTargetCap = ConvertFrom-Json '{cap_json.replace("'", "''")}'
 $lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
@@ -2593,6 +2608,16 @@ $lMatches = @()
 foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
     $lCur = $lBtn.Current
     if ($lCur.IsOffscreen -or (-not $lCur.IsEnabled)) {{ continue }}
+    $lInTitleBar = $false
+    $lAnc = $lWalker.GetParent($lBtn)
+    while ($null -ne $lAnc -and $lAnc -ne $lRoot) {{
+        if ($lAnc.Current.ControlType -eq [System.Windows.Automation.ControlType]::TitleBar) {{
+            $lInTitleBar = $true
+            break
+        }}
+        $lAnc = $lWalker.GetParent($lAnc)
+    }}
+    if ($lInTitleBar) {{ continue }}
     if (($lTargetAid -ne '') -and ([string]$lCur.AutomationId -eq $lTargetAid)) {{
         $lMatches += $lBtn
     }} elseif (($lTargetAid -eq '') -and ([string]$lCur.Name -eq $lTargetCap)) {{
@@ -2619,8 +2644,12 @@ def inspect_task_dialog_uia(hwnd: int, timeout_ms: int = 5000) -> tuple[list[dic
     for item in raw_buttons:
         if not isinstance(item, dict):
             continue
+        if item.get("isTitleBar") is True:
+            continue
         caption = str(item.get("caption") or "")
         automation_id = str(item.get("automationId") or "")
+        if automation_id.strip().lower() in TASK_DIALOG_TITLEBAR_AUTOMATION_IDS:
+            continue
         ctrl_id = parse_dialog_button_id_from_automation_id(automation_id)
         buttons.append(
             {
@@ -2788,6 +2817,22 @@ def click_classic_dialog_button(button_hwnd: int) -> None:
         raise OSError(f"PostMessageW(BM_CLICK) failed: {ctypes.get_last_error()}")
 
 
+def is_dialog_open(hwnd: int) -> bool:
+    handle = int_to_hwnd(hwnd)
+    return bool(user32.IsWindow(handle)) and bool(user32.IsWindowVisible(handle))
+
+
+def wait_for_dialog_closed(hwnd: int, timeout_ms: int) -> bool:
+    deadline = time.monotonic() + (max(0, timeout_ms) / 1000.0)
+    while True:
+        if not is_dialog_open(hwnd):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
 def command_dialog_list(args: argparse.Namespace) -> int:
     try:
         dialogs = list_native_dialogs(int(args.pid), int(args.timeout_ms))
@@ -2877,16 +2922,32 @@ def command_dialog_dismiss(args: argparse.Namespace) -> int:
             click_classic_dialog_button(btn_hwnd)
             method = "BM_CLICK"
 
+        dialog_hwnd = int(dialog["hwnd"])
+        dismissed = wait_for_dialog_closed(dialog_hwnd, timeout_ms)
+        if not dismissed:
+            return fail(
+                f"Dialog {dialog_hwnd} did not close within {timeout_ms} ms after {method}.",
+                action="dialog-dismiss",
+                pid=int(args.pid),
+                hwnd=dialog_hwnd,
+                kind=dialog.get("kind"),
+                method=method,
+                button=matched_button,
+                fileNameSet=file_name is not None,
+                dismissed=False,
+            )
+
         print_json(
             {
                 "ok": True,
                 "action": "dialog-dismiss",
                 "pid": int(args.pid),
-                "hwnd": int(dialog["hwnd"]),
+                "hwnd": dialog_hwnd,
                 "kind": dialog.get("kind"),
                 "method": method,
                 "button": matched_button,
                 "fileNameSet": file_name is not None,
+                "dismissed": True,
             }
         )
         return 0

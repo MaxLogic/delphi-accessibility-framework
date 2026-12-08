@@ -103,10 +103,28 @@ type
 
   TLayoutCheckControlSnapshot = record
     Bounds: TRect;
+    ButtonHeight: Integer;
+    ButtonWidth: Integer;
     Control: TControl;
     FontHeight: Integer;
     HasOwnFont: Boolean;
+    HasPadding: Boolean;
+    IsToolBar: Boolean;
+    Margins: TRect;
+    Padding: TRect;
     Path: string;
+  end;
+
+  TLayoutCheckFormSnapshot = record
+    Bounds: TRect;
+    ConstraintsMaxHeight: Integer;
+    ConstraintsMaxWidth: Integer;
+    ConstraintsMinHeight: Integer;
+    ConstraintsMinWidth: Integer;
+    FontHeight: Integer;
+    Margins: TRect;
+    Padding: TRect;
+    ScaleFactor: Single;
   end;
 
   TAgentBridgeOperationStatus = (abosQueued, abosRunning, abosSucceeded, abosFailed);
@@ -3516,6 +3534,20 @@ begin
   end;
 end;
 
+function CaptureLayoutFormSnapshot(aForm: TCustomForm): TLayoutCheckFormSnapshot;
+begin
+  Result := Default(TLayoutCheckFormSnapshot);
+  Result.Bounds := aForm.BoundsRect;
+  Result.FontHeight := aForm.Font.Height;
+  Result.Margins := Rect(aForm.Margins.Left, aForm.Margins.Top, aForm.Margins.Right, aForm.Margins.Bottom);
+  Result.Padding := Rect(aForm.Padding.Left, aForm.Padding.Top, aForm.Padding.Right, aForm.Padding.Bottom);
+  Result.ConstraintsMinWidth := aForm.Constraints.MinWidth;
+  Result.ConstraintsMinHeight := aForm.Constraints.MinHeight;
+  Result.ConstraintsMaxWidth := aForm.Constraints.MaxWidth;
+  Result.ConstraintsMaxHeight := aForm.Constraints.MaxHeight;
+  Result.ScaleFactor := aForm.ScaleFactor;
+end;
+
 procedure CaptureLayoutControlSnapshots(aParent: TWinControl; const aParentPath: string;
   aSnapshots: TList<TLayoutCheckControlSnapshot>);
 var
@@ -3523,6 +3555,8 @@ var
   lChild: TControl;
   lChildPath: string;
   lEntry: TLayoutCheckControlSnapshot;
+  lToolBar: TToolBar;
+  lWinChild: TWinControl;
 begin
   for k := 0 to Pred(aParent.ControlCount) do
   begin
@@ -3532,16 +3566,236 @@ begin
     lEntry.Control := lChild;
     lEntry.Path := lChildPath;
     lEntry.Bounds := lChild.BoundsRect;
+    lEntry.Margins := Rect(lChild.Margins.Left, lChild.Margins.Top, lChild.Margins.Right, lChild.Margins.Bottom);
     lEntry.HasOwnFont := not TAgentBridgeControlAccess(lChild).ParentFont;
     if lEntry.HasOwnFont then
     begin
       lEntry.FontHeight := TAgentBridgeControlAccess(lChild).Font.Height;
+    end;
+    if lChild is TWinControl then
+    begin
+      lWinChild := TWinControl(lChild);
+      lEntry.HasPadding := True;
+      lEntry.Padding := Rect(lWinChild.Padding.Left, lWinChild.Padding.Top, lWinChild.Padding.Right,
+        lWinChild.Padding.Bottom);
+    end;
+    if lChild is TToolBar then
+    begin
+      lToolBar := TToolBar(lChild);
+      lEntry.IsToolBar := True;
+      lEntry.ButtonWidth := lToolBar.ButtonWidth;
+      lEntry.ButtonHeight := lToolBar.ButtonHeight;
     end;
     aSnapshots.Add(lEntry);
     if lChild is TWinControl then
     begin
       CaptureLayoutControlSnapshots(TWinControl(lChild), lChildPath, aSnapshots);
     end;
+  end;
+end;
+
+function HasLayoutSnapshotDrift(aForm: TCustomForm; const aFormSnapshot: TLayoutCheckFormSnapshot;
+  aSnapshots: TList<TLayoutCheckControlSnapshot>): Boolean;
+var
+  k: Integer;
+  lRect: TRect;
+  lSnapshot: TLayoutCheckControlSnapshot;
+  lToolBar: TToolBar;
+  lWinChild: TWinControl;
+begin
+  if (aForm.BoundsRect <> aFormSnapshot.Bounds) or (aForm.Font.Height <> aFormSnapshot.FontHeight) or
+    (aForm.Constraints.MinWidth <> aFormSnapshot.ConstraintsMinWidth) or
+    (aForm.Constraints.MinHeight <> aFormSnapshot.ConstraintsMinHeight) or
+    (aForm.Constraints.MaxWidth <> aFormSnapshot.ConstraintsMaxWidth) or
+    (aForm.Constraints.MaxHeight <> aFormSnapshot.ConstraintsMaxHeight) or
+    (Abs(aForm.ScaleFactor - aFormSnapshot.ScaleFactor) > 1e-6) then
+  begin
+    Exit(True);
+  end;
+  lRect := Rect(aForm.Margins.Left, aForm.Margins.Top, aForm.Margins.Right, aForm.Margins.Bottom);
+  if lRect <> aFormSnapshot.Margins then
+  begin
+    Exit(True);
+  end;
+  lRect := Rect(aForm.Padding.Left, aForm.Padding.Top, aForm.Padding.Right, aForm.Padding.Bottom);
+  if lRect <> aFormSnapshot.Padding then
+  begin
+    Exit(True);
+  end;
+
+  for k := 0 to Pred(aSnapshots.Count) do
+  begin
+    lSnapshot := aSnapshots[k];
+    if csDestroying in lSnapshot.Control.ComponentState then
+    begin
+      Continue;
+    end;
+    if lSnapshot.Control.BoundsRect <> lSnapshot.Bounds then
+    begin
+      Exit(True);
+    end;
+    if lSnapshot.HasOwnFont and (TAgentBridgeControlAccess(lSnapshot.Control).Font.Height <> lSnapshot.FontHeight) then
+    begin
+      Exit(True);
+    end;
+    lRect := Rect(lSnapshot.Control.Margins.Left, lSnapshot.Control.Margins.Top, lSnapshot.Control.Margins.Right,
+      lSnapshot.Control.Margins.Bottom);
+    if lRect <> lSnapshot.Margins then
+    begin
+      Exit(True);
+    end;
+    if lSnapshot.HasPadding and (lSnapshot.Control is TWinControl) then
+    begin
+      lWinChild := TWinControl(lSnapshot.Control);
+      lRect := Rect(lWinChild.Padding.Left, lWinChild.Padding.Top, lWinChild.Padding.Right, lWinChild.Padding.Bottom);
+      if lRect <> lSnapshot.Padding then
+      begin
+        Exit(True);
+      end;
+    end;
+    if lSnapshot.IsToolBar and (lSnapshot.Control is TToolBar) then
+    begin
+      lToolBar := TToolBar(lSnapshot.Control);
+      if (lToolBar.ButtonWidth <> lSnapshot.ButtonWidth) or (lToolBar.ButtonHeight <> lSnapshot.ButtonHeight) then
+      begin
+        Exit(True);
+      end;
+    end;
+  end;
+
+  Result := False;
+end;
+
+procedure RestoreLayoutFormState(aForm: TCustomForm; const aFormSnapshot: TLayoutCheckFormSnapshot);
+var
+  lRect: TRect;
+begin
+  lRect := Rect(aForm.Margins.Left, aForm.Margins.Top, aForm.Margins.Right, aForm.Margins.Bottom);
+  if lRect <> aFormSnapshot.Margins then
+  begin
+    aForm.Margins.SetBounds(aFormSnapshot.Margins.Left, aFormSnapshot.Margins.Top, aFormSnapshot.Margins.Right,
+      aFormSnapshot.Margins.Bottom);
+  end;
+  lRect := Rect(aForm.Padding.Left, aForm.Padding.Top, aForm.Padding.Right, aForm.Padding.Bottom);
+  if lRect <> aFormSnapshot.Padding then
+  begin
+    aForm.Padding.SetBounds(aFormSnapshot.Padding.Left, aFormSnapshot.Padding.Top, aFormSnapshot.Padding.Right,
+      aFormSnapshot.Padding.Bottom);
+  end;
+  if (aForm.Constraints.MinWidth <> aFormSnapshot.ConstraintsMinWidth) or
+    (aForm.Constraints.MinHeight <> aFormSnapshot.ConstraintsMinHeight) or
+    (aForm.Constraints.MaxWidth <> aFormSnapshot.ConstraintsMaxWidth) or
+    (aForm.Constraints.MaxHeight <> aFormSnapshot.ConstraintsMaxHeight) then
+  begin
+    aForm.Constraints.MinWidth := 0;
+    aForm.Constraints.MinHeight := 0;
+    aForm.Constraints.MaxWidth := aFormSnapshot.ConstraintsMaxWidth;
+    aForm.Constraints.MaxHeight := aFormSnapshot.ConstraintsMaxHeight;
+    aForm.Constraints.MinWidth := aFormSnapshot.ConstraintsMinWidth;
+    aForm.Constraints.MinHeight := aFormSnapshot.ConstraintsMinHeight;
+  end;
+  if Abs(aForm.ScaleFactor - aFormSnapshot.ScaleFactor) > 1e-6 then
+  begin
+    TAgentBridgeControlAccess(aForm).FScaleFactor := aFormSnapshot.ScaleFactor;
+  end;
+  if aForm.Font.Height <> aFormSnapshot.FontHeight then
+  begin
+    aForm.Font.Height := aFormSnapshot.FontHeight;
+  end;
+  if aForm.BoundsRect <> aFormSnapshot.Bounds then
+  begin
+    aForm.BoundsRect := aFormSnapshot.Bounds;
+  end;
+end;
+
+procedure RestoreLayoutSnapshot(aForm: TCustomForm; const aFormSnapshot: TLayoutCheckFormSnapshot;
+  aSnapshots: TList<TLayoutCheckControlSnapshot>);
+var
+  k: Integer;
+  lDisabledContainers: TList<TWinControl>;
+  lRect: TRect;
+  lSnapshot: TLayoutCheckControlSnapshot;
+  lToolBar: TToolBar;
+  lWinChild: TWinControl;
+begin
+  lDisabledContainers := TList<TWinControl>.Create;
+  try
+    aForm.DisableAlign;
+    lDisabledContainers.Add(aForm);
+    for k := 0 to Pred(aSnapshots.Count) do
+    begin
+      lSnapshot := aSnapshots[k];
+      if (not (csDestroying in lSnapshot.Control.ComponentState)) and (lSnapshot.Control is TWinControl) then
+      begin
+        lWinChild := TWinControl(lSnapshot.Control);
+        lWinChild.DisableAlign;
+        lDisabledContainers.Add(lWinChild);
+      end;
+    end;
+
+    try
+      RestoreLayoutFormState(aForm, aFormSnapshot);
+
+      for k := 0 to Pred(aSnapshots.Count) do
+      begin
+        lSnapshot := aSnapshots[k];
+        if csDestroying in lSnapshot.Control.ComponentState then
+        begin
+          Continue;
+        end;
+
+        lRect := Rect(lSnapshot.Control.Margins.Left, lSnapshot.Control.Margins.Top, lSnapshot.Control.Margins.Right,
+          lSnapshot.Control.Margins.Bottom);
+        if lRect <> lSnapshot.Margins then
+        begin
+          lSnapshot.Control.Margins.SetBounds(lSnapshot.Margins.Left, lSnapshot.Margins.Top, lSnapshot.Margins.Right,
+            lSnapshot.Margins.Bottom);
+        end;
+
+        if lSnapshot.HasPadding and (lSnapshot.Control is TWinControl) then
+        begin
+          lWinChild := TWinControl(lSnapshot.Control);
+          lRect := Rect(lWinChild.Padding.Left, lWinChild.Padding.Top, lWinChild.Padding.Right,
+            lWinChild.Padding.Bottom);
+          if lRect <> lSnapshot.Padding then
+          begin
+            lWinChild.Padding.SetBounds(lSnapshot.Padding.Left, lSnapshot.Padding.Top, lSnapshot.Padding.Right,
+              lSnapshot.Padding.Bottom);
+          end;
+        end;
+
+        if lSnapshot.IsToolBar and (lSnapshot.Control is TToolBar) then
+        begin
+          lToolBar := TToolBar(lSnapshot.Control);
+          if lToolBar.ButtonWidth <> lSnapshot.ButtonWidth then
+          begin
+            lToolBar.ButtonWidth := lSnapshot.ButtonWidth;
+          end;
+          if lToolBar.ButtonHeight <> lSnapshot.ButtonHeight then
+          begin
+            lToolBar.ButtonHeight := lSnapshot.ButtonHeight;
+          end;
+        end;
+
+        if lSnapshot.HasOwnFont and
+          (TAgentBridgeControlAccess(lSnapshot.Control).Font.Height <> lSnapshot.FontHeight) then
+        begin
+          TAgentBridgeControlAccess(lSnapshot.Control).Font.Height := lSnapshot.FontHeight;
+        end;
+
+        if lSnapshot.Control.BoundsRect <> lSnapshot.Bounds then
+        begin
+          lSnapshot.Control.BoundsRect := lSnapshot.Bounds;
+        end;
+      end;
+    finally
+      for k := Pred(lDisabledContainers.Count) downto 0 do
+      begin
+        lDisabledContainers[k].EnableAlign;
+      end;
+    end;
+  finally
+    lDisabledContainers.Free;
   end;
 end;
 
@@ -3724,6 +3978,7 @@ var
   lNeedsMutation: Boolean;
   lOriginalBounds: TRect;
   lOriginalFormFontHeight: Integer;
+  lOriginalFormSnapshot: TLayoutCheckFormSnapshot;
   lOriginalPpi: Integer;
   lPpi: Integer;
   lPpis: TArray<Integer>;
@@ -3832,8 +4087,9 @@ begin
       begin
         lForm := lForms[i];
         lOriginalPpi := lForm.PixelsPerInch;
-        lOriginalBounds := lForm.BoundsRect;
-        lOriginalFormFontHeight := lForm.Font.Height;
+        lOriginalFormSnapshot := CaptureLayoutFormSnapshot(lForm);
+        lOriginalBounds := lOriginalFormSnapshot.Bounds;
+        lOriginalFormFontHeight := lOriginalFormSnapshot.FontHeight;
         lFormPath := lForm.Name;
         if lFormPath = '' then
         begin
@@ -3884,13 +4140,16 @@ begin
                     begin
                       lForm.ScaleForPPI(lOriginalPpi);
                       lForm.Realign;
+                      if HasLayoutSnapshotDrift(lForm, lOriginalFormSnapshot, lControlSnapshots) then
+                      begin
+                        RestoreLayoutSnapshot(lForm, lOriginalFormSnapshot, lControlSnapshots);
+                      end;
                     end else if not lScaleSucceeded then
                     begin
                       // ScaleForPPI raised before updating FPixelsPerInch; child controls and bounds
                       // may already be partially scaled, so unwind what VCL allows and flag restoreIncomplete.
                       TAgentBridgeWinControlAccess(lForm).ScaleControlsForDpi(lOriginalPpi);
-                      lForm.BoundsRect := lOriginalBounds;
-                      lForm.Font.Height := lOriginalFormFontHeight;
+                      RestoreLayoutFormState(lForm, lOriginalFormSnapshot);
                       lForm.Realign;
                       lRestoreIncomplete := True;
                     end;

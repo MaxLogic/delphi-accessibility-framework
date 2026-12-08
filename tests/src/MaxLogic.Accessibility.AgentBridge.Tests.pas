@@ -214,6 +214,9 @@ type
     procedure FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
     [Test]
     [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresHighDpi192FormExactlyAfterDefaultRoundTrip;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
     procedure FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
     [Test]
     [Category('AgentBridge,A11Y230')]
@@ -6674,7 +6677,6 @@ end;
 
 procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
 var
-  lCtrlDrifts: TJSONArray;
   lDrift: TJSONObject;
   lForm: TForm;
   lFormEntry: TJSONObject;
@@ -6737,21 +6739,150 @@ begin
         lResponse.Free;
       end;
 
-      // Down-then-up case: form at 144 PPI with odd coords checked at 96 PPI incurs unavoidable MulDiv drift,
-      // which must be detected and reported in drift.controls and drift.drifted.
+      // Down-then-up case: form at 144 PPI with odd coords checked at 96 PPI must restore snapshot exactly.
       lForm.ScaleForPPI(144);
       lOddButton.SetBounds(7, 11, 83, 23);
       lOwnFontLabel.Font.Height := -16;
+      lOrigBtnBounds := lOddButton.BoundsRect;
+      lOrigOwnFontHeight := lOwnFontLabel.Font.Height;
       lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
         '{"cmd":"form.layoutCheck","form":"LayoutOddDriftForm","ppis":[96]}'));
       try
         AssertOk(lResponse);
         lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
         lDrift := lFormEntry.GetValue<TJSONObject>('drift');
-        Assert.IsTrue(lDrift.GetValue<Boolean>('drifted'),
-          '144->96->144 rounding drift on odd coords / own font must set drift.drifted = True');
-        lCtrlDrifts := lDrift.GetValue<TJSONArray>('controls');
-        Assert.IsTrue(lCtrlDrifts.Count >= 1, 'Expected at least one per-control drift entry');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          '144->96->144 round trip must restore snapshot exactly with drift.drifted = False: ' + lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(lOrigBtnBounds.Left, lOddButton.Left, 'OddButton Left must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Top, lOddButton.Top, 'OddButton Top must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Width, lOddButton.Width, 'OddButton Width must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Height, lOddButton.Height, 'OddButton Height must restore after 144->96->144');
+        Assert.AreEqual(lOrigOwnFontHeight, lOwnFontLabel.Font.Height,
+          'Own-font height must restore after 144->96->144');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresHighDpi192FormExactlyAfterDefaultRoundTrip;
+var
+  lChildBtn: TButton;
+  lDrift: TJSONObject;
+  lForm: TForm;
+  lFormEntry: TJSONObject;
+  lOwnFontLabel: TLabel;
+  lOrigChildBounds: TRect;
+  lOrigFormBounds: TRect;
+  lOrigFormFontHeight: Integer;
+  lOrigFormMarginLeft: Integer;
+  lOrigLabelBounds: TRect;
+  lOrigLabelFontHeight: Integer;
+  lOrigPanelBounds: TRect;
+  lOrigTitleBounds: TRect;
+  lPanel: TPanel;
+  lResponse: TJSONObject;
+  lTitleLabel: TLabel;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'Layout192RestoreForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.Font.Name := 'Tahoma';
+    lForm.Font.Height := -11;
+    lForm.ClientWidth := 320;
+    lForm.ClientHeight := 210;
+    lForm.Margins.SetBounds(3, 5, 7, 9);
+
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Name := 'OddPanel';
+    lPanel.Align := alTop;
+    lPanel.Height := 51;
+
+    lTitleLabel := TLabel.Create(lForm);
+    lTitleLabel.Parent := lPanel;
+    lTitleLabel.Name := 'AlignedTitleLbl';
+    lTitleLabel.Align := alLeft;
+    lTitleLabel.AutoSize := True;
+    lTitleLabel.Caption := 'Command Bar Title';
+
+    lChildBtn := TButton.Create(lForm);
+    lChildBtn.Parent := lForm;
+    lChildBtn.Name := 'Odd192Btn';
+    lChildBtn.Caption := 'Apply';
+    lChildBtn.Anchors := [akRight, akBottom];
+    lChildBtn.SetBounds(17, 73, 91, 27);
+
+    lOwnFontLabel := TLabel.Create(lForm);
+    lOwnFontLabel.Parent := lForm;
+    lOwnFontLabel.Name := 'OwnFont192Lbl';
+    lOwnFontLabel.AutoSize := False;
+    lOwnFontLabel.ParentFont := False;
+    lOwnFontLabel.Font.Name := 'Tahoma';
+    lOwnFontLabel.Font.Height := -11;
+    lOwnFontLabel.Caption := 'Custom Font Label';
+    lOwnFontLabel.SetBounds(13, 115, 137, 21);
+
+    lForm.Visible := True;
+    lForm.ScaleForPPI(192);
+    // Apply odd bounds at 192 PPI so 192->144->192 would otherwise suffer MulDiv rounding drift.
+    lChildBtn.SetBounds(17, 139, 173, 53);
+    lOwnFontLabel.SetBounds(13, 219, 271, 41);
+
+    lOrigFormBounds := lForm.BoundsRect;
+    lOrigFormFontHeight := lForm.Font.Height;
+    lOrigFormMarginLeft := lForm.Margins.Left;
+    lOrigPanelBounds := lPanel.BoundsRect;
+    lOrigTitleBounds := lTitleLabel.BoundsRect;
+    lOrigChildBounds := lChildBtn.BoundsRect;
+    lOrigLabelBounds := lOwnFontLabel.BoundsRect;
+    lOrigLabelFontHeight := lOwnFontLabel.Font.Height;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"Layout192RestoreForm"}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsFalse(lResponse.GetValue<Boolean>('restoreIncomplete'));
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          '192->144->192 default round trip must restore snapshot with drift.drifted = False: ' + lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(192, lForm.PixelsPerInch, 'Form PPI must restore to 192');
+        Assert.AreEqual(lOrigFormFontHeight, lForm.Font.Height, 'Form Tahoma Font.Height must restore exactly');
+        Assert.AreEqual(lOrigFormBounds.Width, lForm.Width, 'Form Width must restore exactly');
+        Assert.AreEqual(lOrigFormBounds.Height, lForm.Height, 'Form Height must restore exactly');
+        Assert.AreEqual(lOrigFormMarginLeft, Integer(lForm.Margins.Left), 'Form Margins.Left must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Left, lPanel.Left, 'Panel Left must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Top, lPanel.Top, 'Panel Top must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Width, lPanel.Width, 'Panel Width must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Height, lPanel.Height, 'Panel Height must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Left, lTitleLabel.Left, 'AlignedTitleLbl Left must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Top, lTitleLabel.Top, 'AlignedTitleLbl Top must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Width, lTitleLabel.Width, 'AlignedTitleLbl Width must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Height, lTitleLabel.Height, 'AlignedTitleLbl Height must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Left, lChildBtn.Left, 'Odd192Btn Left must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Top, lChildBtn.Top, 'Odd192Btn Top must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Width, lChildBtn.Width, 'Odd192Btn Width must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Height, lChildBtn.Height, 'Odd192Btn Height must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Left, lOwnFontLabel.Left, 'OwnFont192Lbl Left must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Top, lOwnFontLabel.Top, 'OwnFont192Lbl Top must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Width, lOwnFontLabel.Width, 'OwnFont192Lbl Width must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Height, lOwnFontLabel.Height, 'OwnFont192Lbl Height must restore exactly');
+        Assert.AreEqual(lOrigLabelFontHeight, lOwnFontLabel.Font.Height,
+          'OwnFont192Lbl Font.Height must restore exactly');
       finally
         lResponse.Free;
       end;

@@ -223,12 +223,40 @@ begin
   end;
 end;
 
+function AllocatedBytes: Int64;
+var
+  lSmallBlock: TSmallBlockTypeState;
+  lState: TMemoryManagerState;
+begin
+  {$WARN SYMBOL_PLATFORM OFF}
+  GetMemoryManagerState(lState);
+  {$WARN SYMBOL_PLATFORM ON}
+  Result := Int64(lState.TotalAllocatedMediumBlockSize) + Int64(lState.TotalAllocatedLargeBlockSize);
+  for lSmallBlock in lState.SmallBlockTypeStates do
+  begin
+    Result := Result + Int64(lSmallBlock.UseableBlockSize) * Int64(lSmallBlock.AllocatedBlockCount);
+  end;
+end;
+
+procedure CheckGridWithoutLeak(aEditor: TEditorType);
+var
+  lBefore: Int64;
+  lLeaked: Int64;
+begin
+  lBefore := AllocatedBytes;
+  CheckGridWithoutTmsAdapter(aEditor);
+  lLeaked := AllocatedBytes - lBefore;
+  Check(lLeaked = 0, Format('Editor %d leaked %d bytes.', [Ord(aEditor), lLeaked]));
+end;
+
 begin
   CoInitialize(nil);
   try
     try
+      // Warm-up: the first pass creates one-time caches and singletons outside the measured passes.
       CheckGridWithoutTmsAdapter(edNormal);
-      CheckGridWithoutTmsAdapter(edPassword);
+      CheckGridWithoutLeak(edNormal);
+      CheckGridWithoutLeak(edPassword);
       Writeln('NO_TMS_ADAPTER_RESULT tests=2 passed=2');
     except
       on lException: Exception do

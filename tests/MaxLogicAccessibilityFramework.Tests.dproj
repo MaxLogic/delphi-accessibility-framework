@@ -86,6 +86,8 @@
     <DCCReference Include="src\MaxLogic.Accessibility.AgentBridge.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.HintNotificationListener.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.Hints.Tests.pas"/>
+    <DCCReference Include="src\MaxLogic.Accessibility.LeakMonitor.pas"/>
+    <DCCReference Include="src\MaxLogic.Accessibility.LeakMonitor.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.AdvStringGrid.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.Diagnostics.Tests.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.Documentation.Tests.pas"/>

@@ -16,6 +16,8 @@ uses
   MaxLogic.Accessibility.Documentation.Tests in 'src\MaxLogic.Accessibility.Documentation.Tests.pas',
   MaxLogic.Accessibility.HintNotificationListener in 'src\MaxLogic.Accessibility.HintNotificationListener.pas',
   MaxLogic.Accessibility.Hints.Tests in 'src\MaxLogic.Accessibility.Hints.Tests.pas',
+  MaxLogic.Accessibility.LeakMonitor in 'src\MaxLogic.Accessibility.LeakMonitor.pas',
+  MaxLogic.Accessibility.LeakMonitor.Tests in 'src\MaxLogic.Accessibility.LeakMonitor.Tests.pas',
   MaxLogic.Accessibility.Manager.Tests in 'src\MaxLogic.Accessibility.Manager.Tests.pas',
   MaxLogic.Accessibility.Msaa.Tests in 'src\MaxLogic.Accessibility.Msaa.Tests.pas',
   MaxLogic.Accessibility.ProviderConstruction.Tests in 'src\MaxLogic.Accessibility.ProviderConstruction.Tests.pas',
@@ -52,6 +54,7 @@ begin
       Exit;
     end;
     TDUnitX.CheckCommandLine;
+    TAccessibilityLeakMonitor.Register;
 
     lRunner := TDUnitX.CreateRunner;
     lRunner.UseRTTI := True;

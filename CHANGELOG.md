@@ -4,6 +4,7 @@
 
 ### Fixed
 - `TAccessibilityScreenReaderDetector.Detect` and `IsLikelyActive` no longer leak the Windows probe object on each call.
+- Agent bridge `form.map`, `provider.map`, `control.info` and `controls.info` free their partially built response when an application property getter raises.
 
 ## 2026-12-08
 

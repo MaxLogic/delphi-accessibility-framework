@@ -1651,148 +1651,154 @@ var
 begin
   Inc(aNodeCount);
   Result := TJSONObject.Create;
-  AddInt(Result, 'depth', aDepth);
+  try
+    AddInt(Result, 'depth', aDepth);
 
-  Supports(aProvider, IAccessibilityProviderDirectAccess, lDirectAccess);
-  Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess);
-  if aDetail = abmdFull then
-  begin
-    Supports(aProvider, IAccessibilityVclControlProviderInfo, lVclInfo);
-  end;
-
-  if TryProviderBoundingRectangle(aProvider, lGeometryAccess, lRect) then
-  begin
-    Result.AddPair('screenRect', UiaRectJson(lRect));
-  end else begin
-    Result.AddPair('screenRect', RectJson(Rect(0, 0, 0, 0)));
-  end;
-
-  if TryProviderIntegerProperty(aProvider, lDirectAccess, UIA_ControlTypePropertyId, lControlTypeId) then
-  begin
-    AddInt(Result, 'uiaControlTypeId', lControlTypeId);
-    Result.AddPair('uiaControlType', NativeUiaControlTypeName(lControlTypeId));
-  end else begin
-    AddInt(Result, 'uiaControlTypeId', UIA_CustomControlTypeId);
-    Result.AddPair('uiaControlType', NativeUiaControlTypeName(UIA_CustomControlTypeId));
-  end;
-
-  if TryProviderNativeWindowHandle(lDirectAccess, lHwnd) then
-  begin
-    AddUInt(Result, 'handle', UInt64(NativeUInt(lHwnd))); //PALOFF WARN63 explicit handle-width conversion
-  end else begin
-    AddUInt(Result, 'handle', 0);
-  end;
-
-  if aDetail = abmdFull then
-  begin
-    // A grid description can change the cell policy. Read the Name before sampling that policy.
-    TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lName);
-    lControl := nil;
-    if lVclInfo <> nil then
+    Supports(aProvider, IAccessibilityProviderDirectAccess, lDirectAccess);
+    Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess);
+    if aDetail = abmdFull then
     begin
-      lControl := lVclInfo.Control;
+      Supports(aProvider, IAccessibilityVclControlProviderInfo, lVclInfo);
     end;
-    lIsPassword := Supports(aProvider, IAccessibilityGridCellText, lGridCell) and lGridCell.HasMaskedCellValue;
-    if not lIsPassword then
+
+    if TryProviderBoundingRectangle(aProvider, lGeometryAccess, lRect) then
     begin
-      lGridCell := nil;
-      lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
-    end;
-    if lGridCell <> nil then
-    begin
-      AddBridgeControlText(Result, 'name', lName, nil, lIsPassword);
+      Result.AddPair('screenRect', UiaRectJson(lRect));
     end else begin
-      AddBridgeControlText(Result, 'name', lName, lControl, lIsPassword, True);
+      Result.AddPair('screenRect', RectJson(Rect(0, 0, 0, 0)));
     end;
 
-    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_AutomationIdPropertyId, lText) then
+    if TryProviderIntegerProperty(aProvider, lDirectAccess, UIA_ControlTypePropertyId, lControlTypeId) then
     begin
-      Result.AddPair('automationId', lText);
+      AddInt(Result, 'uiaControlTypeId', lControlTypeId);
+      Result.AddPair('uiaControlType', NativeUiaControlTypeName(lControlTypeId));
     end else begin
-      Result.AddPair('automationId', '');
+      AddInt(Result, 'uiaControlTypeId', UIA_CustomControlTypeId);
+      Result.AddPair('uiaControlType', NativeUiaControlTypeName(UIA_CustomControlTypeId));
     end;
 
-    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_ClassNamePropertyId, lText) then
+    if TryProviderNativeWindowHandle(lDirectAccess, lHwnd) then
     begin
-      Result.AddPair('className', lText);
+      AddUInt(Result, 'handle', UInt64(NativeUInt(lHwnd))); //PALOFF WARN63 explicit handle-width conversion
     end else begin
-      Result.AddPair('className', '');
+      AddUInt(Result, 'handle', 0);
     end;
 
-    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_FrameworkIdPropertyId, lText) then
+    if aDetail = abmdFull then
     begin
-      Result.AddPair('frameworkId', lText);
-    end else begin
-      Result.AddPair('frameworkId', '');
-    end;
-
-    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_HelpTextPropertyId, lText) then
-    begin
-      AddBridgeControlText(Result, 'helpText', lText, lControl, lIsPassword, True);
-    end else begin
-      Result.AddPair('helpText', '');
-    end;
-
-    if lIsPassword or (lControl is TCustomEdit) then
-    begin
-      AddBool(Result, 'isPassword', lIsPassword);
-    end;
-    if lIsPassword then
-    begin
-      lText := '';
-      if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+      // A grid description can change the cell policy. Read the Name before sampling that policy.
+      TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lName);
+      lControl := nil;
+      if lVclInfo <> nil then
       begin
-        if lGridCell <> nil then
-        begin
-          lText := lGridCell.ReadCellText(aIncludeMaskedText);
-        end else begin
-          lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
-        end;
+        lControl := lVclInfo.Control;
       end;
-    end else if not TryProviderValueText(lDirectAccess, lText) then
-    begin
-      lText := '';
+      lIsPassword := Supports(aProvider, IAccessibilityGridCellText, lGridCell) and lGridCell.HasMaskedCellValue;
+      if not lIsPassword then
+      begin
+        lGridCell := nil;
+        lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
+      end;
+      if lGridCell <> nil then
+      begin
+        AddBridgeControlText(Result, 'name', lName, nil, lIsPassword);
+      end else begin
+        AddBridgeControlText(Result, 'name', lName, lControl, lIsPassword, True);
+      end;
+
+      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_AutomationIdPropertyId, lText) then
+      begin
+        Result.AddPair('automationId', lText);
+      end else begin
+        Result.AddPair('automationId', '');
+      end;
+
+      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_ClassNamePropertyId, lText) then
+      begin
+        Result.AddPair('className', lText);
+      end else begin
+        Result.AddPair('className', '');
+      end;
+
+      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_FrameworkIdPropertyId, lText) then
+      begin
+        Result.AddPair('frameworkId', lText);
+      end else begin
+        Result.AddPair('frameworkId', '');
+      end;
+
+      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_HelpTextPropertyId, lText) then
+      begin
+        AddBridgeControlText(Result, 'helpText', lText, lControl, lIsPassword, True);
+      end else begin
+        Result.AddPair('helpText', '');
+      end;
+
+      if lIsPassword or (lControl is TCustomEdit) then
+      begin
+        AddBool(Result, 'isPassword', lIsPassword);
+      end;
+      if lIsPassword then
+      begin
+        lText := '';
+        if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+        begin
+          if lGridCell <> nil then
+          begin
+            lText := lGridCell.ReadCellText(aIncludeMaskedText);
+          end else begin
+            lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
+          end;
+        end;
+      end else if not TryProviderValueText(lDirectAccess, lText) then
+      begin
+        lText := '';
+      end;
+      AddBridgeControlText(Result, 'value', lText, lControl, lIsPassword, False, aIncludeMaskedText);
+
+      AddProviderVclInfo(Result, lVclInfo);
     end;
-    AddBridgeControlText(Result, 'value', lText, lControl, lIsPassword, False, aIncludeMaskedText);
 
-    AddProviderVclInfo(Result, lVclInfo);
-  end;
-
-  lChildren := TJSONArray.Create;
-  Result.AddPair('children', lChildren);
-  lChildCount := 0;
-  if aDepth >= aMaxDepth then
-  begin
-    AddInt(Result, 'childCount', lChildCount);
-    AddBool(Result, 'childrenTruncated', False);
-    AddBool(Result, 'depthTruncated', True);
-    Exit;
-  end;
-
-  if not Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess) or
-    (lChildAccess.DirectChildCount(lChildCount) <> S_OK) then
-  begin
+    lChildren := TJSONArray.Create;
+    Result.AddPair('children', lChildren);
     lChildCount := 0;
+    if aDepth >= aMaxDepth then
+    begin
+      AddInt(Result, 'childCount', lChildCount);
+      AddBool(Result, 'childrenTruncated', False);
+      AddBool(Result, 'depthTruncated', True);
+      Exit;
+    end;
+
+    if not Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess) or
+      (lChildAccess.DirectChildCount(lChildCount) <> S_OK) then
+    begin
+      lChildCount := 0;
+      AddInt(Result, 'childCount', lChildCount);
+      AddBool(Result, 'childrenTruncated', False);
+      Exit;
+    end;
+
     AddInt(Result, 'childCount', lChildCount);
-    AddBool(Result, 'childrenTruncated', False);
-    Exit;
-  end;
+    AddBool(Result, 'childrenTruncated', lChildCount > aMaxChildren);
 
-  AddInt(Result, 'childCount', lChildCount);
-  AddBool(Result, 'childrenTruncated', lChildCount > aMaxChildren);
-
-  for i := 0 to Pred(lChildCount) do
-  begin
-    if i >= aMaxChildren then
+    for i := 0 to Pred(lChildCount) do
     begin
-      Break;
-    end;
+      if i >= aMaxChildren then
+      begin
+        Break;
+      end;
 
-    if (lChildAccess.DirectChildAt(i, lChild) = S_OK) and (lChild <> nil) then
-    begin
-      lChildren.AddElement(ProviderNodeJson(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodeCount,
-        aIncludeMaskedText));
+      if (lChildAccess.DirectChildAt(i, lChild) = S_OK) and (lChild <> nil) then
+      begin
+        lChildren.AddElement(ProviderNodeJson(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodeCount,
+          aIncludeMaskedText));
+      end;
     end;
+  except
+    // Application property getters can raise; the caller then receives no object to free.
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -1849,6 +1855,8 @@ var
   lText: string;
 begin
   lState := TJSONObject.Create;
+  // Attach first: aJson then owns the state object if a property read below raises.
+  aJson.AddPair('state', lState);
   if aControl is TCustomCheckBox then
   begin
     lCheckBox := TCustomCheckBox(aControl);
@@ -1919,8 +1927,6 @@ begin
       lState.AddPair('activePageCaption', '');
     end;
   end;
-
-  aJson.AddPair('state', lState);
 end;
 
 function BridgeState: TAccessibilityAgentBridgeState;
@@ -2049,12 +2055,17 @@ begin
       TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
       lFocusedHandle := GetFocus;
       lControls := TJSONArray.Create;
-      for i := 0 to Pred(lResolvedControls.Count) do
-      begin
-        lControl := lResolvedControls[i];
-        lRect := ControlScreenRectFromSnapshot(lControl);
-        lControls.AddElement(ControlJson(lControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache,
-          lIgnoredRef, aIncludeMaskedText));
+      try
+        for i := 0 to Pred(lResolvedControls.Count) do
+        begin
+          lControl := lResolvedControls[i];
+          lRect := ControlScreenRectFromSnapshot(lControl);
+          lControls.AddElement(ControlJson(lControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache,
+            lIgnoredRef, aIncludeMaskedText));
+        end;
+      except
+        lControls.Free;
+        raise;
       end;
 
       lResponse := TJSONObject.Create;
@@ -2444,13 +2455,20 @@ begin
     lContext.FocusedHandle := GetFocus;
     lRoot := ControlJson(aForm, '', 0, lRootRect, lContext.Tree, lContext.Detail, lContext.FocusedHandle,
       lContext.RttiCache, lFormRef, lContext.IncludeMaskedText);
-    if TryReadFormAgentGuide(aForm, lGuide) then
-    begin
-      lRoot.AddPair('guide', lGuide);
+    try
+      if TryReadFormAgentGuide(aForm, lGuide) then
+      begin
+        lRoot.AddPair('guide', lGuide);
+      end;
+      lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
+      lContext.Controls := TJSONArray.Create;
+      AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
+    except
+      // A child's property getter can raise; free the partial map before the error response is built.
+      lContext.Controls.Free;
+      lRoot.Free;
+      raise;
     end;
-    lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
-    lContext.Controls := TJSONArray.Create;
-    AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
     Result := FormMapResponse(lRoot, lContext);
   finally
     lRttiCache.Free;
@@ -2608,16 +2626,22 @@ begin
   fScreenRectsByControl.Remove(aControl);
   fScreenRectsByControl.Add(aControl, aScreenRect);
   Result := TJSONObject.Create;
-  Result.AddPair('ref', aRef);
-  if aParentRef <> '' then
-  begin
-    Result.AddPair('parentRef', aParentRef);
-  end;
-  AddInt(Result, 'depth', aDepth);
-  AddControlTargeting(Result, aControl, aScreenRect, aFocusedHandle);
-  if aDetail = abmdFull then
-  begin
-    AddControlState(Result, aControl, aTree, aRttiCache, aIncludeMaskedText);
+  try
+    Result.AddPair('ref', aRef);
+    if aParentRef <> '' then
+    begin
+      Result.AddPair('parentRef', aParentRef);
+    end;
+    AddInt(Result, 'depth', aDepth);
+    AddControlTargeting(Result, aControl, aScreenRect, aFocusedHandle);
+    if aDetail = abmdFull then
+    begin
+      // Application property getters can raise; the caller then receives no object to free.
+      AddControlState(Result, aControl, aTree, aRttiCache, aIncludeMaskedText);
+    end;
+  except
+    Result.Free;
+    raise;
   end;
 end;
 

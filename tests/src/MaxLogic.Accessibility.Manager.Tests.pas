@@ -701,6 +701,11 @@ type
     [Test]
     [Category('AccessibilityManager,A11y190Matrix')]
     procedure MaskedGetterExceptionDoesNotEchoItsMessage;
+    // The per-test leak monitor fails if a raising getter leaves the partial control JSON unreleased.
+    [Test]
+    [TestCase('Control info', 'control.info')]
+    [TestCase('Controls info', 'controls.info')]
+    procedure MaskedGetterExceptionReleasesPartialControlInfo(const aCommand: string);
     [Category('AccessibilityManager,A11y190Matrix')]
     [TestCase('Direct child', '1')]
     [TestCase('Grandchild', '2')]
@@ -12450,6 +12455,60 @@ begin
       Assert.IsFalse(lJson.GetValue<Boolean>('ok'));
       Assert.AreEqual('exception', lJson.GetValue<string>('errorCode'));
       Assert.AreEqual(0, Pos(cMatrixGetterExceptionMarker, lResponse));
+    finally
+      lJson.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MaskedGetterExceptionReleasesPartialControlInfo(const aCommand: string);
+var
+  i: Integer;
+  lControl: TMatrixThrowingText;
+  lControls: TJSONArray;
+  lForm: TForm;
+  lJson: TJSONValue;
+  lMap: TJSONValue;
+  lRef: string;
+  lRequest: string;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lControl := TMatrixThrowingText.Create(lForm);
+    lControl.Parent := lForm;
+    lControl.Name := 'ThrowingMaskedText';
+    // A geometry map reads no application property, so it succeeds and returns the control's ref.
+    lMap := TJSONObject.ParseJSONValue(TAccessibilityAgentBridge.Execute('{"cmd":"form.map","target":"handle",' +
+      '"handle":' + UIntToStr(NativeUInt(lForm.Handle)) + ',"detail":"geometry"}'));
+    try
+      Assert.IsNotNull(lMap);
+      lRef := '';
+      lControls := lMap.GetValue<TJSONArray>('controls');
+      for i := 0 to Pred(lControls.Count) do
+      begin
+        if lControls.Items[i].GetValue<string>('name') = lControl.Name then
+        begin
+          lRef := lControls.Items[i].GetValue<string>('ref');
+        end;
+      end;
+    finally
+      lMap.Free;
+    end;
+    Assert.AreNotEqual('', lRef, 'The geometry map must list the throwing control.');
+
+    if aCommand = 'controls.info' then
+    begin
+      lRequest := '{"cmd":"controls.info","refs":["' + lRef + '"],"includeMaskedText":true}';
+    end else begin
+      lRequest := '{"cmd":"control.info","ref":"' + lRef + '","includeMaskedText":true}';
+    end;
+    lJson := TJSONObject.ParseJSONValue(TAccessibilityAgentBridge.Execute(lRequest));
+    try
+      Assert.IsNotNull(lJson);
+      Assert.IsFalse(lJson.GetValue<Boolean>('ok'));
+      Assert.AreEqual('exception', lJson.GetValue<string>('errorCode'));
     finally
       lJson.Free;
     end;

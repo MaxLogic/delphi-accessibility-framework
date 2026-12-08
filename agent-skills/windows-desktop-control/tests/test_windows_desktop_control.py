@@ -4512,6 +4512,235 @@ class WindowsDesktopControlTests(unittest.TestCase):
             self.assertNotEqual(0, rc)
             self.assertEqual(["hello"], [r["cmd"] for r in sent])
 
+    def test_main_configures_dpi_awareness_before_command_dispatch(self) -> None:
+        helper = load_helper_module()
+        events: list[str] = []
+
+        def fake_dpi() -> str:
+            events.append("dpi")
+            return "per-monitor-v2"
+
+        def fake_dialog_list(_args) -> int:
+            events.append("dispatch")
+            return 0
+
+        with (
+            mock.patch.object(helper, "configure_dpi_awareness", side_effect=fake_dpi),
+            mock.patch.object(helper, "command_dialog_list", side_effect=fake_dialog_list),
+        ):
+            rc = helper.main(["dialog-list", "--pid", "1234"])
+
+        self.assertEqual(0, rc)
+        self.assertEqual(["dpi", "dispatch"], events)
+
+    def test_configure_dpi_awareness_prefers_v2_and_falls_back_cleanly(self) -> None:
+        helper = load_helper_module()
+
+        # 1. Primary path: SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2), idempotent.
+        v2_calls: list[object] = []
+
+        class FakeUser32V2:
+            def SetProcessDpiAwarenessContext(self, ctx):
+                v2_calls.append(ctx)
+                return 1
+
+        with (
+            mock.patch.object(helper, "_DPI_AWARENESS_MODE", None),
+            mock.patch.object(helper, "user32", FakeUser32V2()),
+        ):
+            self.assertEqual("per-monitor-v2", helper.configure_dpi_awareness())
+            self.assertEqual("per-monitor-v2", helper.configure_dpi_awareness())
+        self.assertEqual(1, len(v2_calls))
+        self.assertEqual(helper.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.value, v2_calls[0].value)
+
+        # 2. Fallback to shcore.SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE).
+        shcore_calls: list[int] = []
+
+        class FakeShcore:
+            def SetProcessDpiAwareness(self, mode):
+                shcore_calls.append(mode)
+                return 0
+
+        class FakeUser32NoV2:
+            pass
+
+        with (
+            mock.patch.object(helper, "_DPI_AWARENESS_MODE", None),
+            mock.patch.object(helper, "user32", FakeUser32NoV2()),
+            mock.patch.object(helper.ctypes, "WinDLL", return_value=FakeShcore()),
+        ):
+            self.assertEqual("per-monitor", helper.configure_dpi_awareness())
+        self.assertEqual([helper.PROCESS_PER_MONITOR_DPI_AWARE], shcore_calls)
+
+        # 3. Fallback to user32.SetProcessDPIAware() when v2 and shcore are unavailable.
+        legacy_calls: list[bool] = []
+
+        class FakeUser32Legacy:
+            def SetProcessDPIAware(self):
+                legacy_calls.append(True)
+                return 1
+
+        with (
+            mock.patch.object(helper, "_DPI_AWARENESS_MODE", None),
+            mock.patch.object(helper, "user32", FakeUser32Legacy()),
+            mock.patch.object(helper.ctypes, "WinDLL", side_effect=OSError("no shcore")),
+        ):
+            self.assertEqual("system", helper.configure_dpi_awareness())
+        self.assertEqual([True], legacy_calls)
+
+    def test_dialog_list_enriches_directui_task_dialog_win32_buttons_with_uia_ids_roles_and_message(self) -> None:
+        helper = load_helper_module()
+        inspect_script = helper.build_task_dialog_inspect_script(5001)
+        self.assertIn("CCPushButton", inspect_script)
+        self.assertIn("CommandButton_", inspect_script)
+        self.assertIn("NativeWindowHandle", inspect_script)
+
+        # Mirrors Delphi MessageDlg / ShowMessage on ComCtl32 v6:
+        # #32770 -> DirectUIHWND -> CtrlNotifySink -> Button with GetDlgCtrlID == 0
+        # and localized captions (&Tak / &Nie) that do NOT match English role names.
+        classes = {
+            5001: "#32770",
+            5010: "DirectUIHWND",
+            5011: "CtrlNotifySink",
+            5012: "Button",
+            5013: "CtrlNotifySink",
+            5014: "Button",
+        }
+        texts = {
+            5001: "Potwierdzenie",
+            5012: "&Tak",
+            5014: "&Nie",
+        }
+        children = {
+            5001: [helper.int_to_hwnd(5010)],
+            5010: [helper.int_to_hwnd(5011), helper.int_to_hwnd(5013)],
+            5011: [helper.int_to_hwnd(5012)],
+            5013: [helper.int_to_hwnd(5014)],
+        }
+
+        class FakeUser32:
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
+            def IsWindowEnabled(_hwnd):
+                return True
+
+            @staticmethod
+            def GetDlgCtrlID(_hwnd):
+                return 0
+
+            @staticmethod
+            def GetWindowLongW(_hwnd, _idx):
+                return 0  # BS_PUSHBUTTON
+
+            @staticmethod
+            def GetAncestor(_hwnd, _flag):
+                return 0
+
+        # Include a duplicate Button entry with empty automationId for the same HWND to test dedup.
+        uia_payload = {
+            "buttons": [
+                {"caption": "Tak", "automationId": "CommandButton_6", "enabled": True, "hwnd": 5012},
+                {"caption": "Tak", "automationId": "", "enabled": True, "hwnd": 5012},
+                {"caption": "Nie", "automationId": "CommandButton_7", "enabled": True, "hwnd": 5014},
+            ],
+            "texts": ["Usunąć wybrane zamówienie?"],
+        }
+
+        with (
+            mock.patch.object(helper, "user32", FakeUser32()),
+            mock.patch.object(helper, "enum_top_windows", return_value=[helper.int_to_hwnd(5001)]),
+            mock.patch.object(helper, "get_window_pid_and_thread", return_value=(8181, 1)),
+            mock.patch.object(helper, "get_class_name", side_effect=lambda h: classes.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "get_window_text", side_effect=lambda h: texts.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "hwnd_child_windows", side_effect=lambda h: children.get(helper.hwnd_to_int(h), [])),
+            mock.patch.object(helper, "run_powershell_json", return_value=uia_payload),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-list", "--pid", "8181"])
+
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(1, payload["dialogCount"])
+        dlg = payload["dialogs"][0]
+        self.assertEqual("task-dialog", dlg["kind"])
+        self.assertEqual("Usunąć wybrane zamówienie?", dlg["message"])
+        self.assertEqual(2, len(dlg["buttons"]))
+        self.assertEqual(
+            [
+                (6, "yes", 5012, "win32", "CommandButton_6", "&Tak"),
+                (7, "no", 5014, "win32", "CommandButton_7", "&Nie"),
+            ],
+            [(b["id"], b["role"], b["hwnd"], b["source"], b["automationId"], b["caption"]) for b in dlg["buttons"]],
+        )
+        matched_no = helper.match_dialog_button(dlg["buttons"], "no")
+        self.assertEqual(5014, matched_no["hwnd"])
+        self.assertEqual("Nie", matched_no["cleanCaption"])
+
+    def test_dialog_list_clears_static_field_labels_for_file_dialog_message(self) -> None:
+        helper = load_helper_module()
+        classes = {
+            6001: "#32770",
+            6011: "Static",
+            6012: "Edit",
+            6013: "Button",
+            6014: "Button",
+        }
+        texts = {
+            6001: "Otwieranie",
+            6011: "&Nazwa pliku:",
+            6012: "",
+            6013: "&Otwórz",
+            6014: "Anuluj",
+        }
+        ctrl_ids = {6011: 1090, 6012: 1148, 6013: 1, 6014: 2}
+        children = {
+            6001: [helper.int_to_hwnd(6011), helper.int_to_hwnd(6012), helper.int_to_hwnd(6013), helper.int_to_hwnd(6014)],
+        }
+
+        class FakeUser32:
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
+            def IsWindowEnabled(_hwnd):
+                return True
+
+            @staticmethod
+            def GetDlgCtrlID(hwnd):
+                return ctrl_ids.get(helper.hwnd_to_int(hwnd), 0)
+
+            @staticmethod
+            def GetWindowLongW(_hwnd, _idx):
+                return 0
+
+            @staticmethod
+            def GetAncestor(_hwnd, _flag):
+                return 0
+
+        with (
+            mock.patch.object(helper, "user32", FakeUser32()),
+            mock.patch.object(helper, "enum_top_windows", return_value=[helper.int_to_hwnd(6001)]),
+            mock.patch.object(helper, "get_window_pid_and_thread", return_value=(9191, 1)),
+            mock.patch.object(helper, "get_class_name", side_effect=lambda h: classes.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "get_window_text", side_effect=lambda h: texts.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "hwnd_child_windows", side_effect=lambda h: children.get(helper.hwnd_to_int(h), [])),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-list", "--pid", "9191"])
+
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        dlg = payload["dialogs"][0]
+        self.assertEqual("file-dialog", dlg["kind"])
+        self.assertEqual("", dlg["message"])
+        self.assertEqual(["ok", "cancel"], [b["role"] for b in dlg["buttons"]])
+
 
 if __name__ == "__main__":
     unittest.main()

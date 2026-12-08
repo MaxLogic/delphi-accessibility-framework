@@ -3,17 +3,23 @@ unit MaxLogic.Accessibility.AgentBridge;
 interface
 
 uses
+  System.JSON,
 {$IFDEF DEBUG}
   System.SyncObjs,
 {$ENDIF}
   MaxLogic.Accessibility.UIAutomationCore;
 
 type
+  TAgentBridgeCommandHandler = reference to function(const aArgs: TJSONObject): TJSONValue;
+
   TAccessibilityAgentBridge = record
   public
     class function Execute(const aRequestJson: string): string; static;
     class function MutationEnabled: Boolean; static;
+    class procedure RegisterCommand(const aName: string; const aDescription: string;
+      const aHandler: TAgentBridgeCommandHandler); static;
     class procedure SetMutationEnabled(aValue: Boolean); static;
+    class function UnregisterCommand(const aName: string): Boolean; static;
   end;
 
 {$IFDEF DEBUG}
@@ -41,9 +47,10 @@ type
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.Generics.Defaults, System.JSON,
+  System.Classes, System.Diagnostics, System.Generics.Collections, System.Generics.Defaults,
   {$IFNDEF DEBUG}System.SyncObjs,{$ENDIF} System.SysUtils, System.Types, System.TypInfo, System.Variants,
-  Winapi.Messages, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms,
+  Winapi.Messages, Winapi.Windows,
+  Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics,
   Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
@@ -67,9 +74,15 @@ const
 
 type
   TAgentBridgeCheckBoxAccess = class(TCustomCheckBox);
+  TAgentBridgeCheckListBoxAccess = class(TCustomCheckListBox);
   TAgentBridgeControlAccess = class(TControl);
   TAgentBridgeFormAccess = class(TCustomForm);
   TAgentBridgeWinControlAccess = class(TWinControl);
+
+  TAgentBridgeRegisteredCommand = record
+    Description: string;
+    Handler: TAgentBridgeCommandHandler;
+  end;
 
   TAgentBridgeOperationStatus = (abosQueued, abosRunning, abosSucceeded, abosFailed);
 
@@ -168,12 +181,15 @@ type
     function ControlScreenRectFromSnapshot(aControl: TControl): TRect;
     function ExecuteClick(aRequest: TJSONObject): TJSONObject;
     function ExecuteActionInvoke(aRequest: TJSONObject): TJSONObject;
+    function ExecuteAppCall(aRequest: TJSONObject): TJSONObject;
+    function ExecuteAppCommands: TJSONObject;
     function ExecuteControlInfo(aRequest: TJSONObject): TJSONObject;
     function ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
     function ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
     function ExecuteFocus(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormMap(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormsList: TJSONObject;
+    function ExecuteGetProperty(aRequest: TJSONObject): TJSONObject;
     function ExecuteHello: TJSONObject;
     function ExecuteHitTest(aRequest: TJSONObject): TJSONObject;
     function ExecuteInvoke(aRequest: TJSONObject): TJSONObject;
@@ -183,6 +199,7 @@ type
     function ExecuteProviderMap(aRequest: TJSONObject): TJSONObject;
     function ExecuteSelect(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetChecked(aRequest: TJSONObject): TJSONObject;
+    function ExecuteSetProperty(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetText(aRequest: TJSONObject; aAppend: Boolean): TJSONObject;
     function ExecuteWindowInfo(aRequest: TJSONObject): TJSONObject;
     function Failure(const aErrorCode: string; const aMessage: string): TJSONObject;
@@ -208,7 +225,7 @@ type
     function RegisterControl(aControl: TControl): string;
     function ResolveControl(aRequest: TJSONObject; out aControl: TControl): Boolean;
     function ResolveRequestControl(aRequest: TJSONObject; aRequireActionable: Boolean; out aControl: TControl;
-      out aFailure: TJSONObject): Boolean;
+      out aFailure: TJSONObject; aAllowFormTarget: Boolean = False): Boolean;
     function ResolveForm(aRequest: TJSONObject): TCustomForm;
     function SuccessCommand(const aCommand: string): TJSONObject;
     function SuccessMutation(const aCommand: string; const aSemantics: string;
@@ -226,7 +243,9 @@ type
 
 var
   gBridgeState: TAccessibilityAgentBridgeState;
+  gCommandsLock: TObject;
   gMutationEnabled: Boolean;
+  gRegisteredCommands: TDictionary<string, TAgentBridgeRegisteredCommand>;
 
 constructor TAgentBridgeOperation.Create(const aId: string; aSequence: UInt64; aTarget: TComponent);
 begin
@@ -749,6 +768,585 @@ begin
   begin
     SetStrProp(aObject, lPropInfo, aValue);
     Result := True;
+  end;
+end;
+
+function TryReadFormAgentGuide(aForm: TCustomForm; out aGuide: string): Boolean;
+var
+  lPropInfo: PPropInfo;
+begin
+  aGuide := '';
+  if aForm = nil then
+  begin
+    Exit(False);
+  end;
+
+  lPropInfo := GetPropInfo(aForm.ClassInfo, 'AgentGuide');
+  if not PropertyHasKind(lPropInfo, [tkString, tkLString, tkWString, tkUString]) then
+  begin
+    Exit(False);
+  end;
+
+  aGuide := GetStrProp(aForm, lPropInfo);
+  Result := True;
+end;
+
+function CollectPublishedPropertyNames(aObject: TObject): TJSONArray;
+var
+  i: Integer;
+  lCount: Integer;
+  lNames: TArray<string>;
+  lPropList: PPropList;
+begin
+  Result := TJSONArray.Create;
+  if (aObject = nil) or (aObject.ClassInfo = nil) then
+  begin
+    Exit;
+  end;
+
+  lCount := GetPropList(aObject.ClassInfo, tkAny, nil);
+  if lCount <= 0 then
+  begin
+    Exit;
+  end;
+
+  GetMem(lPropList, lCount * SizeOf(PPropInfo));
+  try
+    GetPropList(aObject.ClassInfo, tkAny, lPropList);
+    SetLength(lNames, lCount);
+    for i := 0 to Pred(lCount) do
+    begin
+      lNames[i] := string(lPropList^[i].Name);
+    end;
+  finally
+    FreeMem(lPropList);
+  end;
+
+  TArray.Sort<string>(lNames, TIStringComparer.Ordinal);
+  for i := 0 to High(lNames) do
+  begin
+    Result.AddElement(TJSONString.Create(lNames[i]));
+  end;
+end;
+
+function IsBooleanTypeInfo(aTypeInfo: PTypeInfo): Boolean;
+begin
+  Result := (aTypeInfo = TypeInfo(Boolean)) or (aTypeInfo = TypeInfo(ByteBool)) or
+    (aTypeInfo = TypeInfo(WordBool)) or (aTypeInfo = TypeInfo(LongBool));
+end;
+
+function PropertyKindName(aPropInfo: PPropInfo): string;
+var
+  lTypeInfo: PTypeInfo;
+begin
+  if (aPropInfo = nil) or (aPropInfo.PropType = nil) or (aPropInfo.PropType^ = nil) then
+  begin
+    Exit('unknown');
+  end;
+
+  lTypeInfo := aPropInfo.PropType^;
+  case lTypeInfo.Kind of
+    tkString, tkLString, tkWString, tkUString:
+      Result := 'string';
+    tkChar, tkWChar:
+      Result := 'char';
+    tkInteger:
+      Result := 'integer';
+    tkInt64:
+      Result := 'int64';
+    tkFloat:
+      Result := 'float';
+    tkEnumeration:
+      if IsBooleanTypeInfo(lTypeInfo) then
+      begin
+        Result := 'boolean';
+      end else begin
+        Result := 'enumeration';
+      end;
+    tkSet:
+      Result := 'set';
+    tkMethod:
+      Result := 'method';
+    tkClass:
+      Result := 'object';
+    tkVariant:
+      Result := 'variant';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function ResolvePublishedProperty(aRootObject: TObject; const aPath: string; out aTargetObject: TObject;
+  out aPropInfo: PPropInfo; out aErrorCode: string; out aErrorMessage: string; out aAvailable: TJSONArray): Boolean;
+var
+  lDotPos: Integer;
+  lFirstName: string;
+  lFirstProp: PPropInfo;
+  lSecondName: string;
+  lSubObject: TObject;
+begin
+  Result := False;
+  aTargetObject := nil;
+  aPropInfo := nil;
+  aErrorCode := '';
+  aErrorMessage := '';
+  aAvailable := nil;
+
+  if (aRootObject = nil) or (aRootObject.ClassInfo = nil) then
+  begin
+    aErrorCode := 'property_not_found';
+    aErrorMessage := 'Target object does not expose RTTI properties.';
+    aAvailable := TJSONArray.Create;
+    Exit;
+  end;
+
+  lDotPos := Pos('.', aPath);
+  if lDotPos = 0 then
+  begin
+    lFirstProp := GetPropInfo(aRootObject.ClassInfo, aPath);
+    if lFirstProp = nil then
+    begin
+      aErrorCode := 'property_not_found';
+      aErrorMessage := 'Published property not found: ' + aPath;
+      aAvailable := CollectPublishedPropertyNames(aRootObject);
+      Exit;
+    end;
+    aTargetObject := aRootObject;
+    aPropInfo := lFirstProp;
+    Exit(True);
+  end;
+
+  lFirstName := Copy(aPath, 1, Pred(lDotPos));
+  lSecondName := Copy(aPath, Succ(lDotPos), MaxInt);
+  if (lFirstName = '') or (lSecondName = '') or (Pos('.', lSecondName) > 0) then
+  begin
+    aErrorCode := 'invalid_request';
+    aErrorMessage := 'Property path supports at most one dotted level with non-empty segments: ' + aPath;
+    Exit;
+  end;
+
+  lFirstProp := GetPropInfo(aRootObject.ClassInfo, lFirstName);
+  if lFirstProp = nil then
+  begin
+    aErrorCode := 'property_not_found';
+    aErrorMessage := 'Published property not found: ' + lFirstName;
+    aAvailable := CollectPublishedPropertyNames(aRootObject);
+    Exit;
+  end;
+
+  if not PropertyHasKind(lFirstProp, [tkClass]) then
+  begin
+    aErrorCode := 'property_not_found';
+    aErrorMessage := 'Property is not an object: ' + lFirstName;
+    aAvailable := TJSONArray.Create;
+    Exit;
+  end;
+
+  lSubObject := GetObjectProp(aRootObject, lFirstProp);
+  if lSubObject = nil then
+  begin
+    aErrorCode := 'property_not_found';
+    aErrorMessage := 'Property object is nil: ' + lFirstName;
+    aAvailable := TJSONArray.Create;
+    Exit;
+  end;
+
+  aPropInfo := GetPropInfo(lSubObject.ClassInfo, lSecondName);
+  if aPropInfo = nil then
+  begin
+    aErrorCode := 'property_not_found';
+    aErrorMessage := 'Published property not found: ' + aPath;
+    aAvailable := CollectPublishedPropertyNames(lSubObject);
+    Exit;
+  end;
+
+  aTargetObject := lSubObject;
+  Result := True;
+end;
+
+function ReadPublishedPropertyJson(aRootControl: TControl; aTargetObject: TObject; aPropInfo: PPropInfo;
+  aIncludeMaskedText: Boolean): TJSONValue;
+var
+  lCharVal: Char;
+  lIsMasked: Boolean;
+  lMethod: TMethod;
+  lMethodName: string;
+  lObj: TObject;
+  lStrVal: string;
+  lTypeInfo: PTypeInfo;
+  lVarVal: Variant;
+begin
+  if (aPropInfo = nil) or (aPropInfo.PropType = nil) or (aPropInfo.PropType^ = nil) then
+  begin
+    Exit(TJSONNull.Create);
+  end;
+
+  lTypeInfo := aPropInfo.PropType^;
+  case lTypeInfo.Kind of
+    tkString, tkLString, tkWString, tkUString:
+      begin
+        lIsMasked := (aTargetObject = aRootControl) and TAccessibilityEditProtection.IsMasked(aRootControl);
+        if lIsMasked and not TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
+        begin
+          lStrVal := TAccessibilityEditProtection.ProtectText(aRootControl, '', True, False);
+        end else begin
+          lStrVal := GetStrProp(aTargetObject, aPropInfo);
+          if lIsMasked then
+          begin
+            lStrVal := TAccessibilityEditProtection.ProtectText(aRootControl, lStrVal, False, False);
+          end;
+        end;
+        Result := TJSONString.Create(lStrVal);
+      end;
+    tkChar, tkWChar:
+      begin
+        lCharVal := Char(GetOrdProp(aTargetObject, aPropInfo));
+        if lCharVal = #0 then
+        begin
+          Result := TJSONString.Create('');
+        end else begin
+          Result := TJSONString.Create(lCharVal);
+        end;
+      end;
+    tkInteger:
+      Result := TJSONNumber.Create(Integer(GetOrdProp(aTargetObject, aPropInfo)));
+    tkInt64:
+      Result := TJSONNumber.Create(GetInt64Prop(aTargetObject, aPropInfo));
+    tkFloat:
+      Result := TJSONNumber.Create(GetFloatProp(aTargetObject, aPropInfo));
+    tkEnumeration:
+      if IsBooleanTypeInfo(lTypeInfo) then
+      begin
+        Result := TJSONBool.Create(GetOrdProp(aTargetObject, aPropInfo) <> 0);
+      end else begin
+        Result := TJSONString.Create(GetEnumName(lTypeInfo, GetOrdProp(aTargetObject, aPropInfo)));
+      end;
+    tkSet:
+      Result := TJSONString.Create(GetSetProp(aTargetObject, aPropInfo, True));
+    tkMethod:
+      begin
+        lMethod := GetMethodProp(aTargetObject, aPropInfo);
+        if (lMethod.Code = nil) or (lMethod.Data = nil) then
+        begin
+          Exit(TJSONNull.Create);
+        end;
+        lObj := TObject(lMethod.Data);
+        lMethodName := lObj.MethodName(lMethod.Code);
+        if lMethodName <> '' then
+        begin
+          Result := TJSONString.Create(lObj.ClassName + '.' + lMethodName);
+        end else begin
+          Result := TJSONString.Create(lObj.ClassName + '.<method>');
+        end;
+      end;
+    tkClass:
+      begin
+        lObj := GetObjectProp(aTargetObject, aPropInfo);
+        if lObj = nil then
+        begin
+          Result := TJSONNull.Create;
+        end else begin
+          Result := TJSONString.Create(lObj.ClassName);
+        end;
+      end;
+    tkVariant:
+      begin
+        lVarVal := GetVariantProp(aTargetObject, aPropInfo);
+        if VarIsNull(lVarVal) or VarIsEmpty(lVarVal) then
+        begin
+          Result := TJSONNull.Create;
+        end else begin
+          Result := TJSONString.Create(VarToStr(lVarVal));
+        end;
+      end;
+  else
+    Result := TJSONNull.Create;
+  end;
+end;
+
+function TryParseSetPropertyValue(aTypeInfo: PTypeInfo; const aText: string; out aSetValue: Integer;
+  out aErrorMessage: string): Boolean;
+var
+  i: Integer;
+  lCompData: PTypeData;
+  lCompType: PTypeInfo;
+  lEnumVal: Integer;
+  lItems: TStringList;
+  lNormalized: string;
+  lToken: string;
+  lTrimmed: string;
+  lTypeData: PTypeData;
+begin
+  Result := False;
+  aSetValue := 0;
+  aErrorMessage := '';
+  lTypeData := GetTypeData(aTypeInfo);
+  if (lTypeData = nil) or (lTypeData.CompType = nil) or (lTypeData.CompType^ = nil) then
+  begin
+    aErrorMessage := 'Set property does not expose element type information.';
+    Exit;
+  end;
+
+  lCompType := lTypeData.CompType^;
+  lCompData := GetTypeData(lCompType);
+  lTrimmed := Trim(aText);
+  if (Length(lTrimmed) >= 2) and (lTrimmed[1] = '[') and (lTrimmed[Length(lTrimmed)] = ']') then
+  begin
+    lTrimmed := Trim(Copy(lTrimmed, 2, Length(lTrimmed) - 2));
+  end;
+
+  if lTrimmed = '' then
+  begin
+    Exit(True);
+  end;
+
+  lItems := TStringList.Create;
+  try
+    lItems.StrictDelimiter := True;
+    lItems.Delimiter := ',';
+    lItems.DelimitedText := lTrimmed;
+    lNormalized := '';
+    for i := 0 to Pred(lItems.Count) do
+    begin
+      lToken := Trim(lItems[i]);
+      if lToken = '' then
+      begin
+        aErrorMessage := 'Set value contains an empty element: ' + aText;
+        Exit;
+      end;
+      lEnumVal := GetEnumValue(lCompType, lToken);
+      if (lEnumVal < 0) or (lEnumVal < lCompData.MinValue) or (lEnumVal > lCompData.MaxValue) then
+      begin
+        aErrorMessage := 'Unknown set element: ' + lToken;
+        Exit;
+      end;
+      if lNormalized <> '' then
+      begin
+        lNormalized := lNormalized + ',';
+      end;
+      lNormalized := lNormalized + lToken;
+    end;
+  finally
+    lItems.Free;
+  end;
+
+  aSetValue := StringToSet(aTypeInfo, lNormalized);
+  Result := True;
+end;
+
+function TryValidateAndParsePropertyValue(aPropInfo: PPropInfo; aValue: TJSONValue; out aOrdValue: Int64;
+  out aFloatValue: Extended; out aStringValue: string; out aErrorCode: string; out aErrorMessage: string): Boolean;
+var
+  lColorInt: Integer;
+  lEnumVal: Integer;
+  lIntVal: Integer;
+  lSetVal: Integer;
+  lTypeData: PTypeData;
+  lTypeInfo: PTypeInfo;
+begin
+  Result := False;
+  aOrdValue := 0;
+  aFloatValue := 0;
+  aStringValue := '';
+  aErrorCode := '';
+  aErrorMessage := '';
+
+  if (aPropInfo = nil) or (aPropInfo.PropType = nil) or (aPropInfo.PropType^ = nil) then
+  begin
+    aErrorCode := 'unsupported_property_kind';
+    aErrorMessage := 'Property has no RTTI type information.';
+    Exit;
+  end;
+
+  if aPropInfo.SetProc = nil then
+  begin
+    aErrorCode := 'property_readonly';
+    aErrorMessage := 'Property is read-only: ' + string(aPropInfo.Name);
+    Exit;
+  end;
+
+  lTypeInfo := aPropInfo.PropType^;
+  case lTypeInfo.Kind of
+    tkClass:
+      begin
+        aErrorCode := 'unsupported_property_kind';
+        aErrorMessage := 'Object properties cannot be assigned directly; set a sub-property instead.';
+      end;
+    tkMethod:
+      begin
+        aErrorCode := 'unsupported_property_kind';
+        aErrorMessage := 'Event/method properties cannot be assigned.';
+      end;
+    tkString, tkLString, tkWString, tkUString:
+      begin
+        if aValue.ClassType <> TJSONString then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'String property requires a JSON string value.';
+          Exit;
+        end;
+        aStringValue := aValue.Value;
+        Result := True;
+      end;
+    tkChar, tkWChar:
+      begin
+        if (aValue.ClassType <> TJSONString) or (Length(aValue.Value) > 1) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Character property requires a JSON string of length 0 or 1.';
+          Exit;
+        end;
+        if Length(aValue.Value) = 1 then
+        begin
+          aOrdValue := Ord(aValue.Value[1]);
+        end;
+        Result := True;
+      end;
+    tkInteger:
+      begin
+        if lTypeInfo = TypeInfo(TColor) then
+        begin
+          if aValue is TJSONNumber then
+          begin
+            if not TryStrToInt(aValue.Value, lColorInt) then
+            begin
+              aErrorCode := 'invalid_property_value';
+              aErrorMessage := 'Color property requires a 32-bit integer or color name.';
+              Exit;
+            end;
+            aOrdValue := lColorInt;
+            Exit(True);
+          end;
+          if aValue.ClassType = TJSONString then
+          begin
+            if IdentToColor(aValue.Value, lColorInt) or TryStrToInt(aValue.Value, lColorInt) then
+            begin
+              aOrdValue := lColorInt;
+              Exit(True);
+            end;
+            aErrorCode := 'invalid_property_value';
+            aErrorMessage := 'Unknown color value: ' + aValue.Value;
+            Exit;
+          end;
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Color property requires a color name string or integer.';
+          Exit;
+        end;
+
+        if not (aValue is TJSONNumber) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Integer property requires a JSON number.';
+          Exit;
+        end;
+        lTypeData := GetTypeData(lTypeInfo);
+        if lTypeData.OrdType in [otUByte, otUWord, otULong] then
+        begin
+          if (not TryStrToInt64(aValue.Value, aOrdValue)) or (aOrdValue < Int64(Cardinal(lTypeData.MinValue))) or
+            (aOrdValue > Int64(Cardinal(lTypeData.MaxValue))) then
+          begin
+            aErrorCode := 'invalid_property_value';
+            aErrorMessage := 'Integer value is invalid or out of range: ' + aValue.Value;
+            Exit;
+          end;
+        end else begin
+          if (not TryStrToInt(aValue.Value, lIntVal)) or (lIntVal < lTypeData.MinValue) or
+            (lIntVal > lTypeData.MaxValue) then
+          begin
+            aErrorCode := 'invalid_property_value';
+            aErrorMessage := 'Integer value is invalid or out of range: ' + aValue.Value;
+            Exit;
+          end;
+          aOrdValue := lIntVal;
+        end;
+        Result := True;
+      end;
+    tkInt64:
+      begin
+        if (not (aValue is TJSONNumber)) or (not TryStrToInt64(aValue.Value, aOrdValue)) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Int64 property requires a JSON integer.';
+          Exit;
+        end;
+        Result := True;
+      end;
+    tkFloat:
+      begin
+        if (not (aValue is TJSONNumber)) or
+          (not TryStrToFloat(aValue.Value, aFloatValue, TFormatSettings.Invariant)) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Float property requires a JSON number.';
+          Exit;
+        end;
+        Result := True;
+      end;
+    tkEnumeration:
+      begin
+        if IsBooleanTypeInfo(lTypeInfo) then
+        begin
+          if not (aValue is TJSONBool) then
+          begin
+            aErrorCode := 'invalid_property_value';
+            aErrorMessage := 'Boolean property requires a JSON boolean.';
+            Exit;
+          end;
+          aOrdValue := Ord(TJSONBool(aValue).AsBoolean); //PALOFF STWA6 guarded by is TJSONBool
+          Exit(True);
+        end;
+
+        if aValue.ClassType <> TJSONString then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Enumeration property requires a JSON string name.';
+          Exit;
+        end;
+        lTypeData := GetTypeData(lTypeInfo);
+        lEnumVal := GetEnumValue(lTypeInfo, aValue.Value);
+        if (lEnumVal < 0) or (lEnumVal < lTypeData.MinValue) or (lEnumVal > lTypeData.MaxValue) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Unknown enumeration value: ' + aValue.Value;
+          Exit;
+        end;
+        aOrdValue := lEnumVal;
+        Result := True;
+      end;
+    tkSet:
+      begin
+        if aValue.ClassType <> TJSONString then
+        begin
+          aErrorCode := 'invalid_property_value';
+          aErrorMessage := 'Set property requires a JSON string such as "[akLeft,akTop]".';
+          Exit;
+        end;
+        if not TryParseSetPropertyValue(lTypeInfo, aValue.Value, lSetVal, aErrorMessage) then
+        begin
+          aErrorCode := 'invalid_property_value';
+          Exit;
+        end;
+        aOrdValue := lSetVal;
+        Result := True;
+      end;
+  else
+    aErrorCode := 'unsupported_property_kind';
+    aErrorMessage := 'Property kind is not writable through control.setProperty: ' + PropertyKindName(aPropInfo);
+  end;
+end;
+
+procedure ApplyParsedPropertyValue(aTargetObject: TObject; aPropInfo: PPropInfo; aOrdValue: Int64;
+  aFloatValue: Extended; const aStringValue: string);
+begin
+  case aPropInfo.PropType^.Kind of
+    tkString, tkLString, tkWString, tkUString:
+      SetStrProp(aTargetObject, aPropInfo, aStringValue);
+    tkChar, tkWChar, tkInteger, tkEnumeration, tkSet:
+      SetOrdProp(aTargetObject, aPropInfo, NativeInt(aOrdValue));
+    tkInt64:
+      SetInt64Prop(aTargetObject, aPropInfo, aOrdValue);
+    tkFloat:
+      SetFloatProp(aTargetObject, aPropInfo, aFloatValue);
   end;
 end;
 
@@ -1799,6 +2397,7 @@ var
   lContext: TAgentBridgeFormMapContext;
   lFormClientOrigin: TPoint;
   lFormRef: string;
+  lGuide: string;
   lRttiCache: TAgentBridgeRttiPropertyCache;
   lRoot: TJSONObject;
   lRootRect: TRect;
@@ -1828,6 +2427,10 @@ begin
     lContext.FocusedHandle := GetFocus;
     lRoot := ControlJson(aForm, '', 0, lRootRect, lContext.Tree, lContext.Detail, lContext.FocusedHandle,
       lContext.RttiCache, lFormRef, lContext.IncludeMaskedText);
+    if TryReadFormAgentGuide(aForm, lGuide) then
+    begin
+      lRoot.AddPair('guide', lGuide);
+    end;
     lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
     lContext.Controls := TJSONArray.Create;
     AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
@@ -2110,6 +2713,18 @@ begin
   end else if lCommand = 'control.resolve' then
   begin
     Result := ExecuteControlResolve(aRequest);
+  end else if lCommand = 'control.getProperty' then
+  begin
+    Result := ExecuteGetProperty(aRequest);
+  end else if lCommand = 'control.setProperty' then
+  begin
+    Result := ExecuteSetProperty(aRequest);
+  end else if lCommand = 'app.commands' then
+  begin
+    Result := ExecuteAppCommands;
+  end else if lCommand = 'app.call' then
+  begin
+    Result := ExecuteAppCall(aRequest);
   end else if lCommand = 'controls.info' then
   begin
     Result := ExecuteControlsInfo(aRequest);
@@ -2163,6 +2778,253 @@ begin
     Result := SuccessCommand(lCommand);
   end else begin
     Result := Failure('unknown_command', 'Unknown agent bridge command: ' + lCommand);
+  end;
+end;
+
+function TAccessibilityAgentBridgeState.ExecuteAppCall(aRequest: TJSONObject): TJSONObject;
+var
+  lArgs: TJSONObject;
+  lArgsValue: TJSONValue;
+  lCommand: TAgentBridgeRegisteredCommand;
+  lFound: Boolean;
+  lName: string;
+  lNameValue: TJSONValue;
+  lOwnedArgs: TJSONObject;
+  lResponse: TJSONObject;
+  lResult: TJSONValue;
+begin
+  if not gMutationEnabled then
+  begin
+    Exit(Failure('mutation_disabled', 'Mutation commands are disabled.'));
+  end;
+
+  lNameValue := aRequest.GetValue('name');
+  if (lNameValue = nil) or (lNameValue.ClassType <> TJSONString) or (lNameValue.Value = '') then
+  begin
+    Exit(Failure('invalid_request', 'app.call requires a non-empty string name.'));
+  end;
+  lName := lNameValue.Value;
+
+  lOwnedArgs := nil;
+  lArgsValue := aRequest.GetValue('args');
+  if lArgsValue = nil then
+  begin
+    lOwnedArgs := TJSONObject.Create;
+    lArgs := lOwnedArgs;
+  end else if lArgsValue is TJSONObject then
+  begin
+    lArgs := TJSONObject(lArgsValue); //PALOFF STWA6 guarded by is TJSONObject
+  end else begin
+    Exit(Failure('invalid_request', 'app.call args must be a JSON object when provided.'));
+  end;
+
+  try
+    lFound := False;
+    lCommand := Default(TAgentBridgeRegisteredCommand);
+    System.TMonitor.Enter(gCommandsLock);
+    try
+      if gRegisteredCommands <> nil then
+      begin
+        lFound := gRegisteredCommands.TryGetValue(lName, lCommand);
+      end;
+    finally
+      System.TMonitor.Exit(gCommandsLock);
+    end;
+
+    if not lFound or not Assigned(lCommand.Handler) then
+    begin
+      Exit(Failure('command_not_found', 'Unknown application command: ' + lName));
+    end;
+
+    InvalidateSnapshot;
+    try
+      lResult := lCommand.Handler(lArgs);
+    except
+      on lError: Exception do
+      begin
+        lResponse := Failure('command_failed', lError.ClassName + ': ' + lError.Message);
+        lResponse.AddPair('name', lName);
+        lResponse.AddPair('exceptionClass', lError.ClassName);
+        lResponse.AddPair('exceptionMessage', lError.Message);
+        Exit(lResponse);
+      end;
+    end;
+
+    lResponse := SuccessMutation('app.call', 'application-command');
+    lResponse.AddPair('name', lName);
+    if lResult = nil then
+    begin
+      lResponse.AddPair('result', TJSONNull.Create);
+    end else begin
+      lResponse.AddPair('result', lResult);
+    end;
+    Result := lResponse;
+  finally
+    lOwnedArgs.Free;
+  end;
+end;
+
+function TAccessibilityAgentBridgeState.ExecuteAppCommands: TJSONObject;
+var
+  i: Integer;
+  lCommand: TAgentBridgeRegisteredCommand;
+  lCommands: TJSONArray;
+  lEntry: TJSONObject;
+  lNames: TArray<string>;
+  lResponse: TJSONObject;
+begin
+  lCommands := TJSONArray.Create;
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if gRegisteredCommands <> nil then
+    begin
+      lNames := gRegisteredCommands.Keys.ToArray;
+      TArray.Sort<string>(lNames, TStringComparer.Ordinal);
+      for i := 0 to High(lNames) do
+      begin
+        if gRegisteredCommands.TryGetValue(lNames[i], lCommand) then
+        begin
+          lEntry := TJSONObject.Create;
+          lEntry.AddPair('name', lNames[i]);
+          lEntry.AddPair('description', lCommand.Description);
+          lCommands.AddElement(lEntry);
+        end;
+      end;
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+
+  lResponse := SuccessCommand('app.commands');
+  lResponse.AddPair('commands', lCommands);
+  Result := lResponse;
+end;
+
+function TAccessibilityAgentBridgeState.ExecuteGetProperty(aRequest: TJSONObject): TJSONObject;
+var
+  lAvailable: TJSONArray;
+  lControl: TControl;
+  lErrorCode: string;
+  lErrorMessage: string;
+  lFailure: TJSONObject;
+  lIncludeMaskedText: Boolean;
+  lName: string;
+  lNameValue: TJSONValue;
+  lPropInfo: PPropInfo;
+  lResponse: TJSONObject;
+  lTargetObject: TObject;
+begin
+  lNameValue := aRequest.GetValue('name');
+  if (lNameValue = nil) or (lNameValue.ClassType <> TJSONString) or (lNameValue.Value = '') then
+  begin
+    Exit(Failure('invalid_request', 'control.getProperty requires a non-empty string name.'));
+  end;
+  lName := lNameValue.Value;
+
+  if not ResolveRequestControl(aRequest, False, lControl, lFailure, True) then
+  begin
+    Exit(lFailure);
+  end;
+
+  if not ResolvePublishedProperty(lControl, lName, lTargetObject, lPropInfo, lErrorCode, lErrorMessage, lAvailable) then
+  begin
+    lResponse := Failure(lErrorCode, lErrorMessage);
+    if lAvailable <> nil then
+    begin
+      lResponse.AddPair('availableProperties', lAvailable);
+    end;
+    Exit(lResponse);
+  end;
+
+  lIncludeMaskedText := RequestIncludesMaskedText(aRequest);
+  lResponse := SuccessCommand('control.getProperty');
+  lResponse.AddPair('name', lName);
+  lResponse.AddPair('kind', PropertyKindName(lPropInfo));
+  lResponse.AddPair('value', ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText));
+  Result := lResponse;
+end;
+
+function TAccessibilityAgentBridgeState.ExecuteSetProperty(aRequest: TJSONObject): TJSONObject;
+var
+  lAvailable: TJSONArray;
+  lControl: TControl;
+  lErrorCode: string;
+  lErrorMessage: string;
+  lFailure: TJSONObject;
+  lFloatValue: Extended;
+  lIncludeMaskedText: Boolean;
+  lName: string;
+  lNameValue: TJSONValue;
+  lOldValue: TJSONValue;
+  lOrdValue: Int64;
+  lPropInfo: PPropInfo;
+  lResponse: TJSONObject;
+  lStringValue: string;
+  lTargetObject: TObject;
+  lValue: TJSONValue;
+begin
+  if not gMutationEnabled then
+  begin
+    Exit(Failure('mutation_disabled', 'Mutation commands are disabled.'));
+  end;
+
+  lNameValue := aRequest.GetValue('name');
+  if (lNameValue = nil) or (lNameValue.ClassType <> TJSONString) or (lNameValue.Value = '') then
+  begin
+    Exit(Failure('invalid_request', 'control.setProperty requires a non-empty string name.'));
+  end;
+  lName := lNameValue.Value;
+
+  lValue := aRequest.GetValue('value');
+  if lValue = nil then
+  begin
+    Exit(Failure('invalid_request', 'control.setProperty requires a value field.'));
+  end;
+
+  if not ResolveRequestControl(aRequest, False, lControl, lFailure, True) then
+  begin
+    Exit(lFailure);
+  end;
+
+  if not ResolvePublishedProperty(lControl, lName, lTargetObject, lPropInfo, lErrorCode, lErrorMessage, lAvailable) then
+  begin
+    lResponse := Failure(lErrorCode, lErrorMessage);
+    if lAvailable <> nil then
+    begin
+      lResponse.AddPair('availableProperties', lAvailable);
+    end;
+    Exit(lResponse);
+  end;
+
+  if not TryValidateAndParsePropertyValue(lPropInfo, lValue, lOrdValue, lFloatValue, lStringValue,
+    lErrorCode, lErrorMessage) then
+  begin
+    Exit(Failure(lErrorCode, lErrorMessage));
+  end;
+
+  lIncludeMaskedText := RequestIncludesMaskedText(aRequest);
+  lOldValue := ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText);
+  try
+    InvalidateSnapshot;
+    try
+      ApplyParsedPropertyValue(lTargetObject, lPropInfo, lOrdValue, lFloatValue, lStringValue);
+    except
+      on lError: Exception do
+      begin
+        Exit(Failure('property_set_failed', lError.ClassName + ': ' + RedactBridgeControlText(lControl,
+          lError.Message, TAccessibilityEditProtection.IsMasked(lControl))));
+      end;
+    end;
+
+    lResponse := SuccessMutation('control.setProperty', 'rtti-property-assignment');
+    lResponse.AddPair('name', lName);
+    lResponse.AddPair('kind', PropertyKindName(lPropInfo));
+    lResponse.AddPair('oldValue', lOldValue);
+    lOldValue := nil;
+    lResponse.AddPair('newValue', ReadPublishedPropertyJson(lControl, lTargetObject, lPropInfo, lIncludeMaskedText));
+    Result := lResponse;
+  finally
+    lOldValue.Free;
   end;
 end;
 
@@ -2372,6 +3234,9 @@ begin
   lCapabilities.AddElement(TJSONString.Create('snapshot-refs-v2'));
   lCapabilities.AddElement(TJSONString.Create('atomic-control-targets'));
   lCapabilities.AddElement(TJSONString.Create('action-invoke'));
+  lCapabilities.AddElement(TJSONString.Create('control-properties'));
+  lCapabilities.AddElement(TJSONString.Create('app-commands'));
+  lCapabilities.AddElement(TJSONString.Create('checklist-set-checked'));
   lResponse := TJSONObject.Create;
   AddBool(lResponse, 'ok', True);
   lResponse.AddPair('cmd', 'hello');
@@ -3002,13 +3867,21 @@ end;
 
 function TAccessibilityAgentBridgeState.ExecuteSetChecked(aRequest: TJSONObject): TJSONObject;
 var
+  lAfter: TCheckBoxState;
+  lBefore: TCheckBoxState;
   lChanged: Boolean;
   lCheckBox: TCustomCheckBox;
+  lCheckList: TCustomCheckListBox;
   lChecked: Boolean;
   lCheckedValue: TJSONValue;
   lControl: TControl;
   lFailure: TJSONObject;
+  lIndex: Integer;
+  lIndexValue: TJSONValue;
   lRadioButton: TRadioButton;
+  lStateText: string;
+  lStateValue: TJSONValue;
+  lTargetState: TCheckBoxState;
 begin
   if not gMutationEnabled then
   begin
@@ -3016,34 +3889,142 @@ begin
   end;
 
   lCheckedValue := aRequest.GetValue('checked');
-  if not (lCheckedValue is TJSONBool) then
+  lStateValue := aRequest.GetValue('state');
+  if lStateValue <> nil then
   begin
-    Exit(Failure('invalid_request', 'control.setChecked requires a Boolean checked value.'));
+    if lStateValue.ClassType <> TJSONString then
+    begin
+      Exit(Failure('invalid_request', 'control.setChecked state must be "checked", "unchecked", or "grayed".'));
+    end;
+    lStateText := lStateValue.Value;
+    if SameText(lStateText, 'checked') then
+    begin
+      lTargetState := cbChecked;
+      lChecked := True;
+    end else if SameText(lStateText, 'unchecked') then
+    begin
+      lTargetState := cbUnchecked;
+      lChecked := False;
+    end else if SameText(lStateText, 'grayed') then
+    begin
+      lTargetState := cbGrayed;
+      lChecked := False;
+    end else begin
+      Exit(Failure('invalid_request', 'control.setChecked state must be "checked", "unchecked", or "grayed".'));
+    end;
+    if lCheckedValue <> nil then
+    begin
+      if (not (lCheckedValue is TJSONBool)) or (lTargetState = cbGrayed) or
+        (TJSONBool(lCheckedValue).AsBoolean <> lChecked) then //PALOFF STWA6 guarded by is TJSONBool
+      begin
+        Exit(Failure('invalid_request', 'control.setChecked checked value conflicts with state.'));
+      end;
+    end;
+  end else begin
+    if not (lCheckedValue is TJSONBool) then
+    begin
+      Exit(Failure('invalid_request', 'control.setChecked requires a Boolean checked value or state.'));
+    end;
+    lChecked := TJSONBool(lCheckedValue).AsBoolean; //PALOFF STWA6 guarded by is TJSONBool
+    if lChecked then
+    begin
+      lTargetState := cbChecked;
+    end else begin
+      lTargetState := cbUnchecked;
+    end;
   end;
-  lChecked := TJSONBool(lCheckedValue).AsBoolean; //PALOFF STWA6 guarded by is TJSONBool
+
+  lIndex := -1;
+  lIndexValue := aRequest.GetValue('index');
+  if lIndexValue <> nil then
+  begin
+    if (not (lIndexValue is TJSONNumber)) or (not TryStrToInt(lIndexValue.Value, lIndex)) then
+    begin
+      Exit(Failure('invalid_request', 'control.setChecked index must be an integer.'));
+    end;
+  end;
 
   if not ResolveRequestControl(aRequest, True, lControl, lFailure) then
   begin
     Exit(lFailure);
   end;
 
-  if lControl is TCustomCheckBox then
+  if lControl is TCustomCheckListBox then
   begin
-    lCheckBox := lControl as TCustomCheckBox;
-    InvalidateSnapshot;
-    TAgentBridgeCheckBoxAccess(lCheckBox).Checked := lChecked;
-  end else if lControl is TRadioButton then
-  begin
-    lRadioButton := TRadioButton(lControl);
-    lChanged := lRadioButton.Checked <> lChecked;
-    InvalidateSnapshot;
-    lRadioButton.Checked := lChecked;
-    if lChanged and not lChecked then
+    if lIndexValue = nil then
     begin
-      TAgentBridgeControlAccess(lRadioButton).Click;
+      Exit(Failure('invalid_request', 'control.setChecked requires an integer index for TCustomCheckListBox.'));
+    end;
+    lCheckList := TCustomCheckListBox(lControl);
+    if (lIndex < 0) or (lIndex >= lCheckList.Items.Count) then
+    begin
+      Exit(Failure('index_out_of_bounds', 'CheckListBox item index is outside the available item range.'));
+    end;
+    if lCheckList.Header[lIndex] then
+    begin
+      Exit(Failure('unsupported_control', 'CheckListBox header items cannot be checked.'));
+    end;
+    if not lCheckList.ItemEnabled[lIndex] then
+    begin
+      Exit(Failure('control_disabled', 'CheckListBox item is disabled.'));
+    end;
+    if (lTargetState = cbGrayed) and not lCheckList.AllowGrayed then
+    begin
+      Exit(Failure('invalid_request', 'CheckListBox does not allow grayed state.'));
+    end;
+
+    lBefore := lCheckList.State[lIndex];
+    InvalidateSnapshot;
+    if lBefore <> lTargetState then
+    begin
+      lCheckList.State[lIndex] := lTargetState;
+      TAgentBridgeCheckListBoxAccess(lCheckList).ClickCheck;
+      if (lIndex >= 0) and (lIndex < lCheckList.Items.Count) then
+      begin
+        lAfter := lCheckList.State[lIndex];
+        if lAfter <> lBefore then
+        begin
+          TAccessibilityManagerInternals.NotifyCheckListStateChanged(lCheckList, lIndex, Ord(lBefore), Ord(lAfter));
+        end;
+      end;
     end;
   end else begin
-    Exit(Failure('unsupported_control', 'Control does not expose a supported checked state.'));
+    if lIndexValue <> nil then
+    begin
+      Exit(Failure('unsupported_control', 'Indexed control.setChecked requires a TCustomCheckListBox control.'));
+    end;
+
+    if lControl is TCustomCheckBox then
+    begin
+      lCheckBox := lControl as TCustomCheckBox;
+      if (lTargetState = cbGrayed) and not TAgentBridgeCheckBoxAccess(lCheckBox).AllowGrayed then
+      begin
+        Exit(Failure('invalid_request', 'CheckBox does not allow grayed state.'));
+      end;
+      InvalidateSnapshot;
+      if lStateValue <> nil then
+      begin
+        TAgentBridgeCheckBoxAccess(lCheckBox).State := lTargetState;
+      end else begin
+        TAgentBridgeCheckBoxAccess(lCheckBox).Checked := lChecked;
+      end;
+    end else if lControl is TRadioButton then
+    begin
+      if lTargetState = cbGrayed then
+      begin
+        Exit(Failure('invalid_request', 'RadioButton does not support grayed state.'));
+      end;
+      lRadioButton := TRadioButton(lControl);
+      lChanged := lRadioButton.Checked <> lChecked;
+      InvalidateSnapshot;
+      lRadioButton.Checked := lChecked;
+      if lChanged and not lChecked then
+      begin
+        TAgentBridgeControlAccess(lRadioButton).Click;
+      end;
+    end else begin
+      Exit(Failure('unsupported_control', 'Control does not expose a supported checked state.'));
+    end;
   end;
 
   Result := SuccessMutation('control.setChecked', 'vcl-checked-state');
@@ -3226,6 +4207,8 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.FormSummaryJson(aForm: TCustomForm): TJSONObject;
+var
+  lGuide: string;
 begin
   Result := TJSONObject.Create;
   Result.AddPair('name', aForm.Name);
@@ -3237,6 +4220,10 @@ begin
   AddBool(Result, 'active', Screen.ActiveCustomForm = aForm);
   AddUInt(Result, 'handle', UInt64(NativeUInt(TAccessibilityScanner.AllocatedControlHandle(aForm))));
   Result.AddPair('screenRect', RectJson(ControlScreenRect(aForm)));
+  if TryReadFormAgentGuide(aForm, lGuide) then
+  begin
+    Result.AddPair('guide', lGuide);
+  end;
 end;
 
 procedure TAccessibilityAgentBridgeState.FocusWinControl(aControl: TWinControl);
@@ -3520,7 +4507,7 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.ResolveRequestControl(aRequest: TJSONObject; aRequireActionable: Boolean;
-  out aControl: TControl; out aFailure: TJSONObject): Boolean;
+  out aControl: TControl; out aFailure: TJSONObject; aAllowFormTarget: Boolean): Boolean;
 var
   lControlName: string;
   lControlNameValue: TJSONValue;
@@ -3579,18 +4566,38 @@ begin
     lControlNameValue := lTarget.GetValue('controlName');
     lFormNamePresent := lTarget.GetValue('formName') <> nil;
     lFormHandlePresent := lTarget.GetValue('formHandle') <> nil;
-    if (lControlNameValue = nil) or (lControlNameValue.ClassType <> TJSONString) or
-      (lFormNamePresent = lFormHandlePresent) then
+    if lFormNamePresent = lFormHandlePresent then
     begin
       aFailure := Failure('invalid_request',
-        'Control target requires controlName and exactly one of formName or formHandle.');
+        'Control target requires exactly one of formName or formHandle.');
       Exit;
     end;
-    lControlName := lControlNameValue.Value;
-    if lControlName = '' then
+    if aAllowFormTarget then
     begin
-      aFailure := Failure('invalid_request', 'Control target controlName must not be empty.');
-      Exit;
+      if (lControlNameValue <> nil) and (lControlNameValue.ClassType <> TJSONString) then
+      begin
+        aFailure := Failure('invalid_request', 'Control target controlName must be a string.');
+        Exit;
+      end;
+      if lControlNameValue = nil then
+      begin
+        lControlName := '';
+      end else begin
+        lControlName := lControlNameValue.Value;
+      end;
+    end else begin
+      if (lControlNameValue = nil) or (lControlNameValue.ClassType <> TJSONString) then
+      begin
+        aFailure := Failure('invalid_request',
+          'Control target requires controlName and exactly one of formName or formHandle.');
+        Exit;
+      end;
+      lControlName := lControlNameValue.Value;
+      if lControlName = '' then
+      begin
+        aFailure := Failure('invalid_request', 'Control target controlName must not be empty.');
+        Exit;
+      end;
     end;
 
     if lFormNamePresent then
@@ -3632,25 +4639,30 @@ begin
       Exit;
     end;
 
-    aControl := FindControlByName(lForm, lControlName, lMatchCount);
-    if lMatchCount > 1 then
+    if aAllowFormTarget and (lControlName = '') then
     begin
-      aControl := nil;
-      aFailure := Failure('ambiguous_control',
-        'More than one control on the requested form has the name: ' + lControlName);
-      Exit;
-    end;
-    if aControl = nil then
-    begin
-      aFailure := Failure('control_not_found', 'Requested control was not found: ' + lControlName);
-      Exit;
-    end;
-    if (aControl <> lForm) and (GetParentForm(aControl, False) <> lForm) then
-    begin
-      aControl := nil;
-      aFailure := Failure('control_not_in_form',
-        'Requested control is owned by the selected form but belongs to a different visual form.');
-      Exit;
+      aControl := lForm;
+    end else begin
+      aControl := FindControlByName(lForm, lControlName, lMatchCount);
+      if lMatchCount > 1 then
+      begin
+        aControl := nil;
+        aFailure := Failure('ambiguous_control',
+          'More than one control on the requested form has the name: ' + lControlName);
+        Exit;
+      end;
+      if aControl = nil then
+      begin
+        aFailure := Failure('control_not_found', 'Requested control was not found: ' + lControlName);
+        Exit;
+      end;
+      if (aControl <> lForm) and (GetParentForm(aControl, False) <> lForm) then
+      begin
+        aControl := nil;
+        aFailure := Failure('control_not_in_form',
+          'Requested control is owned by the selected form but belongs to a different visual form.');
+        Exit;
+      end;
     end;
   end;
 
@@ -4501,6 +5513,34 @@ begin
   Result := gMutationEnabled;
 end;
 
+class procedure TAccessibilityAgentBridge.RegisterCommand(const aName: string; const aDescription: string;
+  const aHandler: TAgentBridgeCommandHandler);
+var
+  lCommand: TAgentBridgeRegisteredCommand;
+begin
+  if aName = '' then
+  begin
+    raise EArgumentException.Create('Agent bridge command name must not be empty.');
+  end;
+  if not Assigned(aHandler) then
+  begin
+    raise EArgumentNilException.Create('Agent bridge command handler must not be nil.');
+  end;
+
+  lCommand.Description := aDescription;
+  lCommand.Handler := aHandler;
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if gRegisteredCommands = nil then
+    begin
+      gRegisteredCommands := TDictionary<string, TAgentBridgeRegisteredCommand>.Create(TStringComparer.Ordinal);
+    end;
+    gRegisteredCommands.AddOrSetValue(aName, lCommand);
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
+
 class procedure TAccessibilityAgentBridge.SetMutationEnabled(aValue: Boolean);
 begin
   gMutationEnabled := aValue;
@@ -4511,12 +5551,35 @@ begin
   end;
 end;
 
+class function TAccessibilityAgentBridge.UnregisterCommand(const aName: string): Boolean;
+begin
+  Result := False;
+  if (aName = '') or (gCommandsLock = nil) then
+  begin
+    Exit;
+  end;
+
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if (gRegisteredCommands <> nil) and gRegisteredCommands.ContainsKey(aName) then
+    begin
+      gRegisteredCommands.Remove(aName);
+      Result := True;
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
+
 initialization
   gCaptureAdmissionLock := TObject.Create;
+  gCommandsLock := TObject.Create;
 
 finalization
   gCaptureAdmission := nil;
   gCaptureAdmissionLock.Free;
+  FreeAndNil(gRegisteredCommands);
+  FreeAndNil(gCommandsLock);
   FreeAndNil(gBridgeState);
 
 end.

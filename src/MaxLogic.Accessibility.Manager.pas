@@ -54,6 +54,8 @@ type
     class function GridDescriptionReadsSuppressed: Boolean; static;
     class function InstalledFormCount: Integer; static;
     class function ListMaintenanceWindow: HWND; static;
+    class procedure NotifyCheckListStateChanged(aList: TWinControl; aIndex: Integer;
+      aBeforeOrd, aAfterOrd: Integer); static;
     class procedure NotifyDrawGridDescriptionChanged(aGrid: TWinControl); static;
     class procedure NotifyGridHeadersChanged(aGrid: TWinControl); static;
     class function ReadHintController: TComponent; static;
@@ -397,6 +399,7 @@ type
     procedure AttachCheckListStateAnnotation(aHwnd: HWND);
     procedure DetachCheckListStateAnnotation;
     procedure HandleCheckListToggle(var aMessage: TMessage);
+    procedure NotifyCheckListItemStateChange(aIndex: Integer; aBefore, aAfter: TCheckBoxState);
     procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
@@ -5273,7 +5276,6 @@ var
   lBefore, lAfter: TCheckBoxState;
   lCount, lIndex: Integer;
   lList: TCustomCheckListBox;
-  lPublisher: IAccessibilityCheckListStatePublisher;
   lReadState: Boolean;
   lText: string;
 begin
@@ -5317,18 +5319,31 @@ begin
           lAfter := lList.State[lIndex];
           if lAfter <> lBefore then
           begin
-            NotifyAccessibilityWinEvent(EVENT_OBJECT_STATECHANGE, lList.Handle, cMsaaObjIdClient, lIndex + 1);
-            if Supports(fProvider, IAccessibilityCheckListStatePublisher, lPublisher) and
-              TAccessibilityProviderEvents.ClientsAreListening(fApi) then
-            begin
-              lPublisher.PublishCheckStateChange(lIndex, ToggleState(Ord(lBefore)), ToggleState(Ord(lAfter)));
-            end;
+            NotifyCheckListItemStateChange(lIndex, lBefore, lAfter);
           end;
         end;
       except
         TAccessibilityDiagnostics.LogBoundaryException('CheckList state after toggle', ExceptObject);
       end;
     end;
+  end;
+end;
+
+procedure TAccessibilityControlWindowHook.NotifyCheckListItemStateChange(aIndex: Integer;
+  aBefore, aAfter: TCheckBoxState);
+var
+  lPublisher: IAccessibilityCheckListStatePublisher;
+begin
+  if fPassive or (fControl = nil) or not fControl.HandleAllocated or (aBefore = aAfter) or (aIndex < 0) then
+  begin
+    Exit;
+  end;
+
+  NotifyAccessibilityWinEvent(EVENT_OBJECT_STATECHANGE, fControl.Handle, cMsaaObjIdClient, Cardinal(aIndex + 1));
+  if Supports(fProvider, IAccessibilityCheckListStatePublisher, lPublisher) and
+    TAccessibilityProviderEvents.ClientsAreListening(fApi) then
+  begin
+    lPublisher.PublishCheckStateChange(aIndex, ToggleState(Ord(aBefore)), ToggleState(Ord(aAfter)));
   end;
 end;
 
@@ -7642,6 +7657,32 @@ begin
   if TryGetManagerState(lState) then
   begin
     Result := lState.fMaintenanceWindow;
+  end;
+end;
+
+class procedure TAccessibilityManagerInternals.NotifyCheckListStateChanged(aList: TWinControl; aIndex: Integer;
+  aBeforeOrd, aAfterOrd: Integer);
+var
+  lFormHook: TAccessibilityFormWindowHook;
+  lHook: TAccessibilityControlWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  if (aList = nil) or not (aList is TCustomCheckListBox) or not aList.HandleAllocated or (aBeforeOrd = aAfterOrd) or
+    (aIndex < 0) then
+  begin
+    Exit;
+  end;
+
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(GetParentForm(aList));
+  if (lMarker = nil) or (lMarker.fHook = nil) then
+  begin
+    Exit;
+  end;
+
+  lFormHook := lMarker.fHook;
+  if lFormHook.fChildHooksByControl.TryGetValue(Pointer(aList), lHook) and (lHook <> nil) then
+  begin
+    lHook.NotifyCheckListItemStateChange(aIndex, TCheckBoxState(aBeforeOrd), TCheckBoxState(aAfterOrd));
   end;
 end;
 

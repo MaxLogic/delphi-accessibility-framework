@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-08
+
+### Added
+- Agent bridge RTTI property access (`control.getProperty`, `control.setProperty`) with one dotted level, masked-control readback protection, strict JSON type validation, and form-level targeting.
+- Agent bridge host command registry (`TAccessibilityAgentBridge.RegisterCommand` / `UnregisterCommand`, `app.commands`, `app.call`) with main-thread execution and contained exception reporting (`command_failed`), plus a `demo.status` command in the complex demo.
+- Agent bridge `control.setChecked` support for indexed `TCustomCheckListBox` items (including `AllowGrayed` via `state`), firing `OnClickCheck` once on change and reusing the framework's MSAA/UIA state-change notification path.
+- Agent bridge `forms.list` and `form.map` reporting of published `AgentGuide: string` form properties as `guide`.
+
 ## 2026-12-05
 
 ### Fixed

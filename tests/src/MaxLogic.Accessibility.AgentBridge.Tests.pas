@@ -176,6 +176,27 @@ type
     procedure QueuedInvokePreservesTargetDestructionWhenCallbackRaises;
     [Test]
     procedure MutationsAreGatedAndReportBackgroundSemantics;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure HelloReportsPropertyCommandAndCheckListCapabilities;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure GetPropertyReadsPublishedValuesDottedPathsAndEvents;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure GetPropertyMasksPasswordControlTextUnlessOptedIn;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure SetPropertyValidatesAndMutatesPublishedProperties;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure AppCommandsListCallHandleExceptionsAndLifecycle;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure SetCheckedSupportsCheckListBoxItemsAndStateAnnotations;
+    [Test]
+    [Category('AgentBridge,A11Y226')]
+    procedure FormAgentGuideIsReportedInFormsListAndFormMap;
   end;
 
 implementation
@@ -183,8 +204,8 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
   System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
-  Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
+  Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
+  Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
@@ -193,6 +214,36 @@ const
   cGridCellDescription = 'Synthetic described cell';
 
 type
+  TBridgePropertyTestForm = class(TForm)
+  private
+    fAgentGuide: string;
+    fCheckClicks: Integer;
+    fReadOnlyTag: string;
+  published
+    procedure ButtonClick(aSender: TObject);
+    procedure CheckListClickCheck(aSender: TObject);
+    property AgentGuide: string read fAgentGuide write fAgentGuide;
+    property ReadOnlyTag: string read fReadOnlyTag;
+  end;
+
+  TBridgeCheckListWinEventSink = class(TInterfacedObject, IAccessibilityWinEventSink)
+  private
+    fStateChangeChildIds: TList<Cardinal>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId, aChildId: Cardinal);
+    property StateChangeChildIds: TList<Cardinal> read fStateChangeChildIds;
+  end;
+
+  TBridgeAppExceptionTracker = class
+  private
+    fCount: Integer;
+  public
+    procedure HandleException(aSender: TObject; aError: Exception);
+    property Count: Integer read fCount;
+  end;
+
   TBridgeGridDescription = class
   public
     function Describe(aGrid: TDrawGrid; aCol, aRow: Integer): string;
@@ -5240,6 +5291,732 @@ begin
   finally
     lClickRecorder.Free;
     lForm.Free;
+  end;
+end;
+
+procedure TBridgePropertyTestForm.ButtonClick(aSender: TObject);
+begin
+  if aSender = nil then
+  begin
+    Exit;
+  end;
+end;
+
+procedure TBridgePropertyTestForm.CheckListClickCheck(aSender: TObject);
+begin
+  if aSender <> nil then
+  begin
+    Inc(fCheckClicks);
+  end;
+end;
+
+constructor TBridgeCheckListWinEventSink.Create;
+begin
+  inherited Create;
+  fStateChangeChildIds := TList<Cardinal>.Create;
+end;
+
+destructor TBridgeCheckListWinEventSink.Destroy;
+begin
+  fStateChangeChildIds.Free;
+  inherited Destroy;
+end;
+
+procedure TBridgeCheckListWinEventSink.NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId, aChildId: Cardinal);
+begin
+  if (aEvent = EVENT_OBJECT_STATECHANGE) and (aHwnd <> 0) and (aObjectId = Cardinal(OBJID_CLIENT)) then
+  begin
+    fStateChangeChildIds.Add(aChildId);
+  end;
+end;
+
+procedure TBridgeAppExceptionTracker.HandleException(aSender: TObject; aError: Exception);
+begin
+  if (aSender <> nil) or (aError <> nil) then
+  begin
+    Inc(fCount);
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.HelloReportsPropertyCommandAndCheckListCapabilities;
+var
+  lCapabilities: TJSONArray;
+  lHasAppCommands: Boolean;
+  lHasCheckList: Boolean;
+  lHasProperties: Boolean;
+  lResponse: TJSONObject;
+  i: Integer;
+begin
+  lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"hello"}'));
+  try
+    AssertOk(lResponse);
+    lCapabilities := lResponse.GetValue<TJSONArray>('capabilities');
+    lHasProperties := False;
+    lHasAppCommands := False;
+    lHasCheckList := False;
+    for i := 0 to Pred(lCapabilities.Count) do
+    begin
+      if lCapabilities.Items[i].Value = 'control-properties' then
+      begin
+        lHasProperties := True;
+      end else if lCapabilities.Items[i].Value = 'app-commands' then
+      begin
+        lHasAppCommands := True;
+      end else if lCapabilities.Items[i].Value = 'checklist-set-checked' then
+      begin
+        lHasCheckList := True;
+      end;
+    end;
+    Assert.IsTrue(lHasProperties, 'hello should advertise control-properties');
+    Assert.IsTrue(lHasAppCommands, 'hello should advertise app-commands');
+    Assert.IsTrue(lHasCheckList, 'hello should advertise checklist-set-checked');
+  finally
+    lResponse.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.GetPropertyReadsPublishedValuesDottedPathsAndEvents;
+var
+  i: Integer;
+  lAvailable: TJSONArray;
+  lButton: TButton;
+  lForm: TBridgePropertyTestForm;
+  lFoundCaption: Boolean;
+  lResponse: TJSONObject;
+begin
+  lForm := TBridgePropertyTestForm.CreateNew(nil);
+  try
+    lForm.Name := 'PropTestForm';
+    lForm.Caption := 'Property Form';
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Name := 'btnSave';
+    lButton.Caption := '&Save';
+    lButton.Font.Size := 11;
+    lButton.Align := alNone;
+    lButton.Anchors := [akLeft, akTop];
+    lButton.OnClick := lForm.ButtonClick;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"Caption"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('&Save', JsonText(lResponse, 'value'));
+      Assert.AreEqual('string', JsonText(lResponse, 'kind'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"Font.Size"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('integer', JsonText(lResponse, 'kind'));
+      Assert.AreEqual(11, lResponse.GetValue<Integer>('value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"Align"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('enumeration', JsonText(lResponse, 'kind'));
+      Assert.AreEqual('alNone', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"Anchors"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('set', JsonText(lResponse, 'kind'));
+      Assert.AreEqual('[akLeft,akTop]', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"OnClick"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('method', JsonText(lResponse, 'kind'));
+      Assert.AreEqual('TBridgePropertyTestForm.ButtonClick', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"OnEnter"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('method', JsonText(lResponse, 'kind'));
+      Assert.IsTrue(lResponse.GetValue('value') is TJSONNull, 'Unassigned event should return null');
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":"btnSave"},"name":"NoSuchProp"}'));
+    try
+      AssertFailure(lResponse, 'property_not_found');
+      lAvailable := lResponse.GetValue<TJSONArray>('availableProperties');
+      Assert.IsNotNull(lAvailable);
+      lFoundCaption := False;
+      for i := 0 to Pred(lAvailable.Count) do
+      begin
+        if lAvailable.Items[i].Value = 'Caption' then
+        begin
+          lFoundCaption := True;
+          Break;
+        end;
+      end;
+      Assert.IsTrue(lFoundCaption, 'availableProperties should list published properties such as Caption');
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm"},"name":"Caption"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('Property Form', JsonText(lResponse, 'value'));
+      Assert.AreEqual('string', JsonText(lResponse, 'kind'));
+    finally
+      lResponse.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"PropTestForm","controlName":""},"name":"Caption"}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('Property Form', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.GetPropertyMasksPasswordControlTextUnlessOptedIn;
+var
+  lControlInfo: TJSONObject;
+  lEdit: TEdit;
+  lEditRef: string;
+  lForm: TForm;
+  lMap: TJSONObject;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'MaskPropForm';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Name := 'edtSecret';
+    lEdit.PasswordChar := '*';
+    lEdit.Text := 'TopSecret42';
+
+    lMap := MapForm(lForm);
+    try
+      lEditRef := ControlRefByName(lMap, 'edtSecret');
+    finally
+      lMap.Free;
+    end;
+
+    lControlInfo := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lEditRef + '"}'));
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"MaskPropForm","controlName":"edtSecret"},"name":"Text"}'));
+    try
+      AssertOk(lControlInfo);
+      AssertOk(lResponse);
+      Assert.AreEqual('string', JsonText(lResponse, 'kind'));
+      Assert.AreEqual(JsonText(lControlInfo.GetValue<TJSONObject>('control'), 'value'),
+        JsonText(lResponse, 'value'));
+      Assert.IsFalse(Pos('TopSecret42', lResponse.ToJSON) > 0, 'Masked text must not leak without opt-in');
+    finally
+      lResponse.Free;
+      lControlInfo.Free;
+    end;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.getProperty","target":{"formName":"MaskPropForm","controlName":"edtSecret"},' +
+      '"name":"Text","includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      Assert.AreEqual('TopSecret42', JsonText(lResponse, 'value'));
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.SetPropertyValidatesAndMutatesPublishedProperties;
+var
+  lButton: TButton;
+  lEdit: TEdit;
+  lForm: TBridgePropertyTestForm;
+  lResponse: TJSONObject;
+begin
+  lForm := TBridgePropertyTestForm.CreateNew(nil);
+  try
+    lForm.Name := 'SetPropForm';
+    lForm.Caption := 'Before';
+    lForm.fReadOnlyTag := 'fixed';
+    lEdit := TEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Name := 'edtQty';
+    lEdit.MaxLength := 0;
+    lEdit.Color := clWindow;
+    lEdit.Align := alNone;
+    lEdit.Anchors := [akLeft, akTop];
+
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Name := 'btnRun';
+    lButton.OnClick := lForm.ButtonClick;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(False);
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+      '"name":"MaxLength","value":10}'));
+    try
+      AssertFailure(lResponse, 'mutation_disabled');
+      Assert.AreEqual(0, lEdit.MaxLength);
+    finally
+      lResponse.Free;
+    end;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"MaxLength","value":10}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('true', JsonText(lResponse, 'snapshotInvalidated'));
+        Assert.AreEqual(0, lResponse.GetValue<Integer>('oldValue'));
+        Assert.AreEqual(10, lResponse.GetValue<Integer>('newValue'));
+        Assert.AreEqual(10, lEdit.MaxLength);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Color","value":"clRed"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(Integer(clRed), Integer(lEdit.Color));
+        Assert.AreEqual(Integer(clRed), lResponse.GetValue<Integer>('newValue'));
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Color","value":255}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(255, Integer(lEdit.Color));
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Align","value":"alTop"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(Ord(alTop), Ord(lEdit.Align));
+        Assert.AreEqual('alTop', JsonText(lResponse, 'newValue'));
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Anchors","value":"[akLeft,akRight]"}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsTrue(lEdit.Anchors = [akLeft, akRight]);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Font.Size","value":14}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(14, lEdit.Font.Size);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm"},"name":"Caption","value":"After"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('After', lForm.Caption);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm"},"name":"ReadOnlyTag","value":"changed"}'));
+      try
+        AssertFailure(lResponse, 'property_readonly');
+        Assert.AreEqual('fixed', lForm.ReadOnlyTag);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Font","value":"TFont"}'));
+      try
+        AssertFailure(lResponse, 'unsupported_property_kind');
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"btnRun"},' +
+        '"name":"OnClick","value":"OtherClick"}'));
+      try
+        AssertFailure(lResponse, 'unsupported_property_kind');
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"MaxLength","value":"not-a-number"}'));
+      try
+        AssertFailure(lResponse, 'invalid_property_value');
+        Assert.AreEqual(10, lEdit.MaxLength);
+      finally
+        lResponse.Free;
+      end;
+
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setProperty","target":{"formName":"SetPropForm","controlName":"edtQty"},' +
+        '"name":"Enabled","value":"false"}'));
+      try
+        AssertFailure(lResponse, 'invalid_property_value');
+        Assert.IsTrue(lEdit.Enabled);
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.AppCommandsListCallHandleExceptionsAndLifecycle;
+var
+  i: Integer;
+  lCommands: TJSONArray;
+  lEntry: TJSONObject;
+  lFound: Boolean;
+  lOldOnException: TExceptionEvent;
+  lResponse: TJSONObject;
+  lTracker: TBridgeAppExceptionTracker;
+begin
+  lTracker := TBridgeAppExceptionTracker.Create;
+  lOldOnException := Application.OnException;
+  Application.OnException := lTracker.HandleException;
+  try
+    TAccessibilityAgentBridge.RegisterCommand('demo.echo', 'Echo args',
+      function(const aArgs: TJSONObject): TJSONValue
+      var
+        lOut: TJSONObject;
+      begin
+        lOut := TJSONObject.Create;
+        lOut.AddPair('echo', aArgs.GetValue<string>('msg', ''));
+        Result := lOut;
+      end);
+    TAccessibilityAgentBridge.RegisterCommand('demo.fail', 'Raise exception',
+      function(const aArgs: TJSONObject): TJSONValue
+      begin
+        raise EInvalidOperation.Create('boom');
+      end);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"app.commands"}'));
+      try
+        AssertOk(lResponse);
+        lCommands := lResponse.GetValue<TJSONArray>('commands');
+        lFound := False;
+        for i := 0 to Pred(lCommands.Count) do
+        begin
+          lEntry := lCommands.Items[i] as TJSONObject;
+          if JsonText(lEntry, 'name') = 'demo.echo' then
+          begin
+            Assert.AreEqual('Echo args', JsonText(lEntry, 'description'));
+            lFound := True;
+          end;
+        end;
+        Assert.IsTrue(lFound, 'app.commands should list demo.echo');
+      finally
+        lResponse.Free;
+      end;
+
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"app.call","name":"demo.echo","args":{"msg":"hi"}}'));
+      try
+        AssertFailure(lResponse, 'mutation_disabled');
+      finally
+        lResponse.Free;
+      end;
+
+      TAccessibilityAgentBridge.SetMutationEnabled(True);
+      try
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"app.call","name":"demo.echo","args":{"msg":"hi"}}'));
+        try
+          AssertOk(lResponse);
+          Assert.AreEqual('true', JsonText(lResponse, 'snapshotInvalidated'));
+          Assert.AreEqual('hi', lResponse.GetValue<TJSONObject>('result').GetValue<string>('echo'));
+        finally
+          lResponse.Free;
+        end;
+
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"app.call","name":"demo.unknown","args":{}}'));
+        try
+          AssertFailure(lResponse, 'command_not_found');
+        finally
+          lResponse.Free;
+        end;
+
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"app.call","name":"demo.fail","args":{}}'));
+        try
+          AssertFailure(lResponse, 'command_failed');
+          Assert.AreEqual('EInvalidOperation', JsonText(lResponse, 'exceptionClass'));
+          Assert.AreEqual('boom', JsonText(lResponse, 'exceptionMessage'));
+          Assert.AreEqual(0, lTracker.Count, 'Application.OnException must not be called');
+        finally
+          lResponse.Free;
+        end;
+
+        // Duplicate registration replaces previous handler and description.
+        TAccessibilityAgentBridge.RegisterCommand('demo.echo', 'Echo v2',
+          function(const aArgs: TJSONObject): TJSONValue
+          begin
+            Result := TJSONString.Create('v2:' + aArgs.GetValue<string>('msg', ''));
+          end);
+
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"app.call","name":"demo.echo","args":{"msg":"ok"}}'));
+        try
+          AssertOk(lResponse);
+          Assert.AreEqual('v2:ok', JsonText(lResponse, 'result'));
+        finally
+          lResponse.Free;
+        end;
+
+        Assert.IsTrue(TAccessibilityAgentBridge.UnregisterCommand('demo.echo'));
+        Assert.IsFalse(TAccessibilityAgentBridge.UnregisterCommand('demo.echo'));
+
+        lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+          '{"cmd":"app.call","name":"demo.echo","args":{}}'));
+        try
+          AssertFailure(lResponse, 'command_not_found');
+        finally
+          lResponse.Free;
+        end;
+      finally
+        TAccessibilityAgentBridge.SetMutationEnabled(False);
+      end;
+    finally
+      TAccessibilityAgentBridge.UnregisterCommand('demo.echo');
+      TAccessibilityAgentBridge.UnregisterCommand('demo.fail');
+    end;
+  finally
+    Application.OnException := lOldOnException;
+    lTracker.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.SetCheckedSupportsCheckListBoxItemsAndStateAnnotations;
+var
+  lCheckList: TCheckListBox;
+  lForm: TBridgePropertyTestForm;
+  lResponse: TJSONObject;
+  lSink: TBridgeCheckListWinEventSink;
+  lSinkIntf: IAccessibilityWinEventSink;
+begin
+  lForm := TBridgePropertyTestForm.CreateNew(nil);
+  lSink := TBridgeCheckListWinEventSink.Create;
+  lSinkIntf := lSink;
+  try
+    lForm.Name := 'CheckListBridgeForm';
+    lForm.SetBounds(40, 40, 320, 240);
+    lCheckList := TCheckListBox.Create(lForm);
+    lCheckList.Parent := lForm;
+    lCheckList.Name := 'chkList';
+    lCheckList.Items.Add('First');
+    lCheckList.Items.Add('Second');
+    lCheckList.Items.Add('Third');
+    lCheckList.OnClickCheck := lForm.CheckListClickCheck;
+    lForm.Visible := True;
+    lCheckList.HandleNeeded;
+
+    TAccessibilityManagerInternals.SetWinEventSink(lSinkIntf);
+    TAccessibilityManager.Install(lForm);
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setChecked","target":{"formName":"CheckListBridgeForm","controlName":"chkList"},' +
+        '"index":1,"checked":true}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsTrue(lCheckList.Checked[1]);
+        Assert.AreEqual(1, lForm.fCheckClicks);
+        Assert.AreEqual(1, Integer(lSink.StateChangeChildIds.Count));
+        Assert.AreEqual(Cardinal(2), lSink.StateChangeChildIds[0]);
+      finally
+        lResponse.Free;
+      end;
+
+      // Idempotent request fires neither OnClickCheck nor a duplicate MSAA event.
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setChecked","target":{"formName":"CheckListBridgeForm","controlName":"chkList"},' +
+        '"index":1,"checked":true}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(1, lForm.fCheckClicks);
+        Assert.AreEqual(1, Integer(lSink.StateChangeChildIds.Count));
+      finally
+        lResponse.Free;
+      end;
+
+      // Out of range index is refused.
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setChecked","target":{"formName":"CheckListBridgeForm","controlName":"chkList"},' +
+        '"index":5,"checked":true}'));
+      try
+        AssertFailure(lResponse, 'index_out_of_bounds');
+        Assert.AreEqual(1, lForm.fCheckClicks);
+      finally
+        lResponse.Free;
+      end;
+
+      // Grayed refused when AllowGrayed is False.
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setChecked","target":{"formName":"CheckListBridgeForm","controlName":"chkList"},' +
+        '"index":1,"state":"grayed"}'));
+      try
+        AssertFailure(lResponse, 'invalid_request');
+        Assert.AreEqual(Ord(cbChecked), Ord(lCheckList.State[1]));
+      finally
+        lResponse.Free;
+      end;
+
+      // Grayed accepted when AllowGrayed is True.
+      lCheckList.AllowGrayed := True;
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.setChecked","target":{"formName":"CheckListBridgeForm","controlName":"chkList"},' +
+        '"index":1,"state":"grayed"}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(Ord(cbGrayed), Ord(lCheckList.State[1]));
+        Assert.AreEqual(2, lForm.fCheckClicks);
+        Assert.AreEqual(2, Integer(lSink.StateChangeChildIds.Count));
+        Assert.AreEqual(Cardinal(2), lSink.StateChangeChildIds[1]);
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+      TAccessibilityManager.Uninstall;
+      TAccessibilityManagerInternals.SetWinEventSink(nil);
+    end;
+  finally
+    lSinkIntf := nil;
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormAgentGuideIsReportedInFormsListAndFormMap;
+var
+  i: Integer;
+  lEntry: TJSONObject;
+  lForms: TJSONArray;
+  lFoundGuided: Boolean;
+  lFoundPlain: Boolean;
+  lGuidedForm: TBridgePropertyTestForm;
+  lMap: TJSONObject;
+  lPlainForm: TForm;
+  lResponse: TJSONObject;
+begin
+  lGuidedForm := TBridgePropertyTestForm.CreateNew(nil);
+  lPlainForm := TForm.CreateNew(nil);
+  try
+    lGuidedForm.Name := 'GuidedForm';
+    lGuidedForm.AgentGuide := 'Enter quantity then click Save.';
+    lGuidedForm.Visible := True;
+
+    lPlainForm.Name := 'PlainForm';
+    lPlainForm.Visible := True;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"forms.list"}'));
+    try
+      AssertOk(lResponse);
+      lForms := lResponse.GetValue<TJSONArray>('forms');
+      lFoundGuided := False;
+      lFoundPlain := False;
+      for i := 0 to Pred(lForms.Count) do
+      begin
+        lEntry := lForms.Items[i] as TJSONObject;
+        if JsonText(lEntry, 'name') = 'GuidedForm' then
+        begin
+          Assert.AreEqual('Enter quantity then click Save.', JsonText(lEntry, 'guide'));
+          lFoundGuided := True;
+        end else if JsonText(lEntry, 'name') = 'PlainForm' then
+        begin
+          Assert.IsNull(lEntry.GetValue('guide'), 'Forms without AgentGuide must omit guide');
+          lFoundPlain := True;
+        end;
+      end;
+      Assert.IsTrue(lFoundGuided);
+      Assert.IsTrue(lFoundPlain);
+    finally
+      lResponse.Free;
+    end;
+
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.map","target":"name","name":"GuidedForm","includeAccessibility":false}'));
+    try
+      AssertOk(lMap);
+      Assert.AreEqual('Enter quantity then click Save.',
+        JsonText(lMap.GetValue<TJSONObject>('form'), 'guide'));
+    finally
+      lMap.Free;
+    end;
+
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.map","target":"name","name":"PlainForm","includeAccessibility":false}'));
+    try
+      AssertOk(lMap);
+      Assert.IsNull(lMap.GetValue<TJSONObject>('form').GetValue('guide'),
+        'Forms without AgentGuide must omit guide in form.map');
+    finally
+      lMap.Free;
+    end;
+  finally
+    lPlainForm.Free;
+    lGuidedForm.Free;
   end;
 end;
 

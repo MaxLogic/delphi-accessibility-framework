@@ -4,7 +4,7 @@ program AccessibilityComplexDemo;
 {$STRONGLINKTYPES ON}
 
 uses
-  System.SysUtils,
+  System.JSON, System.SysUtils,
   {$IF DEFINED(madExcept) AND DEFINED(DEBUG)}
   Winapi.Windows,
   {$IFEND}
@@ -22,6 +22,7 @@ uses
 const
   cDemoAgentBridgeMutationsSwitch = '--a11y-agent-bridge-mutations';
   cDemoAgentBridgePipePrefix = '--a11y-agent-bridge-pipe=';
+  cDemoAgentBridgeStatusCommand = 'demo.status';
   cDemoAgentBridgeSwitch = '--a11y-agent-bridge';
   cDemoDiagnosticsSwitch = '--a11y-diagnostics';
 
@@ -87,6 +88,23 @@ begin
   end;
 
   lPipeName := DemoAgentBridgePipeName;
+  TAccessibilityAgentBridge.RegisterCommand(cDemoAgentBridgeStatusCommand,
+    'Return the active form name and visible form count for the accessibility demo.',
+    function(const aArgs: TJSONObject): TJSONValue
+    var
+      lActiveFormName: string;
+      lResult: TJSONObject;
+    begin
+      lActiveFormName := '';
+      if Screen.ActiveCustomForm <> nil then
+      begin
+        lActiveFormName := Screen.ActiveCustomForm.Name;
+      end;
+      lResult := TJSONObject.Create;
+      lResult.AddPair('activeForm', lActiveFormName);
+      lResult.AddPair('formCount', TJSONNumber.Create(Screen.CustomFormCount));
+      Result := lResult;
+    end);
   TAccessibilityAgentBridgePipeServer.Start(lPipeName);
   TAccessibilityDiagnostics.Log('Agent bridge pipe server started: ' + TAccessibilityAgentBridgePipeServer.PipeName);
 
@@ -100,6 +118,7 @@ end;
 procedure StopDemoAgentBridge;
 begin
   TAccessibilityAgentBridge.SetMutationEnabled(False);
+  TAccessibilityAgentBridge.UnregisterCommand(cDemoAgentBridgeStatusCommand);
   TAccessibilityAgentBridgePipeServer.Stop;
 end;
 

@@ -95,7 +95,7 @@ The switch creates a fresh `AccessibilityComplexDemo.a11y.log` beside the execut
 {"cmd":"hello"}
 ```
 
-The response includes `ok`, `protocolVersion`, `frameworkName`, `processId`, `mutationEnabled`, and `capabilities`. Protocol version 2 advertises `background-command-mode`, `snapshot-refs-v2`, `atomic-control-targets`, and `action-invoke`. Typed mutation helpers require version 2, enabled mutations, and `background-command-mode` before sending the mutation. Targeted control helpers additionally require `snapshot-refs-v2` for a ref target shape or `atomic-control-targets` for a form-name/form-handle target shape. `bridge-action-invoke` requires `action-invoke`; tab and operation-status commands need no target capability.
+The response includes `ok`, `protocolVersion`, `frameworkName`, `processId`, `mutationEnabled`, and `capabilities`. Protocol version 2 advertises `background-command-mode`, `snapshot-refs-v2`, `atomic-control-targets`, `action-invoke`, `control-properties`, `app-commands`, and `checklist-set-checked`. Typed mutation helpers require version 2, enabled mutations, and `background-command-mode` before sending the mutation. Targeted control helpers additionally require `snapshot-refs-v2` for a ref target shape or `atomic-control-targets` for a form-name/form-handle target shape. `bridge-action-invoke` requires `action-invoke`; property helpers require `control-properties`; application command helpers require `app-commands`; indexed `TCheckListBox` state updates require `checklist-set-checked`; tab and operation-status commands need no target capability.
 
 Protocol version 2 introduces intentional protocol-version-2 compatibility breaks: snapshot refs are generation-qualified as `@s<snapshotId>a<index>`, every mutation invalidates the current snapshot, protocol-v2 refs, atomic targets, and operation-status Boolean fields use strict JSON types, and atomic named targets reject duplicate, hidden, disabled, destroyed, or ambiguous controls. There is no hidden v1 emulation mode. An older or incompatible bridge is a reported command-mode blocker; automation must not silently switch to Foreground Input Mode. Raw `bridge-request` remains the deliberate escape hatch for an operator who intentionally targets an older bridge. Read-only generic UIA/Win32 inspection may continue only when it independently satisfies the task.
 
@@ -122,10 +122,18 @@ The desktop-control helper exposes `bridge-invoke`, `bridge-action-invoke`, `bri
 {"cmd":"controls.info","refs":["@s12a1","@s12a2","@s12a3"]}
 {"cmd":"control.resolve","target":{"formName":"MainForm","controlName":"SaveButton"},"detail":"target"}
 {"cmd":"control.resolve","ref":"@s12a2","detail":"target"}
+{"cmd":"control.getProperty","target":{"formName":"MainForm","controlName":"SaveButton"},"name":"Font.Size"}
+{"cmd":"app.commands"}
 {"cmd":"hitTest","x":500,"y":300}
 ```
 
 `window.info` returns the selected form's name, class, caption, visibility, enabled and active state, native handle, `screenRect`, `clientRect`, `clientScreenRect`, `pixelsPerInch`, and `windowState`. Use this before taking screenshots or doing coordinate-sensitive automation because it reports process-local VCL geometry.
+
+When a form publishes a string property named `AgentGuide`, `forms.list` and `form.map` (`form.guide`) include its value as `guide` (application-supplied data for the agent). Forms without a published `AgentGuide` string property omit `guide`.
+
+`control.getProperty` reads one published RTTI property (`value`, `kind`) of a resolved control or form (omit `controlName` or pass `""` to address the form itself). Up to one dotted level (`Font.Size`) is supported. Event properties return `ClassName.MethodName` or `null`. Unknown property names fail with `property_not_found` and include `availableProperties`. String properties directly on a masked control follow the same masking policy and `includeMaskedText` opt-in as `control.info`.
+
+`app.commands` lists application-registered commands (`name`, `description`) added via `TAccessibilityAgentBridge.RegisterCommand`.
 
 `form.map` returns opaque generation-qualified refs such as `@s12a0`, `@s12a1`, and `@s12a2`. Refs are scoped to one snapshot and become stale after a new map or any mutation, like browser automation element refs. Controls include VCL name, class, UIA-equivalent control type, caption, value, hint, accessible name/help text, enabled/visible/focus state, tab metadata, native handle, role-specific native state such as checkbox toggle state or selected list item, screen rectangle, and a center target point. `handle` is `0` when a control has not allocated a HWND yet; the bridge does not create hidden or lazy control windows just to report a snapshot.
 
@@ -195,6 +203,9 @@ Supported mutation commands:
 {"cmd":"control.focus","ref":"@s12a1"}
 {"cmd":"control.setText","target":{"formName":"MainForm","controlName":"Edit1"},"text":"exact text"}
 {"cmd":"control.setChecked","target":{"formName":"MainForm","controlName":"CheckBox1"},"checked":true}
+{"cmd":"control.setChecked","target":{"formName":"MainForm","controlName":"CheckList1"},"index":1,"checked":true}
+{"cmd":"control.setProperty","target":{"formName":"MainForm","controlName":"Edit1"},"name":"MaxLength","value":10}
+{"cmd":"app.call","name":"demo.status","args":{}}
 {"cmd":"control.select","target":{"formName":"MainForm","controlName":"ComboBox1"},"text":"Ready"}
 {"cmd":"control.select","target":{"formName":"MainForm","controlName":"OptionsList"},"indices":[1,3]}
 {"cmd":"control.invoke","target":{"formName":"MainForm","controlName":"ApplyButton"}}
@@ -211,7 +222,13 @@ Mutation responses include `snapshotInvalidated: true`, `mutationSemantics`, `hu
 
 `action.invoke` queues one uniquely named `TCustomAction` or `TMenuItem` under exactly one owner selected by `formName`, `formHandle`, or `dataModuleName`. It calls the native VCL `Execute` or `Click` path without activating the application or synthesizing input. The exact component instance is observed until dispatch; destruction or loss of visibility/enabled state fails the operation without invoking a replacement. `bridge-action-invoke` uses the same default-wait and `--async` lifecycle as `bridge-invoke`.
 
-`control.setChecked` supports stock VCL checkbox/radio semantics. `control.select` supports a single-select list or combo by zero-based `index` or exact-case `text`. For a `TCustomListBox` with `MultiSelect=True`, use an `indices` or `texts` array to replace the complete selected set; an empty array clears it. Every array entry is validated before state changes, and text must resolve to exactly one item. Changed state runs the native VCL application event path once; an idempotent request runs no event. Unsupported or non-actionable controls fail before mutation.
+`control.setChecked` supports stock VCL checkbox/radio semantics and indexed `TCustomCheckListBox` items (`index`, with `checked` or optional `state` of `"checked"`, `"unchecked"`, or `"grayed"` when `AllowGrayed` is enabled). Changing a checklist item fires `OnClickCheck` once and notifies the framework's MSAA/UIA state-change path; an idempotent request fires no event.
+
+`control.setProperty` writes one writable published RTTI property (`string`, `char`, `integer`, `int64`, `boolean`, `enumeration` by name, `set` as `"[a,b]"`, `float`, or `TColor` by name or integer) up to one dotted level, returning `oldValue` and `newValue` and invalidating the snapshot. Read-only, object, event/method, and unsupported property kinds, as well as mismatched JSON value types, are refused before mutation.
+
+`app.call` invokes a command registered with `TAccessibilityAgentBridge.RegisterCommand(aName, aDescription, aHandler)` on the VCL main thread with JSON `args` and returns its JSON `result`. Re-registering an existing name replaces the previous handler; `UnregisterCommand` removes it. Handler exceptions are caught and returned as `command_failed` with `exceptionClass` and `exceptionMessage` without reaching `Application.OnException`.
+
+`control.select` supports a single-select list or combo by zero-based `index` or exact-case `text`. For a `TCustomListBox` with `MultiSelect=True`, use an `indices` or `texts` array to replace the complete selected set; an empty array clears it. Every array entry is validated before state changes, and text must resolve to exactly one item. Changed state runs the native VCL application event path once; an idempotent request runs no event. Unsupported or non-actionable controls fail before mutation.
 
 `control.setText` and the historically named `control.typeText` both report `mutationSemantics:"raw-property-assignment"`. The latter appends to the original VCL `Text`, including ampersands, whitespace, and line breaks. Both commands report `userInputEventsGenerated:false`. Use guarded operating-system input when normal key processing is part of the proof.
 

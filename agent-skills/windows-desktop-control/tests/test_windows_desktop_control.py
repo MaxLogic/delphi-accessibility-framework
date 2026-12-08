@@ -4512,6 +4512,84 @@ class WindowsDesktopControlTests(unittest.TestCase):
             self.assertNotEqual(0, rc)
             self.assertEqual(["hello"], [r["cmd"] for r in sent])
 
+    def test_bridge_layout_check_command_gating_and_payloads(self) -> None:
+        helper = load_helper_module()
+        sent: list[dict[str, object]] = []
+        hello_state: dict[str, object] = {
+            "ok": True,
+            "cmd": "hello",
+            "protocolVersion": 2,
+            "mutationEnabled": False,
+            "capabilities": [
+                "background-command-mode",
+                "form-layout-check",
+            ],
+        }
+
+        def fake_bridge(_pipe: str, request_text: str, _timeout: int) -> dict[str, object]:
+            req = json.loads(request_text)
+            sent.append(req)
+            cmd = req["cmd"]
+            if cmd == "hello":
+                return dict(hello_state)
+            if cmd == "form.layoutCheck":
+                mutated = req.get("ppis") != []
+                resp: dict[str, object] = {
+                    "ok": True,
+                    "cmd": "form.layoutCheck",
+                    "protocolVersion": 2,
+                    "mutated": mutated,
+                    "formCount": 1,
+                    "forms": [],
+                    "findingCount": 0,
+                    "findings": [],
+                }
+                if mutated:
+                    resp["driveMode"] = "background-command"
+                return resp
+            return {"ok": True, "cmd": cmd, "protocolVersion": 2}
+
+        with mock.patch.object(helper, "bridge_request_bounded", side_effect=fake_bridge):
+            # Current-only check works even when mutationEnabled is False.
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-layout-check", "--pipe-name", "P", "--form", "MainForm", "--current-only"])
+            self.assertEqual(0, rc)
+            self.assertEqual({"cmd": "form.layoutCheck", "form": "MainForm", "ppis": []}, sent[-1])
+
+            # Default PPIs (requires mutation) fails closed when mutationEnabled is False.
+            sent.clear()
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-layout-check", "--pipe-name", "P", "--form", "*"])
+            self.assertNotEqual(0, rc)
+            self.assertEqual(["hello"], [r["cmd"] for r in sent])
+
+            # Out-of-range PPI is rejected client-side before talking to the bridge.
+            sent.clear()
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-layout-check", "--pipe-name", "P", "--ppis", "72"])
+            self.assertNotEqual(0, rc)
+            self.assertEqual([], sent)
+
+            # With mutations enabled, wildcard and explicit PPIs succeed.
+            hello_state["mutationEnabled"] = True
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-layout-check", "--pipe-name", "P", "--form", "*", "--ppis", "144", "192"])
+            self.assertEqual(0, rc)
+            self.assertEqual({"cmd": "form.layoutCheck", "form": "*", "ppis": [144, 192]}, sent[-1])
+
+            # Missing form-layout-check capability fails closed.
+            hello_state["capabilities"] = ["background-command-mode"]
+            sent.clear()
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-layout-check", "--pipe-name", "P", "--current-only"])
+            self.assertNotEqual(0, rc)
+            self.assertEqual(["hello"], [r["cmd"] for r in sent])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,12 +71,16 @@ const
   cFormMapMaximumMaxChildren = 2000;
   cFormMapMaximumMaxControls = 10000;
   cFormMapMaximumMaxDepth = 64;
+  cLayoutCheckMinPpi = 96;
+  cLayoutCheckMaxPpi = 480;
 
 type
   TAgentBridgeCheckBoxAccess = class(TCustomCheckBox);
   TAgentBridgeCheckListBoxAccess = class(TCustomCheckListBox);
   TAgentBridgeControlAccess = class(TControl);
   TAgentBridgeFormAccess = class(TCustomForm);
+  TAgentBridgeLabelAccess = class(TCustomLabel);
+  TAgentBridgeStaticTextAccess = class(TCustomStaticText);
   TAgentBridgeWinControlAccess = class(TWinControl);
 
   TAgentBridgeRegisteredCommand = record
@@ -187,6 +191,7 @@ type
     function ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
     function ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
     function ExecuteFocus(aRequest: TJSONObject): TJSONObject;
+    function ExecuteFormLayoutCheck(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormMap(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormsList: TJSONObject;
     function ExecuteGetProperty(aRequest: TJSONObject): TJSONObject;
@@ -218,6 +223,9 @@ type
     procedure AddControlResolutionContext(aJson: TJSONObject; aControl: TControl);
     procedure AddControlTargeting(aJson: TJSONObject; aControl: TControl; const aScreenRect: TRect;
       aFocusedHandle: HWND);
+    procedure CheckLayoutContainer(aForm: TCustomForm; aParent: TWinControl; const aParentPath: string;
+      aPpi: Integer; aIsBaseline: Boolean; aBitmap: TBitmap; aBaselineOverlaps: THashSet<string>;
+      aFindings: TJSONArray);
     procedure ClearSnapshot;
     procedure InvalidateSnapshot;
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
@@ -2721,6 +2729,9 @@ begin
   end else if lCommand = 'form.map' then
   begin
     Result := ExecuteFormMap(aRequest);
+  end else if lCommand = 'form.layoutCheck' then
+  begin
+    Result := ExecuteFormLayoutCheck(aRequest);
   end else if lCommand = 'provider.map' then
   begin
     Result := ExecuteProviderMap(aRequest);
@@ -3206,6 +3217,536 @@ begin
   Result := SuccessMutation('control.focus', 'vcl-focus-request');
 end;
 
+function LayoutCheckSizeJson(aWidth: Integer; aHeight: Integer): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  AddInt(Result, 'width', aWidth);
+  AddInt(Result, 'height', aHeight);
+end;
+
+function LayoutCheckPairKey(aFirst: TControl; aSecond: TControl): string;
+var
+  lFirst: NativeUInt;
+  lSecond: NativeUInt;
+begin
+  lFirst := NativeUInt(aFirst);
+  lSecond := NativeUInt(aSecond);
+  if lFirst < lSecond then
+  begin
+    Result := UIntToStr(lFirst) + ':' + UIntToStr(lSecond);
+  end else begin
+    Result := UIntToStr(lSecond) + ':' + UIntToStr(lFirst);
+  end;
+end;
+
+function LayoutCheckControlPath(const aParentPath: string; aControl: TControl; aIndex: Integer): string;
+var
+  lSegment: string;
+begin
+  if aControl.Name <> '' then
+  begin
+    lSegment := aControl.Name;
+  end else begin
+    lSegment := aControl.ClassName + '[' + IntToStr(aIndex) + ']';
+  end;
+
+  if aParentPath <> '' then
+  begin
+    Result := aParentPath + '.' + lSegment;
+  end else begin
+    Result := lSegment;
+  end;
+end;
+
+function TryGetLayoutCheckTextControl(aControl: TControl; out aCaption: string; out aShowAccelChar: Boolean): Boolean;
+begin
+  Result := False;
+  aCaption := '';
+  aShowAccelChar := True;
+  if aControl = nil then
+  begin
+    Exit;
+  end;
+
+  if aControl is TCustomLabel then
+  begin
+    if TAgentBridgeLabelAccess(aControl).WordWrap or TAgentBridgeLabelAccess(aControl).AutoSize then
+    begin
+      Exit;
+    end;
+    aCaption := TAgentBridgeControlAccess(aControl).Caption;
+    aShowAccelChar := TAgentBridgeLabelAccess(aControl).ShowAccelChar;
+    Exit(True);
+  end;
+
+  if aControl is TCustomStaticText then
+  begin
+    aCaption := TAgentBridgeControlAccess(aControl).Caption;
+    aShowAccelChar := TAgentBridgeStaticTextAccess(aControl).ShowAccelChar;
+    Exit(True);
+  end;
+
+  if (aControl is TCustomButton) or (aControl is TSpeedButton) or (aControl is TCustomCheckBox) or
+    (aControl is TRadioButton) then
+  begin
+    aCaption := TAgentBridgeControlAccess(aControl).Caption;
+    Exit(True);
+  end;
+end;
+
+function MeasureLayoutTextExtent(aBitmap: TBitmap; aFont: TFont; const aText: string;
+  aShowAccelChar: Boolean): TSize;
+var
+  lDc: HDC;
+  lFlags: UINT;
+  lOldFont: HGDIOBJ;
+  lRect: TRect;
+begin
+  Result := TSize.Create(0, 0);
+  if (aBitmap = nil) or (aFont = nil) or (aText = '') then
+  begin
+    Exit;
+  end;
+
+  aBitmap.Canvas.Font.PixelsPerInch := aFont.PixelsPerInch;
+  aBitmap.Canvas.Font.Assign(aFont);
+  aBitmap.Canvas.Font.Height := aFont.Height;
+  lRect := Rect(0, 0, 0, 0);
+  lFlags := DT_CALCRECT;
+  if not aShowAccelChar then
+  begin
+    lFlags := lFlags or DT_NOPREFIX;
+  end;
+  lDc := aBitmap.Canvas.Handle;
+  lOldFont := SelectObject(lDc, aBitmap.Canvas.Font.Handle);
+  try
+    DrawText(lDc, PChar(aText), Length(aText), lRect, lFlags);
+  finally
+    SelectObject(lDc, lOldFont);
+  end;
+  Result := TSize.Create(lRect.Width, lRect.Height);
+end;
+
+function CreateLayoutFindingJson(const aKind: string; aForm: TCustomForm; aControl: TControl; const aPath: string;
+  aPpi: Integer; const aRect: TRect; const aMeasured: TSize; const aAvailable: TSize): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('kind', aKind);
+  Result.AddPair('form', aForm.Name);
+  Result.AddPair('control', aControl.Name);
+  Result.AddPair('path', aPath);
+  Result.AddPair('className', aControl.ClassName);
+  AddInt(Result, 'ppi', aPpi);
+  Result.AddPair('rect', RectJson(aRect));
+  Result.AddPair('measured', LayoutCheckSizeJson(aMeasured.cx, aMeasured.cy));
+  Result.AddPair('available', LayoutCheckSizeJson(aAvailable.cx, aAvailable.cy));
+end;
+
+function ParseLayoutCheckPpis(aRequest: TJSONObject; out aPpis: TArray<Integer>; out aError: string): Boolean;
+var
+  i: Integer;
+  j: Integer;
+  lArray: TJSONArray;
+  lDuplicate: Boolean;
+  lItem: TJSONValue;
+  lPpi: Integer;
+  lPpisValue: TJSONValue;
+  lResultList: TList<Integer>;
+begin
+  Result := False;
+  aPpis := nil;
+  aError := '';
+
+  lPpisValue := aRequest.GetValue('ppis');
+  if lPpisValue = nil then
+  begin
+    aPpis := [144, 192];
+    Exit(True);
+  end;
+
+  if not (lPpisValue is TJSONArray) then
+  begin
+    aError := 'ppis must be a JSON array of integers in the range 96..480.';
+    Exit;
+  end;
+
+  lArray := TJSONArray(lPpisValue);
+  lResultList := TList<Integer>.Create;
+  try
+    for i := 0 to Pred(lArray.Count) do
+    begin
+      lItem := lArray.Items[i];
+      if not (lItem is TJSONNumber) or (not TryStrToInt(lItem.Value, lPpi)) then
+      begin
+        aError := 'Each entry in ppis must be an integer in the range 96..480.';
+        Exit;
+      end;
+      if (lPpi < cLayoutCheckMinPpi) or (lPpi > cLayoutCheckMaxPpi) then
+      begin
+        aError := Format('Requested PPI %d is outside the allowed range %d..%d.',
+          [lPpi, cLayoutCheckMinPpi, cLayoutCheckMaxPpi]);
+        Exit;
+      end;
+
+      lDuplicate := False;
+      for j := 0 to Pred(lResultList.Count) do
+      begin
+        if lResultList[j] = lPpi then
+        begin
+          lDuplicate := True;
+          Break;
+        end;
+      end;
+      if not lDuplicate then
+      begin
+        lResultList.Add(lPpi);
+      end;
+    end;
+
+    aPpis := lResultList.ToArray;
+    Result := True;
+  finally
+    lResultList.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeState.CheckLayoutContainer(aForm: TCustomForm; aParent: TWinControl;
+  const aParentPath: string; aPpi: Integer; aIsBaseline: Boolean; aBitmap: TBitmap;
+  aBaselineOverlaps: THashSet<string>; aFindings: TJSONArray);
+var
+  k: Integer;
+  m: Integer;
+  lAvailable: TSize;
+  lCaption: string;
+  lChild: TControl;
+  lChildPath: string;
+  lChildRect: TRect;
+  lExtent: TSize;
+  lFinding: TJSONObject;
+  lIntersect: TRect;
+  lOther: TControl;
+  lOtherPath: string;
+  lOtherRect: TRect;
+  lPairKey: string;
+  lParentClient: TRect;
+  lShowAccelChar: Boolean;
+  lVisibleChildren: TList<TControl>;
+  lVisiblePaths: TList<string>;
+begin
+  lParentClient := Rect(0, 0, aParent.ClientWidth, aParent.ClientHeight);
+  lVisibleChildren := TList<TControl>.Create;
+  lVisiblePaths := TList<string>.Create;
+  try
+    for k := 0 to Pred(aParent.ControlCount) do
+    begin
+      lChild := aParent.Controls[k];
+      if not ControlIsVisibleChildInActivePage(lChild) then
+      begin
+        Continue;
+      end;
+
+      lChildPath := LayoutCheckControlPath(aParentPath, lChild, k);
+      lChildRect := lChild.BoundsRect;
+      lVisibleChildren.Add(lChild);
+      lVisiblePaths.Add(lChildPath);
+
+      if (lChildRect.Left < lParentClient.Left) or (lChildRect.Top < lParentClient.Top) or
+        (lChildRect.Right > lParentClient.Right) or (lChildRect.Bottom > lParentClient.Bottom) then
+      begin
+        lFinding := CreateLayoutFindingJson('OUTSIDE', aForm, lChild, lChildPath, aPpi, lChildRect,
+          TSize.Create(lChildRect.Width, lChildRect.Height),
+          TSize.Create(lParentClient.Width, lParentClient.Height));
+        lFinding.AddPair('parentControl', aParent.Name);
+        lFinding.AddPair('parentRect', RectJson(lParentClient));
+        aFindings.AddElement(lFinding);
+      end;
+
+      if TryGetLayoutCheckTextControl(lChild, lCaption, lShowAccelChar) and (lCaption <> '') then
+      begin
+        lExtent := MeasureLayoutTextExtent(aBitmap, TAgentBridgeControlAccess(lChild).Font, lCaption,
+          lShowAccelChar);
+        lAvailable := TSize.Create(lChild.ClientWidth, lChild.ClientHeight);
+        if lExtent.cx > lAvailable.cx then
+        begin
+          lFinding := CreateLayoutFindingJson('TEXT_WIDE', aForm, lChild, lChildPath, aPpi, lChildRect,
+            lExtent, lAvailable);
+          aFindings.AddElement(lFinding);
+        end;
+        if lExtent.cy > lAvailable.cy then
+        begin
+          lFinding := CreateLayoutFindingJson('TEXT_TALL', aForm, lChild, lChildPath, aPpi, lChildRect,
+            lExtent, lAvailable);
+          aFindings.AddElement(lFinding);
+        end;
+      end;
+
+      if lChild is TWinControl then
+      begin
+        CheckLayoutContainer(aForm, TWinControl(lChild), lChildPath, aPpi, aIsBaseline, aBitmap,
+          aBaselineOverlaps, aFindings);
+      end;
+    end;
+
+    for k := 0 to Pred(lVisibleChildren.Count) do
+    begin
+      lChild := lVisibleChildren[k];
+      lChildRect := lChild.BoundsRect;
+      for m := k + 1 to Pred(lVisibleChildren.Count) do
+      begin
+        lOther := lVisibleChildren[m];
+        lOtherRect := lOther.BoundsRect;
+        if IntersectRect(lIntersect, lChildRect, lOtherRect) then
+        begin
+          lPairKey := LayoutCheckPairKey(lChild, lOther);
+          if aIsBaseline then
+          begin
+            aBaselineOverlaps.Add(lPairKey);
+          end else if not aBaselineOverlaps.Contains(lPairKey) then
+          begin
+            lChildPath := lVisiblePaths[k];
+            lOtherPath := lVisiblePaths[m];
+            lFinding := CreateLayoutFindingJson('OVERLAP', aForm, lChild, lChildPath, aPpi, lChildRect,
+              TSize.Create(lIntersect.Width, lIntersect.Height),
+              TSize.Create(lChildRect.Width, lChildRect.Height));
+            lFinding.AddPair('otherControl', lOther.Name);
+            lFinding.AddPair('otherPath', lOtherPath);
+            lFinding.AddPair('otherClassName', lOther.ClassName);
+            lFinding.AddPair('otherRect', RectJson(lOtherRect));
+            lFinding.AddPair('intersectionRect', RectJson(lIntersect));
+            aFindings.AddElement(lFinding);
+          end;
+        end;
+      end;
+    end;
+  finally
+    lVisiblePaths.Free;
+    lVisibleChildren.Free;
+  end;
+end;
+
+function TAccessibilityAgentBridgeState.ExecuteFormLayoutCheck(aRequest: TJSONObject): TJSONObject;
+var
+  i: Integer;
+  j: Integer;
+  lBaselineOverlaps: THashSet<string>;
+  lBitmap: TBitmap;
+  lCheckedPpis: TJSONArray;
+  lDrift: TJSONObject;
+  lDriftHeight: Integer;
+  lDriftLeft: Integer;
+  lDriftPpi: Integer;
+  lDriftTop: Integer;
+  lDriftWidth: Integer;
+  lError: string;
+  lFindings: TJSONArray;
+  lForm: TCustomForm;
+  lFormEntry: TJSONObject;
+  lFormName: string;
+  lFormParam: TJSONValue;
+  lFormPath: string;
+  lForms: TList<TCustomForm>;
+  lFormsJson: TJSONArray;
+  lMatchCount: Integer;
+  lNeedsMutation: Boolean;
+  lOriginalBounds: TRect;
+  lOriginalPpi: Integer;
+  lPpi: Integer;
+  lPpis: TArray<Integer>;
+  lRestoredBounds: TRect;
+  lRestoredPpi: Integer;
+  lResponse: TJSONObject;
+  lTargetValue: string;
+  lWildcard: Boolean;
+begin
+  if not ParseLayoutCheckPpis(aRequest, lPpis, lError) then
+  begin
+    Exit(Failure('invalid_request', lError));
+  end;
+
+  lForms := TList<TCustomForm>.Create;
+  try
+    lWildcard := False;
+    lFormParam := aRequest.GetValue('form');
+    lTargetValue := RequestString(aRequest, 'target');
+    if lFormParam <> nil then
+    begin
+      if not (lFormParam is TJSONString) then
+      begin
+        Exit(Failure('invalid_request', 'form must be a JSON string (form name or "*").'));
+      end;
+      lFormName := TJSONString(lFormParam).Value;
+      if lFormName = '*' then
+      begin
+        lWildcard := True;
+      end else if lFormName <> '' then
+      begin
+        lForm := FindFormByName(lFormName, lMatchCount);
+        if lForm = nil then
+        begin
+          Exit(Failure('form_not_found', 'Requested form was not found.'));
+        end;
+        lForms.Add(lForm);
+      end else begin
+        Exit(Failure('invalid_request', 'form must not be empty.'));
+      end;
+    end else if lTargetValue = '*' then
+    begin
+      lWildcard := True;
+    end else begin
+      lForm := ResolveForm(aRequest);
+      if lForm = nil then
+      begin
+        Exit(Failure('form_not_found', 'Requested form was not found.'));
+      end;
+      lForms.Add(lForm);
+    end;
+
+    if lWildcard then
+    begin
+      for i := 0 to Pred(Screen.CustomFormCount) do
+      begin
+        lForm := Screen.CustomForms[i];
+        if lForm.Visible and (lForm.Name <> '') then
+        begin
+          lForms.Add(lForm);
+        end;
+      end;
+    end;
+
+    lNeedsMutation := False;
+    for i := 0 to Pred(lForms.Count) do
+    begin
+      lForm := lForms[i];
+      lOriginalPpi := lForm.PixelsPerInch;
+      for j := 0 to High(lPpis) do
+      begin
+        if lPpis[j] <> lOriginalPpi then
+        begin
+          lNeedsMutation := True;
+          Break;
+        end;
+      end;
+      if lNeedsMutation then
+      begin
+        Break;
+      end;
+    end;
+
+    if lNeedsMutation and (not gMutationEnabled) then
+    begin
+      Exit(Failure('mutation_disabled',
+        'Bridge mutations are disabled. Only current-PPI layout checks are allowed.'));
+    end;
+
+    lFindings := TJSONArray.Create;
+    lFormsJson := TJSONArray.Create;
+    lBitmap := TBitmap.Create;
+    try
+      lBitmap.SetSize(1, 1);
+      for i := 0 to Pred(lForms.Count) do
+      begin
+        lForm := lForms[i];
+        lOriginalPpi := lForm.PixelsPerInch;
+        lOriginalBounds := lForm.BoundsRect;
+        lFormPath := lForm.Name;
+        if lFormPath = '' then
+        begin
+          lFormPath := lForm.ClassName;
+        end;
+
+        lCheckedPpis := TJSONArray.Create;
+        try
+          lCheckedPpis.Add(lOriginalPpi);
+          lBaselineOverlaps := THashSet<string>.Create(TStringComparer.Ordinal);
+          try
+            CheckLayoutContainer(lForm, lForm, lFormPath, lOriginalPpi, True, lBitmap, lBaselineOverlaps,
+              lFindings);
+
+            try
+              for j := 0 to High(lPpis) do
+              begin
+                lPpi := lPpis[j];
+                if lPpi = lOriginalPpi then
+                begin
+                  Continue;
+                end;
+                lForm.ScaleForPPI(lPpi);
+                lForm.Realign;
+                lCheckedPpis.Add(lPpi);
+                CheckLayoutContainer(lForm, lForm, lFormPath, lPpi, False, lBitmap, lBaselineOverlaps,
+                  lFindings);
+              end;
+            finally
+              if lForm.PixelsPerInch <> lOriginalPpi then
+              begin
+                lForm.ScaleForPPI(lOriginalPpi);
+                lForm.Realign;
+              end;
+            end;
+          finally
+            lBaselineOverlaps.Free;
+          end;
+
+          lRestoredPpi := lForm.PixelsPerInch;
+          lRestoredBounds := lForm.BoundsRect;
+          lDriftLeft := lRestoredBounds.Left - lOriginalBounds.Left;
+          lDriftTop := lRestoredBounds.Top - lOriginalBounds.Top;
+          lDriftWidth := lRestoredBounds.Width - lOriginalBounds.Width;
+          lDriftHeight := lRestoredBounds.Height - lOriginalBounds.Height;
+          lDriftPpi := lRestoredPpi - lOriginalPpi;
+
+          lDrift := TJSONObject.Create;
+          AddInt(lDrift, 'left', lDriftLeft);
+          AddInt(lDrift, 'top', lDriftTop);
+          AddInt(lDrift, 'width', lDriftWidth);
+          AddInt(lDrift, 'height', lDriftHeight);
+          AddInt(lDrift, 'ppi', lDriftPpi);
+          AddBool(lDrift, 'drifted', (lDriftPpi <> 0) or (lDriftLeft <> 0) or (lDriftTop <> 0) or
+            (lDriftWidth <> 0) or (lDriftHeight <> 0));
+
+          lFormEntry := TJSONObject.Create;
+          lFormEntry.AddPair('formName', lForm.Name);
+          lFormEntry.AddPair('className', lForm.ClassName);
+          AddInt(lFormEntry, 'originalPpi', lOriginalPpi);
+          AddInt(lFormEntry, 'restoredPpi', lRestoredPpi);
+          lFormEntry.AddPair('checkedPpis', lCheckedPpis);
+          lCheckedPpis := nil;
+          lFormEntry.AddPair('originalBounds', RectJson(lOriginalBounds));
+          lFormEntry.AddPair('restoredBounds', RectJson(lRestoredBounds));
+          lFormEntry.AddPair('drift', lDrift);
+          lFormsJson.AddElement(lFormEntry);
+        finally
+          lCheckedPpis.Free;
+        end;
+      end;
+
+      if lNeedsMutation then
+      begin
+        InvalidateSnapshot;
+        lResponse := SuccessMutation('form.layoutCheck', 'vcl-scale-for-ppi', True);
+      end else begin
+        lResponse := SuccessCommand('form.layoutCheck');
+        AddBool(lResponse, 'snapshotInvalidated', False);
+        AddBool(lResponse, 'mayBlockSynchronously', False);
+      end;
+      AddBool(lResponse, 'mutated', lNeedsMutation);
+      AddInt(lResponse, 'formCount', lFormsJson.Count);
+      lResponse.AddPair('forms', lFormsJson);
+      AddInt(lResponse, 'findingCount', lFindings.Count);
+      lResponse.AddPair('findings', lFindings);
+      Result := lResponse;
+    except
+      lBitmap.Free;
+      lFormsJson.Free;
+      lFindings.Free;
+      raise;
+    end;
+    lBitmap.Free;
+  finally
+    lForms.Free;
+  end;
+end;
+
 function TAccessibilityAgentBridgeState.ExecuteFormMap(aRequest: TJSONObject): TJSONObject;
 var
   lForm: TCustomForm;
@@ -3274,6 +3815,7 @@ begin
   lCapabilities.AddElement(TJSONString.Create('control-properties'));
   lCapabilities.AddElement(TJSONString.Create('app-commands'));
   lCapabilities.AddElement(TJSONString.Create('checklist-set-checked'));
+  lCapabilities.AddElement(TJSONString.Create('form-layout-check'));
   lResponse := TJSONObject.Create;
   AddBool(lResponse, 'ok', True);
   lResponse.AddPair('cmd', 'hello');

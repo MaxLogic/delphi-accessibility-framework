@@ -97,6 +97,7 @@ workflow; do not silently substitute foreground input.
 - Use `bridge-set-text`, `bridge-set-checked` (with `--index` and `--checked`/`--unchecked`/`--state` for `TCheckListBox`), and `bridge-select` to address
   controls directly. Text assignment does not prove key events or `OnChange`.
 - Use `bridge-get-property` / `bridge-set-property` for published RTTI properties (up to one dotted level) and `bridge-commands` / `bridge-call` for host-registered commands.
+- Use `bridge-layout-check` (`--form Name|'*'`, `--ppis 144 192`, or `--current-only`) to check high-DPI layout defects (`OUTSIDE`, `OVERLAP`, `TEXT_WIDE`, `TEXT_TALL`) and post-restore size drift; `--current-only` works without mutations, while scaling requires enabled mutations.
 - For single selection, use `--index` or exact `--text`. Multi-select lists use
   `--indices`, `--texts`, or `--clear-selection`; text must uniquely match an item.
 - Use `bridge-invoke` for a control and `bridge-action-invoke` for a uniquely named

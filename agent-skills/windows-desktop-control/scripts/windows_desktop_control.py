@@ -1502,6 +1502,49 @@ def command_bridge_call(args: argparse.Namespace) -> int:
         return fail(str(exc))
 
 
+def command_bridge_layout_check(args: argparse.Namespace) -> int:
+    try:
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        payload: dict[str, object] = {"cmd": "form.layoutCheck"}
+        if getattr(args, "form", None):
+            payload["form"] = args.form
+        elif getattr(args, "form_hwnd", None) is not None:
+            if args.form_hwnd <= 0:
+                raise ValueError("--form-hwnd must be a positive integer.")
+            payload["target"] = "handle"
+            payload["handle"] = args.form_hwnd
+        else:
+            payload["target"] = "focused"
+
+        ppis: list[int] | None = getattr(args, "ppis", None)
+        current_only = bool(getattr(args, "current_only", False))
+        if current_only:
+            payload["ppis"] = []
+        elif ppis is not None:
+            for ppi in ppis:
+                if ppi < 96 or ppi > 480:
+                    raise ValueError(f"Requested PPI {ppi} is outside the allowed range 96..480.")
+            payload["ppis"] = ppis
+
+        require_mutation = (not current_only) and (ppis is None)
+        require_bridge_v2(
+            args,
+            deadline,
+            required_capability="form-layout-check",
+            require_mutation=require_mutation,
+        )
+        response = bridge_typed_request(args, payload, deadline)
+        if response.get("ok") is True:
+            if response.get("mutated") is True:
+                require_background_response(response, "form.layoutCheck")
+            elif response.get("cmd") != "form.layoutCheck":
+                raise RuntimeError("Bridge response command did not match form.layoutCheck.")
+        print_json(response)
+        return 0 if response.get("ok") is True else 2
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
 def get_process_exe_path(pid: int) -> str | None:
     if pid <= 0 or not hasattr(kernel32, "QueryFullProcessImageNameW"):
         return None
@@ -3968,6 +4011,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", required=True)
     p.add_argument("--args-json")
     p.set_defaults(func=command_bridge_call)
+
+    p = sub.add_parser("bridge-layout-check")
+    add_typed_bridge_arguments(p, False)
+    layout_target = p.add_mutually_exclusive_group()
+    layout_target.add_argument("--form", help="Form name or '*' for all visible named forms")
+    layout_target.add_argument("--form-hwnd", type=int)
+    layout_ppis = p.add_mutually_exclusive_group()
+    layout_ppis.add_argument("--ppis", nargs="*", type=int, help="Target PPIs in 96..480 (default 144 192)")
+    layout_ppis.add_argument("--current-only", action="store_true", help="Check current layout only without scaling")
+    p.set_defaults(func=command_bridge_layout_check)
 
     p = sub.add_parser("bridge-targets")
     p.add_argument("--probe", action="store_true")

@@ -203,6 +203,12 @@ type
     [Test]
     [Category('AgentBridge,A11Y226')]
     procedure FormAgentGuideIsReportedInFormsListAndFormMap;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckDetectsTextWideOverlapOutsideAndRestoresPpi;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRespectsMutationGateWildcardAndValidation;
   end;
 
 implementation
@@ -220,6 +226,19 @@ const
   cGridCellDescription = 'Synthetic described cell';
 
 type
+  TBridgeLayoutCheckTestForm = class(TForm)
+  private
+    fBtnA: TButton;
+    fBtnB: TButton;
+    fCleanEdit: TEdit;
+    fHostPanel: TPanel;
+    fNarrowLabel: TLabel;
+    fPanelChild: TButton;
+    procedure HandleFormResize(aSender: TObject);
+  public
+    constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+  end;
+
   TBridgePropertyTestForm = class(TForm)
   private
     fAgentGuide: string;
@@ -6243,6 +6262,329 @@ begin
   finally
     lPlainForm.Free;
     lGuidedForm.Free;
+  end;
+end;
+
+constructor TBridgeLayoutCheckTestForm.CreateNew(aOwner: TComponent; aDummy: Integer);
+begin
+  inherited CreateNew(aOwner, aDummy);
+  Name := 'LayoutCheckTestForm';
+  AutoScroll := False;
+  Scaled := True;
+  ScalingFlags := [];
+  Font.Name := 'Segoe UI';
+  Font.Size := 9;
+  ClientWidth := 400;
+  ClientHeight := 300;
+
+  fNarrowLabel := TLabel.Create(Self);
+  fNarrowLabel.Parent := Self;
+  fNarrowLabel.Name := 'NarrowLabel';
+  fNarrowLabel.AutoSize := False;
+  fNarrowLabel.WordWrap := False;
+  fNarrowLabel.Caption := 'Customer number';
+  fNarrowLabel.SetBounds(10, 10, 140, 22);
+
+  fBtnA := TButton.Create(Self);
+  fBtnA.Parent := Self;
+  fBtnA.Name := 'BtnA';
+  fBtnA.Caption := 'OK';
+  fBtnA.SetBounds(10, 50, 80, 25);
+
+  fBtnB := TButton.Create(Self);
+  fBtnB.Parent := Self;
+  fBtnB.Name := 'BtnB';
+  fBtnB.Caption := 'Cancel';
+  fBtnB.SetBounds(92, 50, 80, 25);
+
+  fHostPanel := TPanel.Create(Self);
+  fHostPanel.Parent := Self;
+  fHostPanel.Name := 'HostPanel';
+  fHostPanel.Caption := '';
+  fHostPanel.SetBounds(10, 100, 150, 80);
+
+  fPanelChild := TButton.Create(Self);
+  fPanelChild.Parent := fHostPanel;
+  fPanelChild.Name := 'PanelChild';
+  fPanelChild.Caption := 'Go';
+  fPanelChild.SetBounds(10, 10, 100, 25);
+
+  fCleanEdit := TEdit.Create(Self);
+  fCleanEdit.Parent := Self;
+  fCleanEdit.Name := 'CleanEdit';
+  fCleanEdit.Text := 'OK';
+  fCleanEdit.SetBounds(10, 200, 120, 24);
+
+  OnResize := HandleFormResize;
+end;
+
+procedure TBridgeLayoutCheckTestForm.HandleFormResize(aSender: TObject);
+begin
+  // Deliberately simulate unscaled hardcoded pixel assignments in OnResize,
+  // which are clean at 96 PPI but break at 192 PPI.
+  if fNarrowLabel <> nil then
+  begin
+    fNarrowLabel.Width := 140;
+  end;
+  if fBtnB <> nil then
+  begin
+    fBtnB.Left := 92;
+  end;
+  if fHostPanel <> nil then
+  begin
+    fHostPanel.Width := 150;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckDetectsTextWideOverlapOutsideAndRestoresPpi;
+var
+  i: Integer;
+  lEntry: TJSONObject;
+  lFindings: TJSONArray;
+  lForm: TBridgeLayoutCheckTestForm;
+  lFormEntry: TJSONObject;
+  lForms: TJSONArray;
+  lFoundCleanEdit: Boolean;
+  lFoundOutside192: Boolean;
+  lFoundOverlap192: Boolean;
+  lFoundTextWide192: Boolean;
+  lKind: string;
+  lOriginalBounds: TRect;
+  lOriginalPpi: Integer;
+  lPpi: Integer;
+  lResponse: TJSONObject;
+  lControlName: string;
+begin
+  lForm := TBridgeLayoutCheckTestForm.CreateNew(nil);
+  try
+    lForm.Visible := True;
+    lOriginalPpi := lForm.PixelsPerInch;
+    lOriginalBounds := lForm.BoundsRect;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","target":"name","name":"LayoutCheckTestForm","ppis":[192]}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('form.layoutCheck', JsonText(lResponse, 'cmd'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('mutated'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('snapshotInvalidated'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('mayBlockSynchronously'));
+        Assert.AreEqual(1, JsonInt(lResponse, 'formCount'));
+
+        lForms := lResponse.GetValue<TJSONArray>('forms');
+        Assert.AreEqual(1, lForms.Count);
+        lFormEntry := lForms.Items[0] as TJSONObject;
+        Assert.AreEqual('LayoutCheckTestForm', JsonText(lFormEntry, 'formName'));
+        Assert.AreEqual(lOriginalPpi, JsonInt(lFormEntry, 'originalPpi'));
+        Assert.AreEqual(lOriginalPpi, JsonInt(lFormEntry, 'restoredPpi'));
+        Assert.IsNotNull(lFormEntry.GetValue<TJSONObject>('drift'));
+
+        lFindings := lResponse.GetValue<TJSONArray>('findings');
+        lFoundTextWide192 := False;
+        lFoundOverlap192 := False;
+        lFoundOutside192 := False;
+        lFoundCleanEdit := False;
+
+        for i := 0 to Pred(lFindings.Count) do
+        begin
+          lEntry := lFindings.Items[i] as TJSONObject;
+          lKind := JsonText(lEntry, 'kind');
+          lControlName := JsonText(lEntry, 'control');
+          lPpi := JsonInt(lEntry, 'ppi');
+
+          if lControlName = 'CleanEdit' then
+          begin
+            lFoundCleanEdit := True;
+          end;
+
+          if (lKind = 'TEXT_WIDE') and (lControlName = 'NarrowLabel') and (lPpi = 192) then
+          begin
+            lFoundTextWide192 := True;
+            Assert.IsTrue(JsonInt(lEntry.GetValue<TJSONObject>('measured'), 'width') >
+              JsonInt(lEntry.GetValue<TJSONObject>('available'), 'width'));
+            Assert.AreEqual('LayoutCheckTestForm.NarrowLabel', JsonText(lEntry, 'path'));
+          end else if (lKind = 'OVERLAP') and (lPpi = 192) and
+            (((lControlName = 'BtnA') and (JsonText(lEntry, 'otherControl') = 'BtnB')) or
+             ((lControlName = 'BtnB') and (JsonText(lEntry, 'otherControl') = 'BtnA'))) then
+          begin
+            lFoundOverlap192 := True;
+          end else if (lKind = 'OUTSIDE') and (lControlName = 'PanelChild') and (lPpi = 192) then
+          begin
+            lFoundOutside192 := True;
+            Assert.AreEqual('HostPanel', JsonText(lEntry, 'parentControl'));
+          end;
+        end;
+
+        Assert.IsTrue(lFoundTextWide192, 'Expected TEXT_WIDE finding for NarrowLabel at 192 PPI');
+        Assert.IsTrue(lFoundOverlap192, 'Expected OVERLAP finding for BtnA/BtnB at 192 PPI');
+        Assert.IsTrue(lFoundOutside192, 'Expected OUTSIDE finding for PanelChild at 192 PPI');
+        Assert.IsFalse(lFoundCleanEdit, 'CleanEdit must not produce any layout finding');
+
+        Assert.AreEqual(lForm.BoundsRect.Width - lOriginalBounds.Width,
+          JsonInt(lFormEntry.GetValue<TJSONObject>('drift'), 'width'),
+          'Reported width drift must match actual bounds difference');
+        Assert.AreEqual(lForm.BoundsRect.Height - lOriginalBounds.Height,
+          JsonInt(lFormEntry.GetValue<TJSONObject>('drift'), 'height'),
+          'Reported height drift must match actual bounds difference');
+        Assert.AreEqual(lForm.BoundsRect <> lOriginalBounds,
+          lFormEntry.GetValue<TJSONObject>('drift').GetValue<Boolean>('drifted'),
+          'drifted flag must match whether bounds differed after restore');
+      finally
+        lResponse.Free;
+      end;
+
+      Assert.AreEqual(lOriginalPpi, lForm.PixelsPerInch, 'Form PixelsPerInch must be restored');
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRespectsMutationGateWildcardAndValidation;
+var
+  i: Integer;
+  lCaps: TJSONArray;
+  lEntry: TJSONObject;
+  lFormA: TForm;
+  lFormB: TForm;
+  lForms: TJSONArray;
+  lFoundA: Boolean;
+  lFoundB: Boolean;
+  lFoundCap: Boolean;
+  lFoundOutside: Boolean;
+  lHiddenForm: TForm;
+  lOriginalPpi: Integer;
+  lOutBtn: TButton;
+  lResponse: TJSONObject;
+begin
+  lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"hello"}'));
+  try
+    AssertOk(lResponse);
+    lCaps := lResponse.GetValue<TJSONArray>('capabilities');
+    lFoundCap := False;
+    for i := 0 to Pred(lCaps.Count) do
+    begin
+      if lCaps.Items[i].Value = 'form-layout-check' then
+      begin
+        lFoundCap := True;
+        Break;
+      end;
+    end;
+    Assert.IsTrue(lFoundCap, 'hello must advertise form-layout-check');
+  finally
+    lResponse.Free;
+  end;
+
+  lFormA := TForm.CreateNew(nil);
+  lFormB := TForm.CreateNew(nil);
+  lHiddenForm := TForm.CreateNew(nil);
+  try
+    lFormA.Name := 'LayoutWildcardA';
+    lFormA.Scaled := True;
+    lFormA.ClientWidth := 200;
+    lFormA.ClientHeight := 120;
+    lOutBtn := TButton.Create(lFormA);
+    lOutBtn.Parent := lFormA;
+    lOutBtn.Name := 'OverflowBtn';
+    lOutBtn.SetBounds(180, 10, 80, 25);
+    lFormA.Visible := True;
+
+    lFormB.Name := 'LayoutWildcardB';
+    lFormB.Scaled := True;
+    lFormB.ClientWidth := 200;
+    lFormB.ClientHeight := 120;
+    lFormB.Visible := True;
+
+    lHiddenForm.Name := 'LayoutWildcardHidden';
+    lHiddenForm.Visible := False;
+
+    lOriginalPpi := lFormA.PixelsPerInch;
+    TAccessibilityAgentBridge.SetMutationEnabled(False);
+
+    // Non-current PPI must be refused when mutations are disabled.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[192]}'));
+    try
+      AssertFailure(lResponse, 'mutation_disabled');
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(lOriginalPpi, lFormA.PixelsPerInch);
+
+    // Current-layout check (empty ppis) still succeeds when mutations are disabled.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      Assert.IsFalse(lResponse.GetValue<Boolean>('mutated'));
+      Assert.IsFalse(lResponse.GetValue<Boolean>('snapshotInvalidated'));
+      lFoundOutside := False;
+      lForms := lResponse.GetValue<TJSONArray>('findings');
+      for i := 0 to Pred(lForms.Count) do
+      begin
+        lEntry := lForms.Items[i] as TJSONObject;
+        if (JsonText(lEntry, 'kind') = 'OUTSIDE') and (JsonText(lEntry, 'control') = 'OverflowBtn') then
+        begin
+          lFoundOutside := True;
+          Break;
+        end;
+      end;
+      Assert.IsTrue(lFoundOutside, 'Current-layout check must still detect OUTSIDE without mutation');
+    finally
+      lResponse.Free;
+    end;
+
+    // Out-of-range PPI is rejected with invalid_request.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[72]}'));
+    try
+      AssertFailure(lResponse, 'invalid_request');
+    finally
+      lResponse.Free;
+    end;
+
+    // Wildcard form='*' checks all visible named forms and skips hidden forms.
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"*","ppis":[144]}'));
+      try
+        AssertOk(lResponse);
+        lForms := lResponse.GetValue<TJSONArray>('forms');
+        lFoundA := False;
+        lFoundB := False;
+        for i := 0 to Pred(lForms.Count) do
+        begin
+          lEntry := lForms.Items[i] as TJSONObject;
+          if JsonText(lEntry, 'formName') = 'LayoutWildcardA' then
+          begin
+            lFoundA := True;
+          end else if JsonText(lEntry, 'formName') = 'LayoutWildcardB' then
+          begin
+            lFoundB := True;
+          end else if JsonText(lEntry, 'formName') = 'LayoutWildcardHidden' then
+          begin
+            Assert.Fail('Hidden form must not be checked by form="*"');
+          end;
+        end;
+        Assert.IsTrue(lFoundA, 'LayoutWildcardA must be included in form="*"');
+        Assert.IsTrue(lFoundB, 'LayoutWildcardB must be included in form="*"');
+      finally
+        lResponse.Free;
+      end;
+      Assert.AreEqual(lOriginalPpi, lFormA.PixelsPerInch);
+      Assert.AreEqual(lOriginalPpi, lFormB.PixelsPerInch);
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lHiddenForm.Free;
+    lFormB.Free;
+    lFormA.Free;
   end;
 end;
 

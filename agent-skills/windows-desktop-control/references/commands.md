@@ -64,6 +64,8 @@ Invoke-DesktopCommand -ArgumentList @('bridge-get-property', '--pipe-name', $lPi
 Invoke-DesktopCommand -ArgumentList @('bridge-set-property', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'edtQty', '--name', 'MaxLength', '--value-json', '10')
 Invoke-DesktopCommand -ArgumentList @('bridge-commands', '--pipe-name', $lPipe)
 Invoke-DesktopCommand -ArgumentList @('bridge-call', '--pipe-name', $lPipe, '--name', 'demo.status', '--args-json', '{}')
+Invoke-DesktopCommand -ArgumentList @('bridge-layout-check', '--pipe-name', $lPipe, '--form', 'MainForm', '--ppis', '144', '192')
+Invoke-DesktopCommand -ArgumentList @('bridge-layout-check', '--pipe-name', $lPipe, '--form', '*', '--current-only')
 Invoke-DesktopCommand -ArgumentList @('bridge-select', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'lstOptions', '--indices', '1', '3')
 Invoke-DesktopCommand -ArgumentList @('bridge-action-invoke', '--pipe-name', $lPipe, '--data-module-name', 'MainDataModule', '--component-name', 'actRefresh')
 ```

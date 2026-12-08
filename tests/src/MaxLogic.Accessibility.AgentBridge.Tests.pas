@@ -203,6 +203,30 @@ type
     [Test]
     [Category('AgentBridge,A11Y226')]
     procedure FormAgentGuideIsReportedInFormsListAndFormMap;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckDetectsTextWideOverlapOutsideAndRestoresPpi;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRespectsMutationGateWildcardAndValidation;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresHighDpi192FormExactlyAfterDefaultRoundTrip;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckSkipsOutsideInsideScrollingWinControl;
+    [Test]
+    [Category('AgentBridge,A11Y230')]
+    procedure FormLayoutCheckRejectsAmbiguousFormName;
+    [Test]
+    [Category('AgentBridge,A11Y231')]
+    procedure DBGridControlInfoReadsVisibleBufferRowsWithoutScrolling;
   end;
 
 implementation
@@ -210,16 +234,60 @@ implementation
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.JSON, System.Rtti,
   System.SyncObjs, System.SysUtils, System.Types, System.TypInfo, System.Variants,
+  Data.DB, Datasnap.DBClient, MidasLib,
   Winapi.Messages, Winapi.oleacc, Winapi.Windows, Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls, MaxLogic.Accessibility.AgentBridge,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
+  Vcl.DBGrids, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
+  MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.DBGrid, MaxLogic.Accessibility.Diagnostics,
+  MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.VclAdapters;
 
 const
   cGridCellDescription = 'Synthetic described cell';
 
 type
+  TBridgeLayoutCheckTestForm = class(TForm)
+  private
+    fBtnA: TButton;
+    fBtnB: TButton;
+    fCleanEdit: TEdit;
+    fHostPanel: TPanel;
+    fNarrowLabel: TLabel;
+    fPanelChild: TButton;
+    procedure HandleFormResize(aSender: TObject);
+  public
+    constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+  end;
+
+  TBridgeRaisingResizeControl = class(TGraphicControl)
+  public
+    property OnResize;
+  end;
+
+  TBridgeLayoutCheckRaisingForm = class(TForm)
+  private
+    fChildButton: TButton;
+    fPreGraphicControl: TShape;
+    fRaisingControl: TBridgeRaisingResizeControl;
+    fRaiseOnNextResize: Boolean;
+    fRaiseCount: Integer;
+    procedure HandleChildResize(aSender: TObject);
+  public
+    constructor CreateNew(aOwner: TComponent; aDummy: Integer = 0); override;
+    property ChildButton: TButton read fChildButton;
+    property PreGraphicControl: TShape read fPreGraphicControl;
+    property RaiseCount: Integer read fRaiseCount;
+    property RaiseOnNextResize: Boolean read fRaiseOnNextResize write fRaiseOnNextResize;
+  end;
+
+  TBridgeDBGridScrollCounter = class
+  private
+    fScrollCount: Integer;
+  public
+    procedure HandleScroll(aDataSet: TDataSet);
+    property ScrollCount: Integer read fScrollCount write fScrollCount;
+  end;
+
   TBridgePropertyTestForm = class(TForm)
   private
     fAgentGuide: string;
@@ -6243,6 +6311,969 @@ begin
   finally
     lPlainForm.Free;
     lGuidedForm.Free;
+  end;
+end;
+
+constructor TBridgeLayoutCheckTestForm.CreateNew(aOwner: TComponent; aDummy: Integer);
+begin
+  inherited CreateNew(aOwner, aDummy);
+  Name := 'LayoutCheckTestForm';
+  AutoScroll := False;
+  Scaled := True;
+  ScalingFlags := [];
+  Font.Name := 'Segoe UI';
+  Font.Size := 9;
+  ClientWidth := 400;
+  ClientHeight := 300;
+
+  fNarrowLabel := TLabel.Create(Self);
+  fNarrowLabel.Parent := Self;
+  fNarrowLabel.Name := 'NarrowLabel';
+  fNarrowLabel.AutoSize := False;
+  fNarrowLabel.WordWrap := False;
+  fNarrowLabel.Caption := 'Customer number';
+  fNarrowLabel.SetBounds(10, 10, 140, 22);
+
+  fBtnA := TButton.Create(Self);
+  fBtnA.Parent := Self;
+  fBtnA.Name := 'BtnA';
+  fBtnA.Caption := 'OK';
+  fBtnA.SetBounds(10, 50, 80, 25);
+
+  fBtnB := TButton.Create(Self);
+  fBtnB.Parent := Self;
+  fBtnB.Name := 'BtnB';
+  fBtnB.Caption := 'Cancel';
+  fBtnB.SetBounds(92, 50, 80, 25);
+
+  fHostPanel := TPanel.Create(Self);
+  fHostPanel.Parent := Self;
+  fHostPanel.Name := 'HostPanel';
+  fHostPanel.Caption := '';
+  fHostPanel.SetBounds(10, 100, 150, 80);
+
+  fPanelChild := TButton.Create(Self);
+  fPanelChild.Parent := fHostPanel;
+  fPanelChild.Name := 'PanelChild';
+  fPanelChild.Caption := 'Go';
+  fPanelChild.SetBounds(10, 10, 100, 25);
+
+  fCleanEdit := TEdit.Create(Self);
+  fCleanEdit.Parent := Self;
+  fCleanEdit.Name := 'CleanEdit';
+  fCleanEdit.Text := 'OK';
+  fCleanEdit.SetBounds(10, 200, 120, 24);
+
+  OnResize := HandleFormResize;
+end;
+
+procedure TBridgeLayoutCheckTestForm.HandleFormResize(aSender: TObject);
+begin
+  // Deliberately simulate unscaled hardcoded pixel assignments in OnResize,
+  // which are clean at 96 PPI but break at 192 PPI.
+  if fNarrowLabel <> nil then
+  begin
+    fNarrowLabel.Width := 140;
+  end;
+  if fBtnB <> nil then
+  begin
+    fBtnB.Left := 92;
+  end;
+  if fHostPanel <> nil then
+  begin
+    fHostPanel.Width := 150;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckDetectsTextWideOverlapOutsideAndRestoresPpi;
+var
+  i: Integer;
+  lEntry: TJSONObject;
+  lFindings: TJSONArray;
+  lForm: TBridgeLayoutCheckTestForm;
+  lFormEntry: TJSONObject;
+  lForms: TJSONArray;
+  lFoundCleanEdit: Boolean;
+  lFoundOutside192: Boolean;
+  lFoundOverlap192: Boolean;
+  lFoundTextWide192: Boolean;
+  lKind: string;
+  lOriginalBounds: TRect;
+  lOriginalPpi: Integer;
+  lPpi: Integer;
+  lResponse: TJSONObject;
+  lControlName: string;
+begin
+  lForm := TBridgeLayoutCheckTestForm.CreateNew(nil);
+  try
+    lForm.Visible := True;
+    lOriginalPpi := lForm.PixelsPerInch;
+    lOriginalBounds := lForm.BoundsRect;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","target":"name","name":"LayoutCheckTestForm","ppis":[192]}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual('form.layoutCheck', JsonText(lResponse, 'cmd'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('mutated'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('snapshotInvalidated'));
+        Assert.IsTrue(lResponse.GetValue<Boolean>('mayBlockSynchronously'));
+        Assert.AreEqual(1, JsonInt(lResponse, 'formCount'));
+
+        lForms := lResponse.GetValue<TJSONArray>('forms');
+        Assert.AreEqual(1, lForms.Count);
+        lFormEntry := lForms.Items[0] as TJSONObject;
+        Assert.AreEqual('LayoutCheckTestForm', JsonText(lFormEntry, 'formName'));
+        Assert.AreEqual(lOriginalPpi, JsonInt(lFormEntry, 'originalPpi'));
+        Assert.AreEqual(lOriginalPpi, JsonInt(lFormEntry, 'restoredPpi'));
+        Assert.IsNotNull(lFormEntry.GetValue<TJSONObject>('drift'));
+
+        lFindings := lResponse.GetValue<TJSONArray>('findings');
+        lFoundTextWide192 := False;
+        lFoundOverlap192 := False;
+        lFoundOutside192 := False;
+        lFoundCleanEdit := False;
+
+        for i := 0 to Pred(lFindings.Count) do
+        begin
+          lEntry := lFindings.Items[i] as TJSONObject;
+          lKind := JsonText(lEntry, 'kind');
+          lControlName := JsonText(lEntry, 'control');
+          lPpi := JsonInt(lEntry, 'ppi');
+
+          if lControlName = 'CleanEdit' then
+          begin
+            lFoundCleanEdit := True;
+          end;
+
+          if (lKind = 'TEXT_WIDE') and (lControlName = 'NarrowLabel') and (lPpi = 192) then
+          begin
+            lFoundTextWide192 := True;
+            Assert.IsTrue(JsonInt(lEntry.GetValue<TJSONObject>('measured'), 'width') >
+              JsonInt(lEntry.GetValue<TJSONObject>('available'), 'width'));
+            Assert.AreEqual('LayoutCheckTestForm.NarrowLabel', JsonText(lEntry, 'path'));
+          end else if (lKind = 'OVERLAP') and (lPpi = 192) and
+            (((lControlName = 'BtnA') and (JsonText(lEntry, 'otherControl') = 'BtnB')) or
+             ((lControlName = 'BtnB') and (JsonText(lEntry, 'otherControl') = 'BtnA'))) then
+          begin
+            lFoundOverlap192 := True;
+          end else if (lKind = 'OUTSIDE') and (lControlName = 'PanelChild') and (lPpi = 192) then
+          begin
+            lFoundOutside192 := True;
+            Assert.AreEqual('HostPanel', JsonText(lEntry, 'parentControl'));
+          end;
+        end;
+
+        Assert.IsTrue(lFoundTextWide192, 'Expected TEXT_WIDE finding for NarrowLabel at 192 PPI');
+        Assert.IsTrue(lFoundOverlap192, 'Expected OVERLAP finding for BtnA/BtnB at 192 PPI');
+        Assert.IsTrue(lFoundOutside192, 'Expected OUTSIDE finding for PanelChild at 192 PPI');
+        Assert.IsFalse(lFoundCleanEdit, 'CleanEdit must not produce any layout finding');
+
+        Assert.AreEqual(lForm.BoundsRect.Width - lOriginalBounds.Width,
+          JsonInt(lFormEntry.GetValue<TJSONObject>('drift'), 'width'),
+          'Reported width drift must match actual bounds difference');
+        Assert.AreEqual(lForm.BoundsRect.Height - lOriginalBounds.Height,
+          JsonInt(lFormEntry.GetValue<TJSONObject>('drift'), 'height'),
+          'Reported height drift must match actual bounds difference');
+        Assert.AreEqual(lForm.BoundsRect <> lOriginalBounds,
+          lFormEntry.GetValue<TJSONObject>('drift').GetValue<Boolean>('drifted'),
+          'drifted flag must match whether bounds differed after restore');
+      finally
+        lResponse.Free;
+      end;
+
+      Assert.AreEqual(lOriginalPpi, lForm.PixelsPerInch, 'Form PixelsPerInch must be restored');
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRespectsMutationGateWildcardAndValidation;
+var
+  i: Integer;
+  lCaps: TJSONArray;
+  lEntry: TJSONObject;
+  lFormA: TForm;
+  lFormB: TForm;
+  lForms: TJSONArray;
+  lFoundA: Boolean;
+  lFoundB: Boolean;
+  lFoundCap: Boolean;
+  lFoundOutside: Boolean;
+  lHiddenForm: TForm;
+  lOriginalPpi: Integer;
+  lOutBtn: TButton;
+  lResponse: TJSONObject;
+begin
+  lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"hello"}'));
+  try
+    AssertOk(lResponse);
+    lCaps := lResponse.GetValue<TJSONArray>('capabilities');
+    lFoundCap := False;
+    for i := 0 to Pred(lCaps.Count) do
+    begin
+      if lCaps.Items[i].Value = 'form-layout-check' then
+      begin
+        lFoundCap := True;
+        Break;
+      end;
+    end;
+    Assert.IsTrue(lFoundCap, 'hello must advertise form-layout-check');
+  finally
+    lResponse.Free;
+  end;
+
+  lFormA := TForm.CreateNew(nil);
+  lFormB := TForm.CreateNew(nil);
+  lHiddenForm := TForm.CreateNew(nil);
+  try
+    lFormA.Name := 'LayoutWildcardA';
+    lFormA.Scaled := True;
+    lFormA.ClientWidth := 200;
+    lFormA.ClientHeight := 120;
+    lOutBtn := TButton.Create(lFormA);
+    lOutBtn.Parent := lFormA;
+    lOutBtn.Name := 'OverflowBtn';
+    lOutBtn.SetBounds(180, 10, 80, 25);
+    lFormA.Visible := True;
+
+    lFormB.Name := 'LayoutWildcardB';
+    lFormB.Scaled := True;
+    lFormB.ClientWidth := 200;
+    lFormB.ClientHeight := 120;
+    lFormB.Visible := True;
+
+    lHiddenForm.Name := 'LayoutWildcardHidden';
+    lHiddenForm.Visible := False;
+
+    lOriginalPpi := lFormA.PixelsPerInch;
+    TAccessibilityAgentBridge.SetMutationEnabled(False);
+
+    // Non-current PPI must be refused when mutations are disabled.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[192]}'));
+    try
+      AssertFailure(lResponse, 'mutation_disabled');
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(lOriginalPpi, lFormA.PixelsPerInch);
+
+    // Current-layout check (empty ppis) still succeeds when mutations are disabled.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      Assert.IsFalse(lResponse.GetValue<Boolean>('mutated'));
+      Assert.IsFalse(lResponse.GetValue<Boolean>('snapshotInvalidated'));
+      lFoundOutside := False;
+      lForms := lResponse.GetValue<TJSONArray>('findings');
+      for i := 0 to Pred(lForms.Count) do
+      begin
+        lEntry := lForms.Items[i] as TJSONObject;
+        if (JsonText(lEntry, 'kind') = 'OUTSIDE') and (JsonText(lEntry, 'control') = 'OverflowBtn') then
+        begin
+          lFoundOutside := True;
+          Break;
+        end;
+      end;
+      Assert.IsTrue(lFoundOutside, 'Current-layout check must still detect OUTSIDE without mutation');
+    finally
+      lResponse.Free;
+    end;
+
+    // Out-of-range PPI is rejected with invalid_request.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutWildcardA","ppis":[72]}'));
+    try
+      AssertFailure(lResponse, 'invalid_request');
+    finally
+      lResponse.Free;
+    end;
+
+    // Wildcard form='*' checks all visible named forms and skips hidden forms.
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"*","ppis":[144]}'));
+      try
+        AssertOk(lResponse);
+        lForms := lResponse.GetValue<TJSONArray>('forms');
+        lFoundA := False;
+        lFoundB := False;
+        for i := 0 to Pred(lForms.Count) do
+        begin
+          lEntry := lForms.Items[i] as TJSONObject;
+          if JsonText(lEntry, 'formName') = 'LayoutWildcardA' then
+          begin
+            lFoundA := True;
+          end else if JsonText(lEntry, 'formName') = 'LayoutWildcardB' then
+          begin
+            lFoundB := True;
+          end else if JsonText(lEntry, 'formName') = 'LayoutWildcardHidden' then
+          begin
+            Assert.Fail('Hidden form must not be checked by form="*"');
+          end;
+        end;
+        Assert.IsTrue(lFoundA, 'LayoutWildcardA must be included in form="*"');
+        Assert.IsTrue(lFoundB, 'LayoutWildcardB must be included in form="*"');
+      finally
+        lResponse.Free;
+      end;
+      Assert.AreEqual(lOriginalPpi, lFormA.PixelsPerInch);
+      Assert.AreEqual(lOriginalPpi, lFormB.PixelsPerInch);
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lHiddenForm.Free;
+    lFormB.Free;
+    lFormA.Free;
+  end;
+end;
+
+constructor TBridgeLayoutCheckRaisingForm.CreateNew(aOwner: TComponent; aDummy: Integer);
+begin
+  inherited CreateNew(aOwner, aDummy);
+  Name := 'LayoutCheckRaisingForm';
+  AutoScroll := False;
+  Scaled := True;
+  ScalingFlags := [];
+  ClientWidth := 320;
+  ClientHeight := 200;
+
+  fChildButton := TButton.Create(Self);
+  fChildButton.Parent := Self;
+  fChildButton.Name := 'ChildBtn';
+  fChildButton.Caption := 'OK';
+  fChildButton.SetBounds(12, 16, 80, 24);
+
+  fPreGraphicControl := TShape.Create(Self);
+  fPreGraphicControl.Parent := Self;
+  fPreGraphicControl.Name := 'PreScaleShape';
+  fPreGraphicControl.SetBounds(7, 11, 53, 21);
+
+  fRaisingControl := TBridgeRaisingResizeControl.Create(Self);
+  fRaisingControl.Parent := Self;
+  fRaisingControl.Name := 'RaisingResizeCtrl';
+  fRaisingControl.SetBounds(12, 56, 120, 60);
+  fRaisingControl.OnResize := HandleChildResize;
+end;
+
+procedure TBridgeLayoutCheckRaisingForm.HandleChildResize(aSender: TObject);
+begin
+  if fRaiseOnNextResize then
+  begin
+    fRaiseOnNextResize := False;
+    Inc(fRaiseCount);
+    raise Exception.Create('Simulated resize failure');
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresOddCoordsAndFontWithoutChainDriftAndReportsDownUpDrift;
+var
+  lDrift: TJSONObject;
+  lForm: TForm;
+  lFormEntry: TJSONObject;
+  lOddButton: TButton;
+  lOrigBtnBounds: TRect;
+  lOrigOwnFontHeight: Integer;
+  lOwnFontLabel: TLabel;
+  lResponse: TJSONObject;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'LayoutOddDriftForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.Font.Name := 'Tahoma';
+    lForm.Font.Height := -11;
+    lForm.ClientWidth := 300;
+    lForm.ClientHeight := 200;
+
+    lOddButton := TButton.Create(lForm);
+    lOddButton.Parent := lForm;
+    lOddButton.Name := 'OddBtn';
+    lOddButton.Caption := 'OK';
+    lOddButton.SetBounds(7, 11, 83, 23);
+
+    lOwnFontLabel := TLabel.Create(lForm);
+    lOwnFontLabel.Parent := lForm;
+    lOwnFontLabel.Name := 'OwnFontLbl';
+    lOwnFontLabel.AutoSize := False;
+    lOwnFontLabel.ParentFont := False;
+    lOwnFontLabel.Font.Name := 'Tahoma';
+    lOwnFontLabel.Font.Height := -11;
+    lOwnFontLabel.Caption := 'Label';
+    lOwnFontLabel.SetBounds(7, 45, 71, 17);
+
+    lForm.Visible := True;
+    lOrigBtnBounds := lOddButton.BoundsRect;
+    lOrigOwnFontHeight := lOwnFontLabel.Font.Height;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      // Default ppis ([144, 192]) must scale original->target->original per PPI so no chain drift occurs.
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutOddDriftForm"}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsFalse(lResponse.GetValue<Boolean>('restoreIncomplete'));
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          'Default [144, 192] check from 96 PPI must restore Tahoma -11 and odd coords without drift: ' +
+          lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(-11, lForm.Font.Height, 'Form Tahoma font height must restore to -11');
+        Assert.AreEqual(lOrigOwnFontHeight, lOwnFontLabel.Font.Height, 'Own-font height must restore exactly');
+        Assert.AreEqual(lOrigBtnBounds.Left, lOddButton.Left, 'OddButton Left must restore exactly');
+        Assert.AreEqual(lOrigBtnBounds.Width, lOddButton.Width, 'OddButton Width must restore exactly');
+      finally
+        lResponse.Free;
+      end;
+
+      // Down-then-up case: form at 144 PPI with odd coords checked at 96 PPI must restore snapshot exactly.
+      lForm.ScaleForPPI(144);
+      lOddButton.SetBounds(7, 11, 83, 23);
+      lOwnFontLabel.Font.Height := -16;
+      lOrigBtnBounds := lOddButton.BoundsRect;
+      lOrigOwnFontHeight := lOwnFontLabel.Font.Height;
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutOddDriftForm","ppis":[96]}'));
+      try
+        AssertOk(lResponse);
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          '144->96->144 round trip must restore snapshot exactly with drift.drifted = False: ' + lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(lOrigBtnBounds.Left, lOddButton.Left, 'OddButton Left must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Top, lOddButton.Top, 'OddButton Top must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Width, lOddButton.Width, 'OddButton Width must restore after 144->96->144');
+        Assert.AreEqual(lOrigBtnBounds.Height, lOddButton.Height, 'OddButton Height must restore after 144->96->144');
+        Assert.AreEqual(lOrigOwnFontHeight, lOwnFontLabel.Font.Height,
+          'Own-font height must restore after 144->96->144');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresHighDpi192FormExactlyAfterDefaultRoundTrip;
+var
+  lChildBtn: TButton;
+  lDrift: TJSONObject;
+  lForm: TForm;
+  lFormEntry: TJSONObject;
+  lOwnFontLabel: TLabel;
+  lOrigChildBounds: TRect;
+  lOrigFormBounds: TRect;
+  lOrigFormFontHeight: Integer;
+  lOrigFormMarginLeft: Integer;
+  lOrigLabelBounds: TRect;
+  lOrigLabelFontHeight: Integer;
+  lOrigPanelBounds: TRect;
+  lOrigTitleBounds: TRect;
+  lPanel: TPanel;
+  lResponse: TJSONObject;
+  lTitleLabel: TLabel;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'Layout192RestoreForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.Font.Name := 'Tahoma';
+    lForm.Font.Height := -11;
+    lForm.ClientWidth := 320;
+    lForm.ClientHeight := 210;
+    lForm.Margins.SetBounds(3, 5, 7, 9);
+
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Name := 'OddPanel';
+    lPanel.Align := alTop;
+    lPanel.Height := 51;
+
+    lTitleLabel := TLabel.Create(lForm);
+    lTitleLabel.Parent := lPanel;
+    lTitleLabel.Name := 'AlignedTitleLbl';
+    lTitleLabel.Align := alLeft;
+    lTitleLabel.AutoSize := True;
+    lTitleLabel.Caption := 'Command Bar Title';
+
+    lChildBtn := TButton.Create(lForm);
+    lChildBtn.Parent := lForm;
+    lChildBtn.Name := 'Odd192Btn';
+    lChildBtn.Caption := 'Apply';
+    lChildBtn.Anchors := [akRight, akBottom];
+    lChildBtn.SetBounds(17, 73, 91, 27);
+
+    lOwnFontLabel := TLabel.Create(lForm);
+    lOwnFontLabel.Parent := lForm;
+    lOwnFontLabel.Name := 'OwnFont192Lbl';
+    lOwnFontLabel.AutoSize := False;
+    lOwnFontLabel.ParentFont := False;
+    lOwnFontLabel.Font.Name := 'Tahoma';
+    lOwnFontLabel.Font.Height := -11;
+    lOwnFontLabel.Caption := 'Custom Font Label';
+    lOwnFontLabel.SetBounds(13, 115, 137, 21);
+
+    lForm.Visible := True;
+    lForm.ScaleForPPI(192);
+    // Apply odd bounds at 192 PPI so 192->144->192 would otherwise suffer MulDiv rounding drift.
+    lChildBtn.SetBounds(17, 139, 173, 53);
+    lOwnFontLabel.SetBounds(13, 219, 271, 41);
+
+    lOrigFormBounds := lForm.BoundsRect;
+    lOrigFormFontHeight := lForm.Font.Height;
+    lOrigFormMarginLeft := lForm.Margins.Left;
+    lOrigPanelBounds := lPanel.BoundsRect;
+    lOrigTitleBounds := lTitleLabel.BoundsRect;
+    lOrigChildBounds := lChildBtn.BoundsRect;
+    lOrigLabelBounds := lOwnFontLabel.BoundsRect;
+    lOrigLabelFontHeight := lOwnFontLabel.Font.Height;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"Layout192RestoreForm"}'));
+      try
+        AssertOk(lResponse);
+        Assert.IsFalse(lResponse.GetValue<Boolean>('restoreIncomplete'));
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsFalse(lDrift.GetValue<Boolean>('drifted'),
+          '192->144->192 default round trip must restore snapshot with drift.drifted = False: ' + lDrift.ToJSON);
+        Assert.AreEqual(0, JsonInt(lDrift, 'fontHeight'));
+        Assert.AreEqual(0, JsonInt(lDrift, 'controlDriftCount'));
+        Assert.AreEqual(192, lForm.PixelsPerInch, 'Form PPI must restore to 192');
+        Assert.AreEqual(lOrigFormFontHeight, lForm.Font.Height, 'Form Tahoma Font.Height must restore exactly');
+        Assert.AreEqual(lOrigFormBounds.Width, lForm.Width, 'Form Width must restore exactly');
+        Assert.AreEqual(lOrigFormBounds.Height, lForm.Height, 'Form Height must restore exactly');
+        Assert.AreEqual(lOrigFormMarginLeft, Integer(lForm.Margins.Left), 'Form Margins.Left must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Left, lPanel.Left, 'Panel Left must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Top, lPanel.Top, 'Panel Top must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Width, lPanel.Width, 'Panel Width must restore exactly');
+        Assert.AreEqual(lOrigPanelBounds.Height, lPanel.Height, 'Panel Height must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Left, lTitleLabel.Left, 'AlignedTitleLbl Left must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Top, lTitleLabel.Top, 'AlignedTitleLbl Top must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Width, lTitleLabel.Width, 'AlignedTitleLbl Width must restore exactly');
+        Assert.AreEqual(lOrigTitleBounds.Height, lTitleLabel.Height, 'AlignedTitleLbl Height must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Left, lChildBtn.Left, 'Odd192Btn Left must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Top, lChildBtn.Top, 'Odd192Btn Top must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Width, lChildBtn.Width, 'Odd192Btn Width must restore exactly');
+        Assert.AreEqual(lOrigChildBounds.Height, lChildBtn.Height, 'Odd192Btn Height must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Left, lOwnFontLabel.Left, 'OwnFont192Lbl Left must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Top, lOwnFontLabel.Top, 'OwnFont192Lbl Top must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Width, lOwnFontLabel.Width, 'OwnFont192Lbl Width must restore exactly');
+        Assert.AreEqual(lOrigLabelBounds.Height, lOwnFontLabel.Height, 'OwnFont192Lbl Height must restore exactly');
+        Assert.AreEqual(lOrigLabelFontHeight, lOwnFontLabel.Font.Height,
+          'OwnFont192Lbl Font.Height must restore exactly');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRestoresAndReportsIncompleteWhenOnResizeRaises;
+var
+  i: Integer;
+  lCtrlDrift: TJSONObject;
+  lCtrlDrifts: TJSONArray;
+  lDrift: TJSONObject;
+  lForm: TBridgeLayoutCheckRaisingForm;
+  lFormEntry: TJSONObject;
+  lFoundRaisingDrift: Boolean;
+  lOrigBounds: TRect;
+  lOrigChildBounds: TRect;
+  lOrigPpi: Integer;
+  lOrigPreBounds: TRect;
+  lResponse: TJSONObject;
+begin
+  lForm := TBridgeLayoutCheckRaisingForm.CreateNew(nil);
+  try
+    lForm.Visible := True;
+    lOrigPpi := lForm.PixelsPerInch;
+    lOrigBounds := lForm.BoundsRect;
+    lOrigChildBounds := lForm.ChildButton.BoundsRect;
+    lOrigPreBounds := lForm.PreGraphicControl.BoundsRect;
+    lForm.RaiseOnNextResize := True;
+
+    TAccessibilityAgentBridge.SetMutationEnabled(True);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"form.layoutCheck","form":"LayoutCheckRaisingForm","ppis":[192]}'));
+      try
+        AssertOk(lResponse);
+        Assert.AreEqual(1, lForm.RaiseCount, 'OnResize should have raised once');
+        Assert.IsTrue(lResponse.GetValue<Boolean>('restoreIncomplete'),
+          'Top-level response must report restoreIncomplete when ScaleForPPI raises partway');
+        Assert.Contains(JsonText(lResponse, 'error'), 'Simulated resize failure');
+
+        lFormEntry := lResponse.GetValue<TJSONArray>('forms').Items[0] as TJSONObject;
+        Assert.IsTrue(lFormEntry.GetValue<Boolean>('restoreIncomplete'),
+          'Form entry must report restoreIncomplete');
+        Assert.Contains(JsonText(lFormEntry, 'error'), 'Simulated resize failure');
+
+        Assert.AreEqual(lOrigPpi, lForm.PixelsPerInch, 'Form PixelsPerInch must remain at original PPI');
+        Assert.AreEqual(lOrigBounds.Width, lForm.Width, 'Form width must be restored after partial scale');
+        Assert.AreEqual(lOrigChildBounds.Width, lForm.ChildButton.Width,
+          'Child control width must be restored back from partial 192 PPI scaling');
+
+        Assert.AreEqual(lOrigPreBounds.Left, lForm.PreGraphicControl.Left,
+          'Pre-raise graphic control Left must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Top, lForm.PreGraphicControl.Top,
+          'Pre-raise graphic control Top must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Width, lForm.PreGraphicControl.Width,
+          'Pre-raise graphic control Width must be unwound back to original bounds');
+        Assert.AreEqual(lOrigPreBounds.Height, lForm.PreGraphicControl.Height,
+          'Pre-raise graphic control Height must be unwound back to original bounds');
+
+        lDrift := lFormEntry.GetValue<TJSONObject>('drift');
+        Assert.IsTrue(lDrift.GetValue<Boolean>('drifted'),
+          'Raising control remains partially scaled and must be reported in drift');
+        lCtrlDrifts := lDrift.GetValue<TJSONArray>('controls');
+        lFoundRaisingDrift := False;
+        for i := 0 to Pred(lCtrlDrifts.Count) do
+        begin
+          lCtrlDrift := lCtrlDrifts.Items[i] as TJSONObject;
+          if JsonText(lCtrlDrift, 'control') = 'RaisingResizeCtrl' then
+          begin
+            lFoundRaisingDrift := True;
+            Break;
+          end;
+        end;
+        Assert.IsTrue(lFoundRaisingDrift,
+          'drift.controls must include RaisingResizeCtrl (stays scaled after partial unwind): ' + lDrift.ToJSON);
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityAgentBridge.SetMutationEnabled(False);
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckSkipsOutsideInsideScrollingWinControl;
+var
+  i: Integer;
+  lBeyondBtn: TButton;
+  lEntry: TJSONObject;
+  lFindings: TJSONArray;
+  lForm: TForm;
+  lFoundBeyondOutside: Boolean;
+  lResponse: TJSONObject;
+  lScrollBox: TScrollBox;
+  lTopBtn: TButton;
+begin
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Name := 'LayoutScrollBoxForm';
+    lForm.AutoScroll := False;
+    lForm.Scaled := True;
+    lForm.ClientWidth := 300;
+    lForm.ClientHeight := 220;
+
+    lScrollBox := TScrollBox.Create(lForm);
+    lScrollBox.Parent := lForm;
+    lScrollBox.Name := 'ContentScrollBox';
+    lScrollBox.SetBounds(10, 10, 140, 100);
+
+    lTopBtn := TButton.Create(lForm);
+    lTopBtn.Parent := lScrollBox;
+    lTopBtn.Name := 'TopScrollBtn';
+    lTopBtn.Caption := 'Top';
+    lTopBtn.SetBounds(8, 8, 80, 24);
+
+    lBeyondBtn := TButton.Create(lForm);
+    lBeyondBtn.Parent := lScrollBox;
+    lBeyondBtn.Name := 'BeyondScrollBtn';
+    lBeyondBtn.Caption := 'Beyond';
+    lBeyondBtn.SetBounds(8, 160, 180, 24);
+
+    lForm.Visible := True;
+    lScrollBox.VertScrollBar.Position := 40;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutScrollBoxForm","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      lFindings := lResponse.GetValue<TJSONArray>('findings');
+      for i := 0 to Pred(lFindings.Count) do
+      begin
+        lEntry := lFindings.Items[i] as TJSONObject;
+        if JsonText(lEntry, 'kind') = 'OUTSIDE' then
+        begin
+          Assert.Fail('Unexpected OUTSIDE finding inside TScrollBox: ' + JsonText(lEntry, 'control'));
+        end;
+      end;
+    finally
+      lResponse.Free;
+    end;
+
+    lScrollBox.AutoScroll := False;
+    lScrollBox.HorzScrollBar.Visible := False;
+    lScrollBox.VertScrollBar.Visible := False;
+    lScrollBox.VertScrollBar.Position := 0;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"LayoutScrollBoxForm","ppis":[]}'));
+    try
+      AssertOk(lResponse);
+      lFindings := lResponse.GetValue<TJSONArray>('findings');
+      lFoundBeyondOutside := False;
+      for i := 0 to Pred(lFindings.Count) do
+      begin
+        lEntry := lFindings.Items[i] as TJSONObject;
+        if (JsonText(lEntry, 'kind') = 'OUTSIDE') and (JsonText(lEntry, 'control') = 'BeyondScrollBtn') then
+        begin
+          lFoundBeyondOutside := True;
+          Break;
+        end;
+      end;
+      Assert.IsTrue(lFoundBeyondOutside,
+        'TScrollBox with AutoScroll=False and hidden scroll bars must report OUTSIDE for BeyondScrollBtn');
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.FormLayoutCheckRejectsAmbiguousFormName;
+var
+  lFormA: TForm;
+  lFormB: TForm;
+  lResponse: TJSONObject;
+begin
+  lFormA := TForm.CreateNew(nil);
+  lFormB := TForm.CreateNew(nil);
+  try
+    lFormA.Name := 'AmbiguousLayoutForm';
+    lFormB.Name := 'AmbiguousLayoutForm';
+    lFormA.Visible := True;
+    lFormB.Visible := True;
+
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.layoutCheck","form":"AmbiguousLayoutForm","ppis":[]}'));
+    try
+      AssertFailure(lResponse, 'ambiguous_form');
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lFormB.Free;
+    lFormA.Free;
+  end;
+end;
+
+procedure TBridgeDBGridScrollCounter.HandleScroll(aDataSet: TDataSet);
+begin
+  Inc(fScrollCount);
+end;
+
+function MaskCustomerFieldPolicy(aGrid: TCustomDBGrid; aColumn: TColumn; aField: TField): Boolean;
+begin
+  Result := (aField <> nil) and SameText(aField.FieldName, 'Name');
+end;
+
+procedure TAccessibilityAgentBridgeTests.DBGridControlInfoReadsVisibleBufferRowsWithoutScrolling;
+var
+  lCol: TColumn;
+  lColumns: TJSONArray;
+  lControl: TJSONObject;
+  lDataSet: TClientDataSet;
+  lDataSource: TDataSource;
+  lForm: TForm;
+  lGrid: TDBGrid;
+  lGridRef: string;
+  lMap: TJSONObject;
+  lResponse: TJSONObject;
+  lRow0: TJSONArray;
+  lRow1: TJSONArray;
+  lRow2: TJSONArray;
+  lRows: TJSONArray;
+  lScrollCounter: TBridgeDBGridScrollCounter;
+  lState: TJSONObject;
+  lValue: string;
+begin
+  lForm := TForm.CreateNew(nil);
+  lScrollCounter := TBridgeDBGridScrollCounter.Create;
+  try
+    lForm.Name := 'DBGridTestForm';
+    lForm.ClientWidth := 420;
+    lForm.ClientHeight := 260;
+
+    lDataSet := TClientDataSet.Create(lForm);
+    lDataSet.FieldDefs.Add('Id', ftInteger);
+    lDataSet.FieldDefs.Add('Name', ftString, 40);
+    lDataSet.FieldDefs.Add('Pin', ftString, 16);
+    lDataSet.CreateDataSet;
+    lDataSet.FieldByName('Pin').EditMask := '!9999;1;_';
+
+    lDataSet.AppendRecord([1, 'Alice', '1111']);
+    lDataSet.AppendRecord([2, 'Bob', '2222']);
+    lDataSet.AppendRecord([3, 'Cara', '3333']);
+    lDataSet.First;
+
+    lDataSource := TDataSource.Create(lForm);
+    lDataSource.DataSet := lDataSet;
+
+    lGrid := TDBGrid.Create(lForm);
+    lGrid.Parent := lForm;
+    lGrid.Name := 'CustomersGrid';
+    lGrid.SetBounds(10, 10, 400, 220);
+    lGrid.DataSource := lDataSource;
+
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Id';
+    lCol.Title.Caption := 'ID';
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Name';
+    lCol.Title.Caption := 'Customer';
+    lCol := lGrid.Columns.Add;
+    lCol.FieldName := 'Pin';
+    lCol.Title.Caption := 'PIN';
+
+    lForm.Visible := True;
+    lGrid.HandleNeeded;
+
+    lDataSet.RecNo := 2;
+    lDataSet.BeforeScroll := lScrollCounter.HandleScroll;
+    lDataSet.AfterScroll := lScrollCounter.HandleScroll;
+
+    lMap := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"form.map","target":"name","name":"DBGridTestForm","detail":"geometry"}'));
+    try
+      AssertOk(lMap);
+      lGridRef := ControlRefByName(lMap, 'CustomersGrid');
+      Assert.AreNotEqual('', lGridRef, 'CustomersGrid must be present in form.map');
+    finally
+      lMap.Free;
+    end;
+
+    // Default read: column titles, 3 visible rows, currentRow=1, Pin masked, zero dataset scrolling.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      Assert.AreEqual('DataGrid', JsonText(lControl, 'uiaControlType'));
+      Assert.IsTrue(lControl.GetValue<Boolean>('isPassword'), 'Grid with EditMask field must report isPassword');
+
+      lState := lControl.GetValue<TJSONObject>('state');
+      lColumns := lState.GetValue<TJSONArray>('columns');
+      Assert.AreEqual(3, lColumns.Count);
+      Assert.AreEqual('ID', lColumns.Items[0].Value);
+      Assert.AreEqual('Customer', lColumns.Items[1].Value);
+      Assert.AreEqual('PIN', lColumns.Items[2].Value);
+
+      lRows := lState.GetValue<TJSONArray>('rows');
+      Assert.AreEqual(3, lRows.Count);
+      lRow0 := lRows.Items[0] as TJSONArray;
+      lRow1 := lRows.Items[1] as TJSONArray;
+      lRow2 := lRows.Items[2] as TJSONArray;
+      Assert.AreEqual('1', lRow0.Items[0].Value);
+      Assert.AreEqual('Alice', lRow0.Items[1].Value);
+      Assert.AreEqual('', lRow0.Items[2].Value, 'Masked PIN column must be redacted by default');
+      Assert.AreEqual('2', lRow1.Items[0].Value);
+      Assert.AreEqual('Bob', lRow1.Items[1].Value);
+      Assert.AreEqual('', lRow1.Items[2].Value);
+      Assert.AreEqual('3', lRow2.Items[0].Value);
+      Assert.AreEqual('Cara', lRow2.Items[1].Value);
+      Assert.AreEqual('', lRow2.Items[2].Value);
+
+      Assert.AreEqual(1, JsonInt(lState, 'currentRow'));
+
+      lValue := JsonText(lControl, 'value');
+      Assert.IsTrue(lValue.StartsWith('ID'#9'Customer'#9'PIN'#10'1'#9'Alice'#9),
+        'Tab-separated value must start with titles and first row: ' + lValue);
+      Assert.IsFalse(lValue.Contains('1111'), 'Default value must not leak masked PIN');
+      Assert.IsFalse(lValue.Contains('2222'), 'Default value must not leak masked PIN');
+      Assert.IsFalse(lValue.Contains('3333'), 'Default value must not leak masked PIN');
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(2, lDataSet.RecNo, 'Reading DBGrid must not change dataset RecNo');
+    Assert.AreEqual(0, lScrollCounter.ScrollCount, 'Reading DBGrid must not scroll the dataset');
+
+    // Request-local includeMaskedText opt-in exposes masked PIN values.
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '","includeMaskedText":true}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      lState := lControl.GetValue<TJSONObject>('state');
+      lRows := lState.GetValue<TJSONArray>('rows');
+      Assert.AreEqual('1111', (lRows.Items[0] as TJSONArray).Items[2].Value);
+      Assert.AreEqual('2222', (lRows.Items[1] as TJSONArray).Items[2].Value);
+      Assert.AreEqual('3333', (lRows.Items[2] as TJSONArray).Items[2].Value);
+      Assert.IsTrue(JsonText(lControl, 'value').Contains('2222'));
+    finally
+      lResponse.Free;
+    end;
+    Assert.AreEqual(2, lDataSet.RecNo);
+    Assert.AreEqual(0, lScrollCounter.ScrollCount);
+
+    // Host field mask policy also masks matching columns.
+    TAccessibilityDBGridBridge.RegisterFieldMaskPolicy(MaskCustomerFieldPolicy);
+    try
+      lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+        '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+      try
+        AssertOk(lResponse);
+        lControl := lResponse.GetValue<TJSONObject>('control');
+        lRows := lControl.GetValue<TJSONObject>('state').GetValue<TJSONArray>('rows');
+        Assert.AreEqual('', (lRows.Items[0] as TJSONArray).Items[1].Value,
+          'Host-marked protected column must be redacted');
+      finally
+        lResponse.Free;
+      end;
+    finally
+      TAccessibilityDBGridBridge.RegisterFieldMaskPolicy(nil);
+    end;
+
+    // Closed dataset returns empty rows and currentRow=-1 without error.
+    lDataSet.BeforeScroll := nil;
+    lDataSet.AfterScroll := nil;
+    lDataSet.Close;
+    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
+      '{"cmd":"control.info","ref":"' + lGridRef + '"}'));
+    try
+      AssertOk(lResponse);
+      lControl := lResponse.GetValue<TJSONObject>('control');
+      lState := lControl.GetValue<TJSONObject>('state');
+      Assert.AreEqual(0, lState.GetValue<TJSONArray>('rows').Count);
+      Assert.AreEqual(-1, JsonInt(lState, 'currentRow'));
+      Assert.AreEqual('', JsonText(lControl, 'value'));
+    finally
+      lResponse.Free;
+    end;
+  finally
+    lScrollCounter.Free;
+    lForm.Free;
   end;
 end;
 

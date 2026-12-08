@@ -10,6 +10,8 @@
 ## 2026-12-08
 
 ### Added
+- Optional agent bridge `TDBGrid` adapter unit (`MaxLogic.Accessibility.AgentBridge.DBGrid`) that reads visible column titles and buffered rows without scrolling the dataset (`value` tab-separated plus `state.columns`, `state.rows`, `state.currentRow`), with masked-field protection for `TField.EditMask` and host-registered field mask policies.
+- Agent bridge high-DPI layout check (`form.layoutCheck` and desktop-control `bridge-layout-check`) reporting `OUTSIDE`, `OVERLAP`, `TEXT_WIDE`, and `TEXT_TALL` findings across current and scaled PPIs (`96..480`), wildcard `form:"*"`, mutation gating for scaling, and post-restore bounds/PPI drift.
 - Agent bridge RTTI property access (`control.getProperty`, `control.setProperty`) with one dotted level, masked-control readback protection, strict JSON type validation, and form-level targeting.
 - Agent bridge host command registry (`TAccessibilityAgentBridge.RegisterCommand` / `UnregisterCommand`, `app.commands`, `app.call`) with main-thread execution and contained exception reporting (`command_failed`), plus a `demo.status` command in the complex demo.
 - Agent bridge `control.setChecked` support for indexed `TCustomCheckListBox` items (including `AllowGrayed` via `state`), firing `OnClickCheck` once on change and reusing the framework's MSAA/UIA state-change notification path.

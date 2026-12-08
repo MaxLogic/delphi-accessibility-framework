@@ -87,6 +87,10 @@ DIALOG_ID_ROLES = {
     11: "continue",
 }
 FILE_DIALOG_EDIT_IDS = {1148, 1152}
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+PROCESS_PER_MONITOR_DPI_AWARE = 2
+ERROR_ACCESS_DENIED = 5
+HRESULT_E_ACCESSDENIED = 0x80070005
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 BRIDGE_PIPE_NAME_PREFIX = "MaxLogicAccessibilityAgentBridge."
 SYNCHRONIZE = 0x00100000
@@ -127,6 +131,85 @@ EXTENDED_VK_CODES = {
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+_DPI_AWARENESS_MODE: str | None = None
+
+
+def configure_dpi_awareness() -> str:
+    """Enable per-monitor DPI awareness (v2, with fallbacks) once per process."""
+    global _DPI_AWARENESS_MODE
+    if _DPI_AWARENESS_MODE is not None:
+        return _DPI_AWARENESS_MODE
+
+    set_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None)
+    if set_ctx is not None:
+        try:
+            if hasattr(set_ctx, "argtypes"):
+                set_ctx.argtypes = [ctypes.c_void_p]
+                set_ctx.restype = wintypes.BOOL
+            if set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2):
+                _DPI_AWARENESS_MODE = "per-monitor-v2"
+                return _DPI_AWARENESS_MODE
+            if ctypes.get_last_error() == ERROR_ACCESS_DENIED:
+                _DPI_AWARENESS_MODE = "already-set"
+                return _DPI_AWARENESS_MODE
+        except OSError:
+            pass
+
+    try:
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        set_awareness = getattr(shcore, "SetProcessDpiAwareness", None)
+        if set_awareness is not None:
+            if hasattr(set_awareness, "argtypes"):
+                set_awareness.argtypes = [ctypes.c_int]
+                set_awareness.restype = ctypes.c_long
+            hr = int(set_awareness(PROCESS_PER_MONITOR_DPI_AWARE))
+            if hr == 0:
+                _DPI_AWARENESS_MODE = "per-monitor"
+                return _DPI_AWARENESS_MODE
+            if (hr & 0xFFFFFFFF) == HRESULT_E_ACCESSDENIED:
+                _DPI_AWARENESS_MODE = "already-set"
+                return _DPI_AWARENESS_MODE
+    except OSError:
+        pass
+
+    set_aware = getattr(user32, "SetProcessDPIAware", None)
+    if set_aware is not None:
+        try:
+            if hasattr(set_aware, "argtypes"):
+                set_aware.argtypes = []
+                set_aware.restype = wintypes.BOOL
+            if set_aware():
+                _DPI_AWARENESS_MODE = "system"
+                return _DPI_AWARENESS_MODE
+        except OSError:
+            pass
+
+    _DPI_AWARENESS_MODE = "unavailable"
+    return _DPI_AWARENESS_MODE
+
+
+POWERSHELL_DPI_AWARENESS_PREAMBLE = """
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class MaxLogicDpiAwareness {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+}
+'@ -ErrorAction Stop
+    if (-not [MaxLogicDpiAwareness]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+        [void][MaxLogicDpiAwareness]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    }
+} catch {
+    # Older Windows builds without SetProcessDpiAwarenessContext fall back to system DPI awareness.
+    try { [void][MaxLogicDpiAwareness]::SetProcessDPIAware() } catch { <# Fallback unavailable; continue with host DPI context. #> }
+}
+""".strip()
 
 
 ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
@@ -1502,6 +1585,49 @@ def command_bridge_call(args: argparse.Namespace) -> int:
         return fail(str(exc))
 
 
+def command_bridge_layout_check(args: argparse.Namespace) -> int:
+    try:
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        payload: dict[str, object] = {"cmd": "form.layoutCheck"}
+        if getattr(args, "form", None):
+            payload["form"] = args.form
+        elif getattr(args, "form_hwnd", None) is not None:
+            if args.form_hwnd <= 0:
+                raise ValueError("--form-hwnd must be a positive integer.")
+            payload["target"] = "handle"
+            payload["handle"] = args.form_hwnd
+        else:
+            payload["target"] = "focused"
+
+        ppis: list[int] | None = getattr(args, "ppis", None)
+        current_only = bool(getattr(args, "current_only", False))
+        if current_only:
+            payload["ppis"] = []
+        elif ppis is not None:
+            for ppi in ppis:
+                if ppi < 96 or ppi > 480:
+                    raise ValueError(f"Requested PPI {ppi} is outside the allowed range 96..480.")
+            payload["ppis"] = ppis
+
+        require_mutation = (not current_only) and (ppis is None)
+        require_bridge_v2(
+            args,
+            deadline,
+            required_capability="form-layout-check",
+            require_mutation=require_mutation,
+        )
+        response = bridge_typed_request(args, payload, deadline)
+        if response.get("ok") is True:
+            if response.get("mutated") is True:
+                require_background_response(response, "form.layoutCheck")
+            elif response.get("cmd") != "form.layoutCheck":
+                raise RuntimeError("Bridge response command did not match form.layoutCheck.")
+        print_json(response)
+        return 0 if response.get("ok") is True else 2
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
 def get_process_exe_path(pid: int) -> str | None:
     if pid <= 0 or not hasattr(kernel32, "QueryFullProcessImageNameW"):
         return None
@@ -2545,43 +2671,42 @@ def parse_dialog_button_id_from_automation_id(automation_id: str) -> int | None:
 
 def build_task_dialog_inspect_script(hwnd: int) -> str:
     return f"""
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
 if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
 $lWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-$lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Button)
-$lTxtCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Text)
-$lButtons = @()
-foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
-    $lCur = $lBtn.Current
-    if ($lCur.IsOffscreen) {{ continue }}
-    $lInTitleBar = $false
-    $lAnc = $lWalker.GetParent($lBtn)
+function Test-InTitleBar($aElement) {{
+    $lAnc = $lWalker.GetParent($aElement)
     while ($null -ne $lAnc -and $lAnc -ne $lRoot) {{
         if ($lAnc.Current.ControlType -eq [System.Windows.Automation.ControlType]::TitleBar) {{
-            $lInTitleBar = $true
-            break
+            return $true
         }}
         $lAnc = $lWalker.GetParent($lAnc)
     }}
-    if ($lInTitleBar) {{ continue }}
-    $lButtons += [pscustomobject]@{{
-        caption = [string]$lCur.Name
-        automationId = [string]$lCur.AutomationId
-        enabled = [bool]$lCur.IsEnabled
-    }}
+    return $false
 }}
+$lButtons = @()
 $lTexts = @()
-foreach ($lTxt in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lTxtCond)) {{
-    $lCur = $lTxt.Current
+foreach ($lEl in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {{
+    $lCur = $lEl.Current
     if ($lCur.IsOffscreen) {{ continue }}
-    $lName = ([string]$lCur.Name).Trim()
-    if ($lName -ne '') {{ $lTexts += $lName }}
+    if (Test-InTitleBar $lEl) {{ continue }}
+    $lAid = [string]$lCur.AutomationId
+    $lCls = [string]$lCur.ClassName
+    $lIsBtn = ($lCur.ControlType -eq [System.Windows.Automation.ControlType]::Button) -or ($lCls -eq 'CCPushButton') -or ($lAid -match '^(?i)CommandButton_\\d+$')
+    if ($lIsBtn) {{
+        $lButtons += [pscustomobject]@{{
+            caption = [string]$lCur.Name
+            automationId = $lAid
+            enabled = [bool]$lCur.IsEnabled
+            hwnd = [int64]$lCur.NativeWindowHandle
+        }}
+    }} elseif ($lCur.ControlType -eq [System.Windows.Automation.ControlType]::Text) {{
+        $lName = ([string]$lCur.Name).Trim()
+        if ($lName -ne '') {{ $lTexts += $lName }}
+    }}
 }}
 [pscustomobject]@{{
     buttons = $lButtons
@@ -2594,6 +2719,7 @@ def build_task_dialog_invoke_script(hwnd: int, automation_id: str, caption: str)
     aid_json = json.dumps(automation_id)
     cap_json = json.dumps(caption)
     return f"""
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
@@ -2601,13 +2727,14 @@ if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
 $lWalker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $lTargetAid = ConvertFrom-Json '{aid_json.replace("'", "''")}'
 $lTargetCap = ConvertFrom-Json '{cap_json.replace("'", "''")}'
-$lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Button)
 $lMatches = @()
-foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
+foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {{
     $lCur = $lBtn.Current
     if ($lCur.IsOffscreen -or (-not $lCur.IsEnabled)) {{ continue }}
+    $lAid = [string]$lCur.AutomationId
+    $lCls = [string]$lCur.ClassName
+    $lIsBtn = ($lCur.ControlType -eq [System.Windows.Automation.ControlType]::Button) -or ($lCls -eq 'CCPushButton') -or ($lAid -match '^(?i)CommandButton_\\d+$')
+    if (-not $lIsBtn) {{ continue }}
     $lInTitleBar = $false
     $lAnc = $lWalker.GetParent($lBtn)
     while ($null -ne $lAnc -and $lAnc -ne $lRoot) {{
@@ -2618,7 +2745,7 @@ foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descenda
         $lAnc = $lWalker.GetParent($lAnc)
     }}
     if ($lInTitleBar) {{ continue }}
-    if (($lTargetAid -ne '') -and ([string]$lCur.AutomationId -eq $lTargetAid)) {{
+    if (($lTargetAid -ne '') -and ($lAid -eq $lTargetAid)) {{
         $lMatches += $lBtn
     }} elseif (($lTargetAid -eq '') -and ([string]$lCur.Name -eq $lTargetCap)) {{
         $lMatches += $lBtn
@@ -2641,6 +2768,7 @@ def inspect_task_dialog_uia(hwnd: int, timeout_ms: int = 5000) -> tuple[list[dic
     if isinstance(raw_buttons, dict):
         raw_buttons = [raw_buttons]
     buttons: list[dict[str, object]] = []
+    buttons_by_hwnd: dict[int, int] = {}
     for item in raw_buttons:
         if not isinstance(item, dict):
             continue
@@ -2651,23 +2779,74 @@ def inspect_task_dialog_uia(hwnd: int, timeout_ms: int = 5000) -> tuple[list[dic
         if automation_id.strip().lower() in TASK_DIALOG_TITLEBAR_AUTOMATION_IDS:
             continue
         ctrl_id = parse_dialog_button_id_from_automation_id(automation_id)
-        buttons.append(
-            {
-                "caption": caption,
-                "cleanCaption": clean_mnemonic_caption(caption),
-                "id": ctrl_id,
-                "role": DIALOG_ID_ROLES.get(ctrl_id) if ctrl_id is not None else None,
-                "hwnd": 0,
-                "source": "uia",
-                "automationId": automation_id,
-                "enabled": bool(item.get("enabled", True)),
-            }
-        )
+        btn_hwnd = int(item.get("hwnd") or 0)
+        entry: dict[str, object] = {
+            "caption": caption,
+            "cleanCaption": clean_mnemonic_caption(caption),
+            "id": ctrl_id,
+            "role": DIALOG_ID_ROLES.get(ctrl_id) if ctrl_id is not None else None,
+            "hwnd": btn_hwnd,
+            "source": "uia",
+            "automationId": automation_id,
+            "enabled": bool(item.get("enabled", True)),
+        }
+        if btn_hwnd > 0 and btn_hwnd in buttons_by_hwnd:
+            existing_idx = buttons_by_hwnd[btn_hwnd]
+            existing = buttons[existing_idx]
+            if existing["id"] is None and entry["id"] is not None:
+                buttons[existing_idx] = entry
+            elif not existing["automationId"] and entry["automationId"]:
+                buttons[existing_idx] = entry
+            continue
+        if btn_hwnd > 0:
+            buttons_by_hwnd[btn_hwnd] = len(buttons)
+        buttons.append(entry)
     raw_texts = payload.get("texts") or []
     if isinstance(raw_texts, str):
         raw_texts = [raw_texts]
     message = "\n".join(str(t).strip() for t in raw_texts if str(t).strip())
     return buttons, message
+
+
+def merge_task_dialog_buttons(
+    win32_buttons: list[dict[str, object]],
+    uia_buttons: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    if not win32_buttons:
+        return uia_buttons
+    if not uia_buttons:
+        return win32_buttons
+
+    win32_by_hwnd = {int(b["hwnd"]): b for b in win32_buttons if int(b.get("hwnd") or 0) > 0}
+    matched_hwnds: set[int] = set()
+    merged: list[dict[str, object]] = []
+    for ub in uia_buttons:
+        ub_hwnd = int(ub.get("hwnd") or 0)
+        if ub_hwnd > 0 and ub_hwnd in win32_by_hwnd:
+            wb = win32_by_hwnd[ub_hwnd]
+            matched_hwnds.add(ub_hwnd)
+            caption = str(wb.get("caption") or ub.get("caption") or "")
+            ctrl_id = ub.get("id") if ub.get("id") is not None else wb.get("id")
+            role = ub.get("role") if ub.get("role") is not None else wb.get("role")
+            merged.append(
+                {
+                    "caption": caption,
+                    "cleanCaption": clean_mnemonic_caption(caption),
+                    "id": ctrl_id,
+                    "role": role,
+                    "hwnd": ub_hwnd,
+                    "source": "win32",
+                    "automationId": str(ub.get("automationId") or ""),
+                    "enabled": bool(wb.get("enabled", ub.get("enabled", True))),
+                }
+            )
+        else:
+            merged.append(ub)
+
+    for wb in win32_buttons:
+        if int(wb.get("hwnd") or 0) not in matched_hwnds:
+            merged.append(wb)
+    return merged
 
 
 def invoke_task_dialog_button_uia(hwnd: int, button: dict[str, object], timeout_ms: int = 5000) -> None:
@@ -2739,16 +2918,22 @@ def inspect_native_dialog(hwnd: wintypes.HWND, pid: int, timeout_ms: int = 5000)
                     file_name_hwnd = hwnd_to_int(child)
 
     kind = "dialog"
+    uia_error: str | None = None
     if file_name_hwnd != 0:
         kind = "file-dialog"
-    elif has_direct_ui and not buttons:
+        message_parts = []
+    elif has_direct_ui:
         kind = "task-dialog"
-        uia_buttons, uia_message = inspect_task_dialog_uia(hwnd_to_int(hwnd), timeout_ms)
-        buttons = uia_buttons
-        if uia_message:
-            message_parts = [uia_message]
+        try:
+            uia_buttons, uia_message = inspect_task_dialog_uia(hwnd_to_int(hwnd), timeout_ms)
+        except Exception as exc:  # noqa: BLE001 - fall back to Win32 dialog info when UIA probe fails
+            uia_error = str(exc) or exc.__class__.__name__
+        else:
+            buttons = merge_task_dialog_buttons(buttons, uia_buttons)
+            if uia_message:
+                message_parts = [uia_message]
 
-    return {
+    result: dict[str, object] = {
         "hwnd": hwnd_to_int(hwnd),
         "pid": pid,
         "className": DIALOG_CLASS_NAME,
@@ -2759,6 +2944,9 @@ def inspect_native_dialog(hwnd: wintypes.HWND, pid: int, timeout_ms: int = 5000)
         "hasFileNameInput": file_name_hwnd != 0,
         "fileNameHwnd": file_name_hwnd,
     }
+    if uia_error is not None:
+        result["uiaError"] = uia_error
+    return result
 
 
 def list_native_dialogs(pid: int, timeout_ms: int = 5000) -> list[dict[str, object]]:
@@ -3477,6 +3665,7 @@ def build_uia_cache_map_script(
     focused_literal = "$true" if focused else "$false"
     return f"""
 $ErrorActionPreference = 'Stop'
+{POWERSHELL_DPI_AWARENESS_PREAMBLE}
 Add-Type -AssemblyName UIAutomationClient
 $lHwnd = [Int64]{int(hwnd)}
 $lFocused = {focused_literal}
@@ -3969,6 +4158,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--args-json")
     p.set_defaults(func=command_bridge_call)
 
+    p = sub.add_parser("bridge-layout-check")
+    add_typed_bridge_arguments(p, False)
+    layout_target = p.add_mutually_exclusive_group()
+    layout_target.add_argument("--form", help="Form name or '*' for all visible named forms")
+    layout_target.add_argument("--form-hwnd", type=int)
+    layout_ppis = p.add_mutually_exclusive_group()
+    layout_ppis.add_argument("--ppis", nargs="*", type=int, help="Target PPIs in 96..480 (default 144 192)")
+    layout_ppis.add_argument("--current-only", action="store_true", help="Check current layout only without scaling")
+    p.set_defaults(func=command_bridge_layout_check)
+
     p = sub.add_parser("bridge-targets")
     p.add_argument("--probe", action="store_true")
     p.add_argument("--timeout-ms", type=int, default=1000)
@@ -4187,6 +4386,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_dpi_awareness()
     parser = build_parser()
     args = parser.parse_args(argv)
     return args.func(args)

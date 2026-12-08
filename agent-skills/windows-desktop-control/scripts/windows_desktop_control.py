@@ -67,6 +67,28 @@ GA_ROOTOWNER = 3
 GW_HWNDNEXT = 2
 GW_OWNER = 4
 GW_CHILD = 5
+GWL_STYLE = -16
+BM_CLICK = 0x00F5
+WM_SETTEXT = 0x000C
+BS_TYPEMASK = 0x0000000F
+PUSH_BUTTON_STYLES = {0x0, 0x1, 0xC, 0xD, 0xE, 0xF}
+DIALOG_CLASS_NAME = "#32770"
+DIALOG_ID_ROLES = {
+    1: "ok",
+    2: "cancel",
+    3: "abort",
+    4: "retry",
+    5: "ignore",
+    6: "yes",
+    7: "no",
+    8: "close",
+    9: "help",
+    10: "tryagain",
+    11: "continue",
+}
+FILE_DIALOG_EDIT_IDS = {1148, 1152}
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+BRIDGE_PIPE_NAME_PREFIX = "MaxLogicAccessibilityAgentBridge."
 SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 0x00000102
 DEFAULT_SESSION_STATE_PATH = Path(tempfile.gettempdir()) / "maxlogic-windows-desktop-control-lease.json"
@@ -183,6 +205,14 @@ kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.CloseHandle.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
+if hasattr(kernel32, "QueryFullProcessImageNameW"):
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.WaitForSingleObject.restype = wintypes.DWORD
 user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
@@ -195,12 +225,16 @@ user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetClassNameW.restype = ctypes.c_int
 user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
 user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
+user32.GetDlgCtrlID.restype = ctypes.c_int
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetAncestor.restype = wintypes.HWND
 user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetWindow.restype = wintypes.HWND
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -213,10 +247,14 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.IsWindowEnabled.argtypes = [wintypes.HWND]
 user32.IsWindowEnabled.restype = wintypes.BOOL
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = wintypes.BOOL
 user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
 user32.PrintWindow.restype = wintypes.BOOL
 user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.ReleaseDC.restype = ctypes.c_int
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = ctypes.c_ssize_t
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -1148,7 +1186,7 @@ def bridge_request_bounded(pipe_name: str, request_text: str, timeout_ms: int) -
     return bridge_request(pipe_name, request_text, timeout_ms)
 
 
-def build_bridge_target(args: argparse.Namespace) -> dict[str, object]:
+def build_bridge_target(args: argparse.Namespace, *, allow_form_only: bool = False) -> dict[str, object]:
     ref = getattr(args, "ref", None)
     form_name = getattr(args, "form_name", None)
     form_hwnd = getattr(args, "form_hwnd", None)
@@ -1159,15 +1197,20 @@ def build_bridge_target(args: argparse.Namespace) -> dict[str, object]:
         if not ref or control_name is not None:
             raise ValueError("--ref must be non-empty and cannot be combined with --control-name.")
         return {"ref": ref}
-    if not control_name:
+    if not control_name and not allow_form_only:
         raise ValueError("--control-name is required with --form-name or --form-hwnd.")
+    target: dict[str, object]
     if form_name is not None:
         if not form_name:
             raise ValueError("--form-name must be non-empty.")
-        return {"target": {"formName": form_name, "controlName": control_name}}
-    if not isinstance(form_hwnd, int) or isinstance(form_hwnd, bool) or form_hwnd <= 0:
-        raise ValueError("--form-hwnd must be a positive integer.")
-    return {"target": {"formHandle": form_hwnd, "controlName": control_name}}
+        target = {"formName": form_name}
+    else:
+        if not isinstance(form_hwnd, int) or isinstance(form_hwnd, bool) or form_hwnd <= 0:
+            raise ValueError("--form-hwnd must be a positive integer.")
+        target = {"formHandle": form_hwnd}
+    if control_name:
+        target["controlName"] = control_name
+    return {"target": target}
 
 
 def build_bridge_action_target(args: argparse.Namespace) -> dict[str, object]:
@@ -1216,6 +1259,8 @@ def require_bridge_v2(
     deadline: float,
     target: dict[str, object] | None = None,
     required_capability: str | None = None,
+    *,
+    require_mutation: bool = True,
 ) -> None:
     response = bridge_typed_request(args, {"cmd": "hello"}, deadline)
     version = response.get("protocolVersion")
@@ -1224,7 +1269,7 @@ def require_bridge_v2(
         raise RuntimeError(str(response.get("message") or "Bridge hello failed."))
     if not isinstance(version, int) or isinstance(version, bool) or version < BRIDGE_PROTOCOL_VERSION:
         raise RuntimeError("Typed bridge commands require protocolVersion 2 or newer.")
-    if response.get("mutationEnabled") is not True:
+    if require_mutation and response.get("mutationEnabled") is not True:
         raise RuntimeError("Typed bridge commands require bridge mutations to be enabled.")
     if not isinstance(capabilities, list) or "background-command-mode" not in capabilities:
         raise RuntimeError("Bridge does not advertise background-command-mode.")
@@ -1252,11 +1297,14 @@ def run_typed_bridge_mutation(
     args: argparse.Namespace,
     command: str,
     values: dict[str, object] | None = None,
+    *,
+    required_capability: str | None = None,
+    allow_form_only: bool = False,
 ) -> int:
     try:
         deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
-        target = build_bridge_target(args)
-        require_bridge_v2(args, deadline, target)
+        target = build_bridge_target(args, allow_form_only=allow_form_only)
+        require_bridge_v2(args, deadline, target, required_capability)
         payload = {"cmd": command, **target, **(values or {})}
         response = bridge_typed_request(args, payload, deadline)
         require_background_response(response, command)
@@ -1341,7 +1389,175 @@ def command_bridge_set_text(args: argparse.Namespace) -> int:
 
 
 def command_bridge_set_checked(args: argparse.Namespace) -> int:
-    return run_typed_bridge_mutation(args, "control.setChecked", {"checked": args.checked})
+    values: dict[str, object] = {}
+    state = getattr(args, "state", None)
+    index = getattr(args, "index", None)
+    if state is not None:
+        values["state"] = state
+    else:
+        values["checked"] = args.checked
+    if index is not None:
+        values["index"] = index
+    required_capability = "checklist-set-checked" if index is not None else None
+    return run_typed_bridge_mutation(
+        args,
+        "control.setChecked",
+        values,
+        required_capability=required_capability,
+    )
+
+
+def command_bridge_get_property(args: argparse.Namespace) -> int:
+    try:
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        target = build_bridge_target(args, allow_form_only=True)
+        require_bridge_v2(
+            args,
+            deadline,
+            target,
+            required_capability="control-properties",
+            require_mutation=False,
+        )
+        payload: dict[str, object] = {"cmd": "control.getProperty", **target, "name": args.name}
+        if getattr(args, "include_masked_text", False):
+            payload["includeMaskedText"] = True
+        response = bridge_typed_request(args, payload, deadline)
+        if response.get("ok") is True and response.get("cmd") != "control.getProperty":
+            raise RuntimeError("Bridge response command did not match control.getProperty.")
+        print_json(response)
+        return 0 if response.get("ok") is True else 2
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
+def command_bridge_set_property(args: argparse.Namespace) -> int:
+    try:
+        if getattr(args, "value_json", None) is not None:
+            try:
+                parsed_value = json.loads(args.value_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid --value-json payload: {exc}") from exc
+        else:
+            parsed_value = args.value
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+    return run_typed_bridge_mutation(
+        args,
+        "control.setProperty",
+        {"name": args.name, "value": parsed_value},
+        required_capability="control-properties",
+        allow_form_only=True,
+    )
+
+
+def command_bridge_commands(args: argparse.Namespace) -> int:
+    try:
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        require_bridge_v2(
+            args,
+            deadline,
+            required_capability="app-commands",
+            require_mutation=False,
+        )
+        response = bridge_typed_request(args, {"cmd": "app.commands"}, deadline)
+        if response.get("ok") is True and response.get("cmd") != "app.commands":
+            raise RuntimeError("Bridge response command did not match app.commands.")
+        print_json(response)
+        return 0 if response.get("ok") is True else 2
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
+def command_bridge_call(args: argparse.Namespace) -> int:
+    try:
+        raw_args = getattr(args, "args_json", None)
+        if raw_args is None:
+            parsed_args: dict[str, object] = {}
+        else:
+            try:
+                loaded = json.loads(raw_args)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid --args-json payload: {exc}") from exc
+            if not isinstance(loaded, dict):
+                raise ValueError("--args-json must decode to a JSON object.")
+            parsed_args = loaded
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        require_bridge_v2(
+            args,
+            deadline,
+            required_capability="app-commands",
+            require_mutation=True,
+        )
+        response = bridge_typed_request(
+            args,
+            {"cmd": "app.call", "name": args.name, "args": parsed_args},
+            deadline,
+        )
+        require_background_response(response, "app.call")
+        print_json(response)
+        return 0 if response.get("ok") is True else 2
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
+def get_process_exe_path(pid: int) -> str | None:
+    if pid <= 0 or not hasattr(kernel32, "QueryFullProcessImageNameW"):
+        return None
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        return buffer.value or None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def enumerate_bridge_pipes() -> list[tuple[str, int]]:
+    results: list[tuple[str, int]] = []
+    try:
+        names = os.listdir(PIPE_PREFIX)
+    except OSError:
+        return results
+    for name in sorted(names):
+        if not name.startswith(BRIDGE_PIPE_NAME_PREFIX):
+            continue
+        suffix = name[len(BRIDGE_PIPE_NAME_PREFIX) :]
+        if suffix.isdigit():
+            results.append((name, int(suffix)))
+    return results
+
+
+def command_bridge_targets(args: argparse.Namespace) -> int:
+    try:
+        targets: list[dict[str, object]] = []
+        for pipe_name, pid in enumerate_bridge_pipes():
+            windows = matching_windows(pid, None, include_title=True)
+            captions = [str(w.get("title") or "") for w in windows if w.get("title")]
+            entry: dict[str, object] = {
+                "pipeName": pipe_name,
+                "pid": pid,
+                "exePath": get_process_exe_path(pid),
+                "captions": captions,
+            }
+            if getattr(args, "probe", False):
+                try:
+                    probe_response = bridge_request_bounded(
+                        pipe_name,
+                        json.dumps({"cmd": "hello"}, separators=(",", ":")),
+                        max(1, int(args.timeout_ms)),
+                    )
+                    entry["probe"] = probe_response
+                except Exception as exc:  # noqa: BLE001 - per-target probe isolation
+                    entry["probe"] = {"ok": False, "error": str(exc)}
+            targets.append(entry)
+        print_json({"ok": True, "action": "bridge-targets", "targets": targets, "count": len(targets)})
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
 
 
 def command_bridge_select(args: argparse.Namespace) -> int:
@@ -2135,7 +2351,7 @@ def write_bitmap(path: Path, width: int, height: int, pixels: bytes) -> None:
         handle.write(pixels)
 
 
-def capture_window_bitmap(hwnd: wintypes.HWND, output_path: Path) -> dict[str, object]:
+def capture_window_pixels(hwnd: wintypes.HWND) -> tuple[dict[str, int], int, int, bytes, str]:
     rect = get_window_rect(hwnd)
     width = int(rect["width"])
     height = int(rect["height"])
@@ -2173,9 +2389,7 @@ def capture_window_bitmap(hwnd: wintypes.HWND, output_path: Path) -> dict[str, o
         scan_lines = gdi32.GetDIBits(memory_dc, bitmap, 0, height, buffer, ctypes.byref(info), 0)
         if scan_lines != height:
             raise OSError(f"GetDIBits failed: {ctypes.get_last_error()}")
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        write_bitmap(output_path, width, height, buffer.raw)
-        return {"method": method, "width": width, "height": height, "bytes": output_path.stat().st_size}
+        return rect, width, height, buffer.raw, method
     finally:
         if old_bitmap:
             gdi32.SelectObject(memory_dc, old_bitmap)
@@ -2184,6 +2398,500 @@ def capture_window_bitmap(hwnd: wintypes.HWND, output_path: Path) -> dict[str, o
         if memory_dc:
             gdi32.DeleteDC(memory_dc)
         user32.ReleaseDC(hwnd, source_dc)
+
+
+def capture_window_bitmap(hwnd: wintypes.HWND, output_path: Path) -> dict[str, object]:
+    _rect, width, height, pixels, method = capture_window_pixels(hwnd)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    write_bitmap(output_path, width, height, pixels)
+    return {"method": method, "width": width, "height": height, "bytes": output_path.stat().st_size}
+
+
+def crop_bgra_pixels(
+    pixels: bytes,
+    width: int,
+    height: int,
+    crop_left: int,
+    crop_top: int,
+    crop_right: int,
+    crop_bottom: int,
+) -> tuple[int, int, bytes]:
+    left = max(0, min(width, crop_left))
+    top = max(0, min(height, crop_top))
+    right = max(0, min(width, crop_right))
+    bottom = max(0, min(height, crop_bottom))
+    if right <= left or bottom <= top:
+        raise ValueError("Control bounds lie outside the captured window.")
+    stride = width * 4
+    x_start = left * 4
+    x_end = right * 4
+    cropped = b"".join(pixels[row * stride + x_start : row * stride + x_end] for row in range(top, bottom))
+    return right - left, bottom - top, cropped
+
+
+def capture_control_bitmap(
+    root_hwnd: wintypes.HWND,
+    control_rect: dict[str, int],
+    output_path: Path,
+) -> tuple[dict[str, int], dict[str, int], dict[str, object]]:
+    win_rect, win_width, win_height, pixels, method = capture_window_pixels(root_hwnd)
+    rel_left = int(control_rect["left"]) - int(win_rect["left"])
+    rel_top = int(control_rect["top"]) - int(win_rect["top"])
+    rel_right = int(control_rect["right"]) - int(win_rect["left"])
+    rel_bottom = int(control_rect["bottom"]) - int(win_rect["top"])
+    crop_width, crop_height, cropped_pixels = crop_bgra_pixels(
+        pixels, win_width, win_height, rel_left, rel_top, rel_right, rel_bottom
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    write_bitmap(output_path, crop_width, crop_height, cropped_pixels)
+    crop_rect = {
+        "left": max(0, rel_left),
+        "top": max(0, rel_top),
+        "right": min(win_width, rel_right),
+        "bottom": min(win_height, rel_bottom),
+        "width": crop_width,
+        "height": crop_height,
+    }
+    capture = {
+        "method": method,
+        "width": crop_width,
+        "height": crop_height,
+        "bytes": output_path.stat().st_size,
+    }
+    return win_rect, crop_rect, capture
+
+
+def command_screenshot_control(args: argparse.Namespace) -> int:
+    try:
+        deadline = time.monotonic() + max(args.timeout_ms, 1) / 1000.0
+        target = build_bridge_target(args)
+        payload = {"cmd": "control.resolve", **target, "detail": "target"}
+        response = bridge_typed_request(args, payload, deadline)
+        if response.get("ok") is not True:
+            print_json(response)
+            return 2
+        control = response.get("control")
+        if not isinstance(control, dict):
+            raise RuntimeError("Bridge control.resolve response did not include control metadata.")
+        root_hwnd_int = int(control.get("rootHandle") or control.get("formHandle") or 0)
+        if root_hwnd_int <= 0:
+            raise RuntimeError("Resolved control does not have an allocated top-level window handle.")
+        screen_rect = control.get("screenRect")
+        if not isinstance(screen_rect, dict):
+            raise RuntimeError("Resolved control does not include screenRect geometry.")
+        control_rect = {
+            "left": int(screen_rect["left"]),
+            "top": int(screen_rect["top"]),
+            "right": int(screen_rect["right"]),
+            "bottom": int(screen_rect["bottom"]),
+        }
+        if control_rect["right"] <= control_rect["left"] or control_rect["bottom"] <= control_rect["top"]:
+            raise ValueError("Resolved control has no capturable area.")
+        output_path = Path(args.output).resolve()
+        win_rect, crop_rect, capture = capture_control_bitmap(
+            int_to_hwnd(root_hwnd_int), control_rect, output_path
+        )
+        print_json(
+            {
+                "ok": True,
+                "action": "screenshot-control",
+                "path": str(output_path),
+                "control": control,
+                "windowRect": win_rect,
+                "cropRect": crop_rect,
+                "capture": capture,
+            }
+        )
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc))
+
+
+def clean_mnemonic_caption(text: str) -> str:
+    result: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch == "&":
+            if index + 1 < length and text[index + 1] == "&":
+                result.append("&")
+                index += 2
+                continue
+            index += 1
+            continue
+        result.append(ch)
+        index += 1
+    return "".join(result).strip()
+
+
+def parse_dialog_button_id_from_automation_id(automation_id: str) -> int | None:
+    text = (automation_id or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    if text.lower().startswith("commandbutton_"):
+        suffix = text.split("_", 1)[1]
+        if suffix.isdigit():
+            return int(suffix)
+    if text.lower() == "close":
+        return 8
+    return None
+
+
+def build_task_dialog_inspect_script(hwnd: int) -> str:
+    return f"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
+if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
+$lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button)
+$lTxtCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Text)
+$lButtons = @()
+foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
+    $lCur = $lBtn.Current
+    if ($lCur.IsOffscreen) {{ continue }}
+    $lButtons += [pscustomobject]@{{
+        caption = [string]$lCur.Name
+        automationId = [string]$lCur.AutomationId
+        enabled = [bool]$lCur.IsEnabled
+    }}
+}}
+$lTexts = @()
+foreach ($lTxt in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lTxtCond)) {{
+    $lCur = $lTxt.Current
+    if ($lCur.IsOffscreen) {{ continue }}
+    $lName = ([string]$lCur.Name).Trim()
+    if ($lName -ne '') {{ $lTexts += $lName }}
+}}
+[pscustomobject]@{{
+    buttons = $lButtons
+    texts = $lTexts
+}} | ConvertTo-Json -Depth 10 -Compress
+"""
+
+
+def build_task_dialog_invoke_script(hwnd: int, automation_id: str, caption: str) -> str:
+    aid_json = json.dumps(automation_id)
+    cap_json = json.dumps(caption)
+    return f"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$lRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})
+if ($null -eq $lRoot) {{ throw 'TaskDialog AutomationElement not found.' }}
+$lTargetAid = ConvertFrom-Json '{aid_json.replace("'", "''")}'
+$lTargetCap = ConvertFrom-Json '{cap_json.replace("'", "''")}'
+$lBtnCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button)
+$lMatches = @()
+foreach ($lBtn in $lRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lBtnCond)) {{
+    $lCur = $lBtn.Current
+    if ($lCur.IsOffscreen -or (-not $lCur.IsEnabled)) {{ continue }}
+    if (($lTargetAid -ne '') -and ([string]$lCur.AutomationId -eq $lTargetAid)) {{
+        $lMatches += $lBtn
+    }} elseif (($lTargetAid -eq '') -and ([string]$lCur.Name -eq $lTargetCap)) {{
+        $lMatches += $lBtn
+    }}
+}}
+if ($lMatches.Count -eq 0) {{ throw 'TaskDialog button was not found or is disabled.' }}
+if ($lMatches.Count -gt 1) {{ throw 'Ambiguous TaskDialog button match.' }}
+$lPatternObj = $null
+if (-not $lMatches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$lPatternObj)) {{
+    throw 'TaskDialog button does not support UIA InvokePattern.'
+}}
+([System.Windows.Automation.InvokePattern]$lPatternObj).Invoke()
+[pscustomobject]@{{ invoked = $true }} | ConvertTo-Json -Compress
+"""
+
+
+def inspect_task_dialog_uia(hwnd: int, timeout_ms: int = 5000) -> tuple[list[dict[str, object]], str]:
+    payload = run_powershell_json(build_task_dialog_inspect_script(hwnd), timeout_ms)
+    raw_buttons = payload.get("buttons") or []
+    if isinstance(raw_buttons, dict):
+        raw_buttons = [raw_buttons]
+    buttons: list[dict[str, object]] = []
+    for item in raw_buttons:
+        if not isinstance(item, dict):
+            continue
+        caption = str(item.get("caption") or "")
+        automation_id = str(item.get("automationId") or "")
+        ctrl_id = parse_dialog_button_id_from_automation_id(automation_id)
+        buttons.append(
+            {
+                "caption": caption,
+                "cleanCaption": clean_mnemonic_caption(caption),
+                "id": ctrl_id,
+                "role": DIALOG_ID_ROLES.get(ctrl_id) if ctrl_id is not None else None,
+                "hwnd": 0,
+                "source": "uia",
+                "automationId": automation_id,
+                "enabled": bool(item.get("enabled", True)),
+            }
+        )
+    raw_texts = payload.get("texts") or []
+    if isinstance(raw_texts, str):
+        raw_texts = [raw_texts]
+    message = "\n".join(str(t).strip() for t in raw_texts if str(t).strip())
+    return buttons, message
+
+
+def invoke_task_dialog_button_uia(hwnd: int, button: dict[str, object], timeout_ms: int = 5000) -> None:
+    automation_id = str(button.get("automationId") or "")
+    caption = str(button.get("caption") or "")
+    payload = run_powershell_json(build_task_dialog_invoke_script(hwnd, automation_id, caption), timeout_ms)
+    if payload.get("invoked") is not True:
+        raise RuntimeError("TaskDialog UIA Invoke did not report success.")
+
+
+def collect_descendant_hwnds(parent: wintypes.HWND, max_depth: int = 6) -> list[wintypes.HWND]:
+    descendants: list[wintypes.HWND] = []
+    stack: list[tuple[wintypes.HWND, int]] = [(parent, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth >= max_depth:
+            continue
+        children = hwnd_child_windows(current)
+        for child in children:
+            descendants.append(child)
+            stack.append((child, depth + 1))
+    return descendants
+
+
+def inspect_native_dialog(hwnd: wintypes.HWND, pid: int, timeout_ms: int = 5000) -> dict[str, object]:
+    title = get_window_text(hwnd)
+    descendants = collect_descendant_hwnds(hwnd)
+    buttons: list[dict[str, object]] = []
+    message_parts: list[str] = []
+    has_direct_ui = False
+    file_name_hwnd = 0
+
+    for child in descendants:
+        cls = get_class_name(child)
+        cls_lower = cls.lower()
+        if cls_lower == "directuihwnd":
+            has_direct_ui = True
+            continue
+        if not user32.IsWindowVisible(child):
+            continue
+        ctrl_id = int(user32.GetDlgCtrlID(child))
+        if cls_lower == "button":
+            style = int(user32.GetWindowLongW(child, GWL_STYLE))
+            if (style & BS_TYPEMASK) not in PUSH_BUTTON_STYLES:
+                continue
+            caption = get_window_text(child)
+            buttons.append(
+                {
+                    "caption": caption,
+                    "cleanCaption": clean_mnemonic_caption(caption),
+                    "id": ctrl_id,
+                    "role": DIALOG_ID_ROLES.get(ctrl_id),
+                    "hwnd": hwnd_to_int(child),
+                    "source": "win32",
+                    "automationId": "",
+                    "enabled": bool(user32.IsWindowEnabled(child)),
+                }
+            )
+        elif cls_lower == "static":
+            text = get_window_text(child).strip()
+            if text:
+                message_parts.append(text)
+        elif cls_lower == "edit":
+            if ctrl_id in FILE_DIALOG_EDIT_IDS:
+                file_name_hwnd = hwnd_to_int(child)
+            elif file_name_hwnd == 0:
+                parent_hwnd = user32.GetAncestor(child, 1)
+                if parent_hwnd and get_class_name(parent_hwnd).lower() in ("combobox", "comboboxex32"):
+                    file_name_hwnd = hwnd_to_int(child)
+
+    kind = "dialog"
+    if file_name_hwnd != 0:
+        kind = "file-dialog"
+    elif has_direct_ui and not buttons:
+        kind = "task-dialog"
+        uia_buttons, uia_message = inspect_task_dialog_uia(hwnd_to_int(hwnd), timeout_ms)
+        buttons = uia_buttons
+        if uia_message:
+            message_parts = [uia_message]
+
+    return {
+        "hwnd": hwnd_to_int(hwnd),
+        "pid": pid,
+        "className": DIALOG_CLASS_NAME,
+        "kind": kind,
+        "title": title,
+        "message": "\n".join(message_parts),
+        "buttons": buttons,
+        "hasFileNameInput": file_name_hwnd != 0,
+        "fileNameHwnd": file_name_hwnd,
+    }
+
+
+def list_native_dialogs(pid: int, timeout_ms: int = 5000) -> list[dict[str, object]]:
+    dialogs: list[dict[str, object]] = []
+    for hwnd in enum_top_windows():
+        if not user32.IsWindowVisible(hwnd):
+            continue
+        win_pid, _ = get_window_pid_and_thread(hwnd)
+        if win_pid != pid:
+            continue
+        if get_class_name(hwnd) != DIALOG_CLASS_NAME:
+            continue
+        dialogs.append(inspect_native_dialog(hwnd, pid, timeout_ms))
+    return dialogs
+
+
+def match_dialog_button(buttons: list[dict[str, object]], spec: str) -> dict[str, object]:
+    query = spec.strip()
+    if not query:
+        raise ValueError("--button must not be empty.")
+    query_lower = query.lower()
+    if query.isdigit():
+        target_id = int(query)
+        matches = [b for b in buttons if b.get("id") == target_id]
+    elif query_lower in DIALOG_ID_ROLES.values():
+        matches = [b for b in buttons if str(b.get("role") or "").lower() == query_lower]
+        if not matches:
+            matches = [
+                b
+                for b in buttons
+                if str(b.get("cleanCaption") or "").lower() == query_lower
+                or str(b.get("caption") or "").lower() == query_lower
+            ]
+    else:
+        matches = [
+            b
+            for b in buttons
+            if str(b.get("cleanCaption") or "").lower() == query_lower
+            or str(b.get("caption") or "").lower() == query_lower
+        ]
+
+    if not matches:
+        raise LookupError(f"No dialog button matched {spec!r}.")
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous dialog button {spec!r}: matched {len(matches)} buttons.")
+    return matches[0]
+
+
+def set_dialog_file_name(file_edit_hwnd: int, file_name: str) -> None:
+    buffer = ctypes.create_unicode_buffer(file_name)
+    user32.SendMessageW(int_to_hwnd(file_edit_hwnd), WM_SETTEXT, 0, ctypes.addressof(buffer))
+
+
+def click_classic_dialog_button(button_hwnd: int) -> None:
+    if not user32.PostMessageW(int_to_hwnd(button_hwnd), BM_CLICK, 0, 0):
+        raise OSError(f"PostMessageW(BM_CLICK) failed: {ctypes.get_last_error()}")
+
+
+def command_dialog_list(args: argparse.Namespace) -> int:
+    try:
+        dialogs = list_native_dialogs(int(args.pid), int(args.timeout_ms))
+        print_json(
+            {
+                "ok": True,
+                "action": "dialog-list",
+                "pid": int(args.pid),
+                "dialogs": dialogs,
+                "dialogCount": len(dialogs),
+            }
+        )
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc), pid=args.pid)
+
+
+def command_dialog_dismiss(args: argparse.Namespace) -> int:
+    try:
+        wait_ms = max(0, int(getattr(args, "wait_ms", 0)))
+        timeout_ms = max(1, int(getattr(args, "timeout_ms", 5000)))
+        deadline = time.monotonic() + (wait_ms / 1000.0)
+        target_hwnd = getattr(args, "hwnd", None)
+        dialog: dict[str, object] | None = None
+        last_dialogs: list[dict[str, object]] = []
+        while True:
+            last_dialogs = list_native_dialogs(int(args.pid), timeout_ms)
+            if target_hwnd is not None:
+                matched = [d for d in last_dialogs if int(d["hwnd"]) == int(target_hwnd)]
+                if matched:
+                    dialog = matched[0]
+                    break
+            else:
+                if len(last_dialogs) == 1:
+                    dialog = last_dialogs[0]
+                    break
+                if len(last_dialogs) > 1:
+                    return fail(
+                        f"Ambiguous native dialogs: found {len(last_dialogs)} visible dialogs for PID {args.pid}; pass --hwnd.",
+                        pid=args.pid,
+                        dialogCount=len(last_dialogs),
+                    )
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+
+        if dialog is None:
+            return fail(
+                "No matching visible native dialog found.",
+                pid=args.pid,
+                hwnd=target_hwnd,
+                dialogCount=len(last_dialogs),
+            )
+
+        file_name = getattr(args, "file_name", None)
+        if file_name is not None:
+            file_edit_hwnd = int(dialog.get("fileNameHwnd") or 0)
+            if file_edit_hwnd <= 0:
+                return fail(
+                    "Dialog does not expose a file-name input control.",
+                    pid=args.pid,
+                    hwnd=dialog["hwnd"],
+                )
+
+        buttons = dialog.get("buttons")
+        if not isinstance(buttons, list):
+            return fail("Dialog exposes no buttons.", pid=args.pid, hwnd=dialog["hwnd"])
+        matched_button = match_dialog_button(buttons, str(args.button))
+        if matched_button.get("enabled") is False:
+            return fail(
+                f"Matched dialog button {args.button!r} is disabled.",
+                pid=args.pid,
+                hwnd=dialog["hwnd"],
+                button=matched_button,
+            )
+
+        if file_name is not None:
+            set_dialog_file_name(int(dialog["fileNameHwnd"]), str(file_name))
+
+        if matched_button.get("source") == "uia":
+            invoke_task_dialog_button_uia(int(dialog["hwnd"]), matched_button, timeout_ms)
+            method = "uia-invoke"
+        else:
+            btn_hwnd = int(matched_button.get("hwnd") or 0)
+            if btn_hwnd <= 0:
+                return fail("Matched dialog button has no HWND.", pid=args.pid, hwnd=dialog["hwnd"])
+            click_classic_dialog_button(btn_hwnd)
+            method = "BM_CLICK"
+
+        print_json(
+            {
+                "ok": True,
+                "action": "dialog-dismiss",
+                "pid": int(args.pid),
+                "hwnd": int(dialog["hwnd"]),
+                "kind": dialog.get("kind"),
+                "method": method,
+                "button": matched_button,
+                "fileNameSet": file_name is not None,
+            }
+        )
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary
+        return fail(str(exc), pid=args.pid)
 
 
 def command_screenshot_window(args: argparse.Namespace) -> int:
@@ -3169,10 +3877,55 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("bridge-set-checked")
     add_typed_bridge_arguments(p)
+    p.add_argument("--index", type=int)
     checked = p.add_mutually_exclusive_group(required=True)
     checked.add_argument("--checked", dest="checked", action="store_true")
     checked.add_argument("--unchecked", dest="checked", action="store_false")
+    checked.add_argument("--state", choices=["checked", "unchecked", "grayed"])
     p.set_defaults(func=command_bridge_set_checked)
+
+    p = sub.add_parser("bridge-get-property")
+    add_typed_bridge_arguments(p)
+    p.add_argument("--name", required=True)
+    p.add_argument("--include-masked-text", action="store_true")
+    p.set_defaults(func=command_bridge_get_property)
+
+    p = sub.add_parser("bridge-set-property")
+    add_typed_bridge_arguments(p)
+    p.add_argument("--name", required=True)
+    prop_val = p.add_mutually_exclusive_group(required=True)
+    prop_val.add_argument("--value")
+    prop_val.add_argument("--value-json")
+    p.set_defaults(func=command_bridge_set_property)
+
+    p = sub.add_parser("bridge-commands")
+    add_typed_bridge_arguments(p, False)
+    p.set_defaults(func=command_bridge_commands)
+
+    p = sub.add_parser("bridge-call")
+    add_typed_bridge_arguments(p, False)
+    p.add_argument("--name", required=True)
+    p.add_argument("--args-json")
+    p.set_defaults(func=command_bridge_call)
+
+    p = sub.add_parser("bridge-targets")
+    p.add_argument("--probe", action="store_true")
+    p.add_argument("--timeout-ms", type=int, default=1000)
+    p.set_defaults(func=command_bridge_targets)
+
+    p = sub.add_parser("dialog-list")
+    p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--timeout-ms", type=int, default=5000)
+    p.set_defaults(func=command_dialog_list)
+
+    p = sub.add_parser("dialog-dismiss")
+    p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--hwnd", type=int)
+    p.add_argument("--button", required=True)
+    p.add_argument("--file-name")
+    p.add_argument("--wait-ms", type=int, default=0)
+    p.add_argument("--timeout-ms", type=int, default=5000)
+    p.set_defaults(func=command_dialog_dismiss)
 
     p = sub.add_parser("bridge-select")
     add_typed_bridge_arguments(p)
@@ -3294,6 +4047,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title-contains")
     p.add_argument("--output", required=True)
     p.set_defaults(func=command_screenshot_window)
+
+    p = sub.add_parser("screenshot-control")
+    add_typed_bridge_arguments(p)
+    p.add_argument("--output", required=True)
+    p.set_defaults(func=command_screenshot_control)
 
     p = sub.add_parser("move")
     p.add_argument("--x", type=int, required=True)

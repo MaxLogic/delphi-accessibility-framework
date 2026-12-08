@@ -29,11 +29,15 @@ function Invoke-DesktopCommand {
 
 ```powershell
 Invoke-DesktopCommand -ArgumentList @('windows-list', '--pid', '12345')
+Invoke-DesktopCommand -ArgumentList @('bridge-targets')
+Invoke-DesktopCommand -ArgumentList @('dialog-list', '--pid', '12345')
+Invoke-DesktopCommand -ArgumentList @('dialog-dismiss', '--pid', '12345', '--button', 'ok')
 Invoke-DesktopCommand -ArgumentList @('fast-map', '--pid', '12345', '--detail', 'full')
 Invoke-DesktopCommand -ArgumentList @('win32-map', '--pid', '12345', '--max-depth', '4')
 Invoke-DesktopCommand -ArgumentList @('fast-semantic-map', '--target', 'handle', '--handle', '123456', '--max-depth', '3', '--max-children', '200')
 Invoke-DesktopCommand -ArgumentList @('uia-map', '--hwnd', '123456', '--max-depth', '4', '--max-children', '100')
 Invoke-DesktopCommand -ArgumentList @('screenshot-window', '--hwnd', '123456', '--output', (Join-Path $lRunRoot 'window.bmp'))
+Invoke-DesktopCommand -ArgumentList @('screenshot-control', '--pipe-name', 'MaxLogicAccessibilityAgentBridge.12345', '--form-name', 'MainForm', '--control-name', 'btnSave', '--output', (Join-Path $lRunRoot 'control.bmp'))
 ```
 
 Use `fast-map` geometry for coordinates; `--detail full` adds native captions,
@@ -55,6 +59,11 @@ Invoke-DesktopCommand -ArgumentList @('bridge-form-map', '--pipe-name', $lPipe, 
 Invoke-DesktopCommand -ArgumentList @('bridge-controls-info', '--pipe-name', $lPipe, '--ref', '@s12a1', '--ref', '@s12a2')
 Invoke-DesktopCommand -ArgumentList @('bridge-set-text', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'edtSearch', '--text', 'query')
 Invoke-DesktopCommand -ArgumentList @('bridge-set-checked', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'chkEnabled', '--checked')
+Invoke-DesktopCommand -ArgumentList @('bridge-set-checked', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'chkList', '--index', '1', '--checked')
+Invoke-DesktopCommand -ArgumentList @('bridge-get-property', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'btnSave', '--name', 'Font.Size')
+Invoke-DesktopCommand -ArgumentList @('bridge-set-property', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'edtQty', '--name', 'MaxLength', '--value-json', '10')
+Invoke-DesktopCommand -ArgumentList @('bridge-commands', '--pipe-name', $lPipe)
+Invoke-DesktopCommand -ArgumentList @('bridge-call', '--pipe-name', $lPipe, '--name', 'demo.status', '--args-json', '{}')
 Invoke-DesktopCommand -ArgumentList @('bridge-select', '--pipe-name', $lPipe, '--form-name', 'MainForm', '--control-name', 'lstOptions', '--indices', '1', '3')
 Invoke-DesktopCommand -ArgumentList @('bridge-action-invoke', '--pipe-name', $lPipe, '--data-module-name', 'MainDataModule', '--component-name', 'actRefresh')
 ```

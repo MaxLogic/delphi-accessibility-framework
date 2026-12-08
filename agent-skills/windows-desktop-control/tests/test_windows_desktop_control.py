@@ -4021,6 +4021,415 @@ class WindowsDesktopControlTests(unittest.TestCase):
         self.assertGreaterEqual(payload["nodeCount"], 1)
         self.assertIn("children", payload["root"])
 
+    def test_dialog_list_inspects_classic_file_and_task_dialogs_without_activation(self) -> None:
+        helper = load_helper_module()
+        # Synthetic tree:
+        #   1001: classic #32770 with German &Ja (IDYES=6), &Nein (IDNO=7), Static message
+        #   1002: file #32770 with Edit (1148), &Speichern (IDOK=1)
+        #   1003: TaskDialog #32770 with DirectUIHWND and no classic buttons
+        classes = {
+            1001: "#32770",
+            1011: "Button",
+            1012: "Button",
+            1013: "Static",
+            1002: "#32770",
+            1021: "Edit",
+            1022: "Button",
+            1003: "#32770",
+            1031: "DirectUIHWND",
+        }
+        texts = {
+            1001: "Confirm",
+            1011: "&Ja",
+            1012: "&Nein",
+            1013: "Wirklich speichern?",
+            1002: "Save As",
+            1021: "report.txt",
+            1022: "&Speichern",
+            1003: "Task Title",
+        }
+        ctrl_ids = {1011: 6, 1012: 7, 1013: 65535, 1021: 1148, 1022: 1}
+        children = {
+            1001: [helper.int_to_hwnd(1011), helper.int_to_hwnd(1012), helper.int_to_hwnd(1013)],
+            1002: [helper.int_to_hwnd(1021), helper.int_to_hwnd(1022)],
+            1003: [helper.int_to_hwnd(1031)],
+        }
+
+        class FakeUser32:
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
+            def IsWindowEnabled(_hwnd):
+                return True
+
+            @staticmethod
+            def GetDlgCtrlID(hwnd):
+                return ctrl_ids.get(helper.hwnd_to_int(hwnd), 0)
+
+            @staticmethod
+            def GetWindowLongW(_hwnd, _idx):
+                return 0  # BS_PUSHBUTTON
+
+            @staticmethod
+            def GetAncestor(_hwnd, _flag):
+                return 0
+
+        uia_payload = {
+            "buttons": [
+                {"caption": "Ja", "automationId": "CommandButton_6", "enabled": True},
+                {"caption": "Nein", "automationId": "CommandButton_7", "enabled": True},
+            ],
+            "texts": ["Main instruction", "Details"],
+        }
+
+        with (
+            mock.patch.object(helper, "user32", FakeUser32()),
+            mock.patch.object(
+                helper,
+                "enum_top_windows",
+                return_value=[helper.int_to_hwnd(1001), helper.int_to_hwnd(1002), helper.int_to_hwnd(1003)],
+            ),
+            mock.patch.object(helper, "get_window_pid_and_thread", return_value=(4242, 1)),
+            mock.patch.object(helper, "get_class_name", side_effect=lambda h: classes.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "get_window_text", side_effect=lambda h: texts.get(helper.hwnd_to_int(h), "")),
+            mock.patch.object(helper, "hwnd_child_windows", side_effect=lambda h: children.get(helper.hwnd_to_int(h), [])),
+            mock.patch.object(helper, "run_powershell_json", return_value=uia_payload),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-list", "--pid", "4242"])
+
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(3, payload["dialogCount"])
+
+        classic, file_dlg, task_dlg = payload["dialogs"]
+        self.assertEqual("dialog", classic["kind"])
+        self.assertEqual("Wirklich speichern?", classic["message"])
+        self.assertEqual(["yes", "no"], [b["role"] for b in classic["buttons"]])
+        self.assertEqual(["Ja", "Nein"], [b["cleanCaption"] for b in classic["buttons"]])
+        self.assertFalse(classic["hasFileNameInput"])
+
+        self.assertEqual("file-dialog", file_dlg["kind"])
+        self.assertTrue(file_dlg["hasFileNameInput"])
+        self.assertEqual(1021, file_dlg["fileNameHwnd"])
+        self.assertEqual("ok", file_dlg["buttons"][0]["role"])
+
+        self.assertEqual("task-dialog", task_dlg["kind"])
+        self.assertEqual("Main instruction\nDetails", task_dlg["message"])
+        self.assertEqual(["yes", "no"], [b["role"] for b in task_dlg["buttons"]])
+        self.assertEqual("uia", task_dlg["buttons"][0]["source"])
+
+    def test_dialog_dismiss_uses_bm_click_for_classic_and_uia_invoke_for_task_dialog(self) -> None:
+        helper = load_helper_module()
+        classic_dialog = {
+            "hwnd": 2001,
+            "pid": 77,
+            "className": "#32770",
+            "kind": "dialog",
+            "title": "Confirm",
+            "message": "Continue?",
+            "buttons": [
+                {"caption": "&Ja", "cleanCaption": "Ja", "id": 6, "role": "yes", "hwnd": 2011, "source": "win32", "automationId": "", "enabled": True},
+                {"caption": "&Nein", "cleanCaption": "Nein", "id": 7, "role": "no", "hwnd": 2012, "source": "win32", "automationId": "", "enabled": True},
+            ],
+            "hasFileNameInput": False,
+            "fileNameHwnd": 0,
+        }
+        file_dialog = {
+            "hwnd": 2002,
+            "pid": 77,
+            "className": "#32770",
+            "kind": "file-dialog",
+            "title": "Save",
+            "message": "",
+            "buttons": [
+                {"caption": "&Save", "cleanCaption": "Save", "id": 1, "role": "ok", "hwnd": 2022, "source": "win32", "automationId": "", "enabled": True},
+            ],
+            "hasFileNameInput": True,
+            "fileNameHwnd": 2021,
+        }
+        task_dialog = {
+            "hwnd": 2003,
+            "pid": 77,
+            "className": "#32770",
+            "kind": "task-dialog",
+            "title": "Task",
+            "message": "Choose",
+            "buttons": [
+                {"caption": "OK", "cleanCaption": "OK", "id": 1, "role": "ok", "hwnd": 0, "source": "uia", "automationId": "CommandButton_1", "enabled": True},
+                {"caption": "Cancel", "cleanCaption": "Cancel", "id": 2, "role": "cancel", "hwnd": 0, "source": "uia", "automationId": "CommandButton_2", "enabled": True},
+            ],
+            "hasFileNameInput": False,
+            "fileNameHwnd": 0,
+        }
+        ambiguous_dialog = {
+            **classic_dialog,
+            "buttons": [
+                {"caption": "Retry", "cleanCaption": "Retry", "id": 4, "role": "retry", "hwnd": 2031, "source": "win32", "automationId": "", "enabled": True},
+                {"caption": "Retry", "cleanCaption": "Retry", "id": 4, "role": "retry", "hwnd": 2032, "source": "win32", "automationId": "", "enabled": True},
+            ],
+        }
+
+        actions: list[tuple[object, ...]] = []
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
+            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "yes"])
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertEqual("BM_CLICK", payload["method"])
+        self.assertEqual([("bm_click", 2011)], actions)
+
+        actions.clear()
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[file_dialog]),
+            mock.patch.object(helper, "set_dialog_file_name", side_effect=lambda h, name: actions.append(("set_file", h, name))),
+            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--file-name", r"C:\tmp\demo.txt", "--button", "ok"])
+        self.assertEqual(0, rc)
+        self.assertEqual([("set_file", 2021, r"C:\tmp\demo.txt"), ("bm_click", 2022)], actions)
+
+        actions.clear()
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[task_dialog]),
+            mock.patch.object(
+                helper,
+                "invoke_task_dialog_button_uia",
+                side_effect=lambda h, btn, _t: actions.append(("uia_invoke", h, btn["automationId"])),
+            ),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "cancel"])
+        self.assertEqual(0, rc)
+        payload = json.loads(out.getvalue())
+        self.assertEqual("uia-invoke", payload["method"])
+        self.assertEqual([("uia_invoke", 2003, "CommandButton_2")], actions)
+
+        # Ambiguous button must fail without dispatching any action.
+        actions.clear()
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[ambiguous_dialog]),
+            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "retry"])
+        self.assertNotEqual(0, rc)
+        self.assertEqual([], actions)
+
+        # Multiple dialogs without --hwnd must fail without action.
+        actions.clear()
+        with (
+            mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog, file_dialog]),
+            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "ok"])
+        self.assertNotEqual(0, rc)
+        self.assertEqual([], actions)
+
+    def test_screenshot_control_resolves_via_bridge_and_crops_window_bitmap(self) -> None:
+        helper = load_helper_module()
+        # 4x4 synthetic BGRA image where pixel (x, y) is (x, y, 0x80, 0xFF).
+        win_pixels = b"".join(bytes([x, y, 0x80, 0xFF]) for y in range(4) for x in range(4))
+        win_rect = {"left": 100, "top": 200, "right": 104, "bottom": 204, "width": 4, "height": 4}
+        resolve_response = {
+            "ok": True,
+            "cmd": "control.resolve",
+            "control": {
+                "ref": "@s1a2",
+                "name": "btnSave",
+                "rootHandle": 9001,
+                "formHandle": 9001,
+                "screenRect": {"left": 101, "top": 202, "right": 103, "bottom": 204, "width": 2, "height": 2},
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "control.bmp"
+            with (
+                mock.patch.object(helper, "bridge_request_bounded", return_value=resolve_response),
+                mock.patch.object(
+                    helper,
+                    "capture_window_pixels",
+                    return_value=(win_rect, 4, 4, win_pixels, "PrintWindow"),
+                ),
+            ):
+                out = StringIO()
+                with redirect_stdout(out):
+                    rc = helper.main(
+                        [
+                            "screenshot-control",
+                            "--pipe-name",
+                            "MaxLogicAccessibilityAgentBridge.100",
+                            "--form-name",
+                            "MainForm",
+                            "--control-name",
+                            "btnSave",
+                            "--output",
+                            str(output),
+                        ]
+                    )
+
+            self.assertEqual(0, rc)
+            payload = json.loads(out.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual("screenshot-control", payload["action"])
+            self.assertEqual(2, payload["capture"]["width"])
+            self.assertEqual(2, payload["capture"]["height"])
+            raw = output.read_bytes()
+            self.assertEqual(b"BM", raw[:2])
+            expected_pixels = b"".join(
+                bytes([x, y, 0x80, 0xFF]) for y in (2, 3) for x in (1, 2)
+            )
+            self.assertEqual(expected_pixels, raw[54:])
+
+    def test_bridge_targets_enumerates_pipes_without_probing_and_supports_optional_probe(self) -> None:
+        helper = load_helper_module()
+        pipe_entries = [
+            "OtherPipe",
+            "MaxLogicAccessibilityAgentBridge.notanumber",
+            "MaxLogicAccessibilityAgentBridge.500",
+            "MaxLogicAccessibilityAgentBridge.600",
+        ]
+        probe_calls: list[str] = []
+
+        def fake_bridge(pipe_name: str, request_text: str, _timeout: int) -> dict[str, object]:
+            probe_calls.append(f"{pipe_name}:{request_text}")
+            return {"ok": True, "cmd": "hello", "protocolVersion": 2}
+
+        with (
+            mock.patch.object(helper.os, "listdir", return_value=pipe_entries),
+            mock.patch.object(helper, "get_process_exe_path", side_effect=lambda pid: f"C:\\App\\app{pid}.exe"),
+            mock.patch.object(
+                helper,
+                "matching_windows",
+                side_effect=lambda pid, _t, include_title=True: [{"hwnd": pid * 10, "title": f"Main {pid}"}],
+            ),
+            mock.patch.object(helper, "bridge_request_bounded", side_effect=fake_bridge),
+        ):
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-targets"])
+            self.assertEqual(0, rc)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(2, payload["count"])
+            self.assertEqual([], probe_calls)
+            self.assertEqual(500, payload["targets"][0]["pid"])
+            self.assertEqual("C:\\App\\app500.exe", payload["targets"][0]["exePath"])
+            self.assertEqual(["Main 500"], payload["targets"][0]["captions"])
+
+            out_probe = StringIO()
+            with redirect_stdout(out_probe):
+                rc_probe = helper.main(["bridge-targets", "--probe"])
+            self.assertEqual(0, rc_probe)
+            payload_probe = json.loads(out_probe.getvalue())
+            self.assertEqual(2, len(probe_calls))
+            self.assertTrue(payload_probe["targets"][0]["probe"]["ok"])
+
+    def test_bridge_property_command_and_checklist_typed_commands_enforce_capabilities(self) -> None:
+        helper = load_helper_module()
+        sent: list[dict[str, object]] = []
+        hello_state = {
+            "ok": True,
+            "cmd": "hello",
+            "protocolVersion": 2,
+            "mutationEnabled": False,
+            "capabilities": [
+                "background-command-mode",
+                "snapshot-refs-v2",
+                "atomic-control-targets",
+                "control-properties",
+                "app-commands",
+                "checklist-set-checked",
+            ],
+        }
+
+        def fake_bridge(_pipe: str, request_text: str, _timeout: int) -> dict[str, object]:
+            req = json.loads(request_text)
+            sent.append(req)
+            cmd = req["cmd"]
+            if cmd == "hello":
+                return dict(hello_state)
+            if cmd == "control.getProperty":
+                return {"ok": True, "cmd": cmd, "protocolVersion": 2, "name": req["name"], "kind": "integer", "value": 10}
+            if cmd == "app.commands":
+                return {"ok": True, "cmd": cmd, "protocolVersion": 2, "commands": [{"name": "demo.status", "description": "Status"}]}
+            return {"ok": True, "cmd": cmd, "protocolVersion": 2, "driveMode": "background-command"}
+
+        with mock.patch.object(helper, "bridge_request_bounded", side_effect=fake_bridge):
+            # Read-only bridge-get-property (form-only target) succeeds even when mutationEnabled is False.
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-get-property", "--pipe-name", "P", "--form-name", "MainForm", "--name", "Caption"])
+            self.assertEqual(0, rc)
+            self.assertEqual({"cmd": "control.getProperty", "target": {"formName": "MainForm"}, "name": "Caption"}, sent[-1])
+
+            # Read-only bridge-commands succeeds when mutationEnabled is False.
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-commands", "--pipe-name", "P"])
+            self.assertEqual(0, rc)
+            self.assertEqual({"cmd": "app.commands"}, sent[-1])
+
+            # Mutating bridge-set-property fails closed when mutationEnabled is False.
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(
+                    ["bridge-set-property", "--pipe-name", "P", "--form-name", "MainForm", "--control-name", "edtQty", "--name", "MaxLength", "--value-json", "10"]
+                )
+            self.assertNotEqual(0, rc)
+
+            # Enable mutations and test set-property, call, and indexed set-checked.
+            hello_state["mutationEnabled"] = True
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(
+                    ["bridge-set-property", "--pipe-name", "P", "--form-name", "MainForm", "--control-name", "edtQty", "--name", "MaxLength", "--value-json", "10"]
+                )
+            self.assertEqual(0, rc)
+            self.assertEqual(10, sent[-1]["value"])
+
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(["bridge-call", "--pipe-name", "P", "--name", "demo.status", "--args-json", '{"x":1}'])
+            self.assertEqual(0, rc)
+            self.assertEqual({"cmd": "app.call", "name": "demo.status", "args": {"x": 1}}, sent[-1])
+
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(
+                    ["bridge-set-checked", "--pipe-name", "P", "--form-name", "MainForm", "--control-name", "chkList", "--index", "1", "--state", "grayed"]
+                )
+            self.assertEqual(0, rc)
+            self.assertEqual(
+                {"cmd": "control.setChecked", "target": {"formName": "MainForm", "controlName": "chkList"}, "state": "grayed", "index": 1},
+                sent[-1],
+            )
+
+            # Missing capability fails closed before sending the command.
+            hello_state["capabilities"] = ["background-command-mode", "atomic-control-targets"]
+            sent.clear()
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = helper.main(
+                    ["bridge-set-checked", "--pipe-name", "P", "--form-name", "MainForm", "--control-name", "chkList", "--index", "1", "--checked"]
+                )
+            self.assertNotEqual(0, rc)
+            self.assertEqual(["hello"], [r["cmd"] for r in sent])
+
 
 if __name__ == "__main__":
     unittest.main()

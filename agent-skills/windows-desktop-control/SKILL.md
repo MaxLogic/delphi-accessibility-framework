@@ -69,12 +69,13 @@ Windows PowerShell/.NET; only `uia-map --plain` needs `uiautomation`
 
 | Need | Command |
 | --- | --- |
-| Targeted window/form/control discovery | `windows-list`, `bridge-forms`, `bridge-find`; bounded `wait-window`, `wait-form`, `wait-control` |
+| Targeted window/form/control discovery | `windows-list`, `bridge-targets`, `bridge-forms`, `bridge-find`; bounded `wait-window`, `wait-form`, `wait-control` |
+| Native dialogs (MessageBox, TaskDialog, Open/Save) | `dialog-list --pid PID`; background `dialog-dismiss --pid PID --button ROLE\|CAPTION\|ID [--file-name NAME]` |
 | Fast geometry or native state | `fast-map --pid PID`; add `--detail full` for captions, values, and list/checked state |
 | Native HWND tree | `win32-map --pid PID`; `--detail geometry` skips text reads |
 | Fast semantic diagnostics | `fast-semantic-map --pid PID` or `bridge-provider-map` |
 | Actual external UIA view | `uia-map --hwnd HWND --max-depth 4 --max-children 100` |
-| Non-activating image | `screenshot-window --hwnd HWND --output PATH` |
+| Non-activating image | `screenshot-window --hwnd HWND --output PATH`; `screenshot-control --pipe-name PIPE ... --output PATH` |
 
 `fast-map` tries the process-specific bridge, then native Win32. Use an explicit
 `--pipe-name` for custom pipes or a known busy bridge needing the normal timeout.
@@ -93,8 +94,9 @@ enabled mutations, and `background-command-mode`. `--ref` additionally requires
 named actions require `action-invoke`. Stop an incompatible bridge mutation
 workflow; do not silently substitute foreground input.
 
-- Use `bridge-set-text`, `bridge-set-checked`, and `bridge-select` to address
+- Use `bridge-set-text`, `bridge-set-checked` (with `--index` and `--checked`/`--unchecked`/`--state` for `TCheckListBox`), and `bridge-select` to address
   controls directly. Text assignment does not prove key events or `OnChange`.
+- Use `bridge-get-property` / `bridge-set-property` for published RTTI properties (up to one dotted level) and `bridge-commands` / `bridge-call` for host-registered commands.
 - For single selection, use `--index` or exact `--text`. Multi-select lists use
   `--indices`, `--texts`, or `--clear-selection`; text must uniquely match an item.
 - Use `bridge-invoke` for a control and `bridge-action-invoke` for a uniquely named

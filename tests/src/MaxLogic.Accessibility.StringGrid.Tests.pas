@@ -303,6 +303,8 @@ type
     fWinFocusEvents: Integer;
     fTargetDisconnects: Integer;
   public
+    // Drops the recorded providers. They hold this API, so call it while the manager still references the recorder.
+    procedure ReleaseRecordedProviders;
     function ClientsAreListening: Boolean;
     procedure NotifyEvent(aEvent: DWORD; aHwnd: HWND; aObjectId: Cardinal; aChildId: Cardinal);
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
@@ -351,6 +353,13 @@ type
   public
     procedure ObserveSelection(aSender: TObject; aCol, aRow: Longint; var aCanSelect: Boolean);
   end;
+
+procedure TGridScrollUiaRecorder.ReleaseRecordedProviders;
+begin
+  fDisconnectTarget := nil;
+  fFocusTarget := nil;
+  fStructureTarget := nil;
+end;
 
 function TGridScrollUiaRecorder.ClientsAreListening: Boolean;
 begin
@@ -1884,6 +1893,7 @@ var
 begin
   CreateGridFixture(lForm, lGrid, True);
   lProbe := TGridDescriptionMutationProbe.Create;
+  lRecorder := nil;
   try
     lTms := lGrid as TAdvStringGrid;
     lTms.PasswordChar := '*';
@@ -1976,6 +1986,10 @@ begin
     end;
   finally
     TAccessibilityManager.Uninstall;
+    if lRecorder <> nil then
+    begin
+      lRecorder.ReleaseRecordedProviders;
+    end;
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
     lProbe.Free;
@@ -2087,6 +2101,7 @@ begin
   lLogPath := TPath.GetTempFileName;
   lForm := TForm.CreateNew(nil);
   lProbe := TGridCellDescriptionProbe.Create;
+  lApi := nil;
   try
     lTabs := TPageControl.Create(lForm);
     lTabs.Parent := lForm;
@@ -2125,6 +2140,10 @@ begin
     Assert.AreEqual(0, lProbe.Calls);
   finally
     TAccessibilityManager.Uninstall;
+    if lApi <> nil then
+    begin
+      lApi.ReleaseRecordedProviders;
+    end;
     TAccessibilityManagerInternals.SetUiaApi(nil);
     TAccessibilityDiagnostics.Disable;
     lForm.Free;
@@ -2317,6 +2336,7 @@ begin
   TAccessibilityManager.Uninstall;
   CreateGridFixture(lForm, lGrid);
   lProbe := TGridCellDescriptionProbe.Create;
+  lApi := nil;
   try
     lGrid.Options := lGrid.Options + [goEditing];
     lGrid.Cells[lGrid.Col, lGrid.Row] := cOrdinaryText;
@@ -2383,6 +2403,10 @@ begin
     Assert.IsTrue(lApi.fGridNameReadCount > 0, 'Ordinary Name changes resume after the callback is cleared.');
   finally
     TAccessibilityManager.Uninstall;
+    if lApi <> nil then
+    begin
+      lApi.ReleaseRecordedProviders;
+    end;
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
     lProbe.Free;
@@ -3667,9 +3691,8 @@ begin
     Assert.IsFalse(GridFragmentHasFocus(lRestored), 'The previous item must give up focus after the move.');
   finally
     TAccessibilityManager.Uninstall;
+    lRecorder.ReleaseRecordedProviders;
     TAccessibilityManagerInternals.SetUiaApi(nil);
-    lRecorder.fDisconnectTarget := nil;
-    lRecorder.fFocusTarget := nil;
     lForm.Free;
   end;
 end;
@@ -3876,8 +3899,8 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetWinEventSink(nil);
+    lRecorder.ReleaseRecordedProviders;
     TAccessibilityManagerInternals.SetUiaApi(nil);
-    lRecorder.fFocusTarget := nil;
     lForm.Free;
     lDescriptionProbe.Free;
   end;
@@ -4181,8 +4204,8 @@ begin
     Assert.AreEqual(lInitialEvents + 3, lRecorder.fStructureEvents);
   finally
     TAccessibilityManager.Uninstall;
+    lRecorder.ReleaseRecordedProviders;
     TAccessibilityManagerInternals.SetUiaApi(nil);
-    lRecorder.fStructureTarget := nil;
     lForm.Free;
   end;
 end;

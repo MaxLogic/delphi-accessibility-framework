@@ -71,8 +71,12 @@ begin
 end;
 
 class function TAccessibilityScreenReaderDetector.Detect: TAccessibilityScreenReaderDetection;
+var
+  lProbe: IAccessibilityScreenReaderProbe;
 begin
-  Result := Detect(TWindowsAccessibilityScreenReaderProbe.Create);
+  // Hold the probe in a variable: a new object passed straight to a const interface parameter is never released.
+  lProbe := TWindowsAccessibilityScreenReaderProbe.Create;
+  Result := Detect(lProbe);
 end;
 
 class function TAccessibilityScreenReaderDetector.Detect(

@@ -38,6 +38,10 @@ type
   [Category('AccessibilityManager')]
   TAccessibilityManagerTests = class
   public
+    // Uninstalls the manager and drops the providers and observers that test UIA mocks recorded, so the per-test
+    // leak monitor sees the mocks and their provider trees released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     [TestCase('Labeled edit', 'nliLabeledEdit')]
     [TestCase('Explicit label', 'nliEdit')]
@@ -1384,6 +1388,11 @@ type
     fReturnCalls: Integer;
     fStructureChangedCalls: Integer;
   public
+    constructor Create;
+    destructor Destroy; override;
+    // Drops recorded providers, values and observers. Providers hold this API, so keeping them forms a reference
+    // cycle that would keep the mock and its provider trees alive after the test.
+    procedure ReleaseRecordedReferences;
     function ClientsAreListening: Boolean;
     function ActionMenuMapping: IRawElementProviderSimple;
     function ClientsAreListeningCalls: Integer;
@@ -3458,12 +3467,41 @@ begin
   Result := S_OK;
 end;
 
+var
+  // Live test UIA mocks, so the fixture teardown can break the mock-provider reference cycles.
+  gLiveManagerTestApis: TList<TManagerTestUiaApi>;
+
+procedure ReleaseManagerTestApis;
+var
+  lApis: TArray<TManagerTestUiaApi>;
+  lKeepAlive: TArray<IManagerTestUiaApi>;
+  i: Integer;
+begin
+  lApis := gLiveManagerTestApis.ToArray;
+  // Hold every mock while clearing: releasing one mock's references can free another mock of the list.
+  SetLength(lKeepAlive, Length(lApis));
+  for i := 0 to High(lApis) do
+  begin
+    lKeepAlive[i] := lApis[i];
+  end;
+  for i := 0 to High(lApis) do
+  begin
+    lApis[i].ReleaseRecordedReferences;
+  end;
+end;
+
 procedure ResetManager;
 begin
   TAccessibilityManager.Uninstall;
   TAccessibilityManagerInternals.SetFormInstaller(nil);
   TAccessibilityManagerInternals.SetUiaApi(nil);
   TAccessibilityManagerInternals.SetWinEventSink(nil);
+end;
+
+procedure TAccessibilityManagerTests.TearDown;
+begin
+  ResetManager;
+  ReleaseManagerTestApis;
 end;
 
 constructor TActionMenuHookFixture.Create(aInstall: Boolean);
@@ -4141,6 +4179,40 @@ begin
   end;
   TArray.Sort<Int64>(lSamples);
   WriteT112Artifact(lSamples, aInactiveFormCount, aFirstActivationTicks);
+end;
+
+constructor TManagerTestUiaApi.Create;
+begin
+  inherited Create;
+  gLiveManagerTestApis.Add(Self);
+end;
+
+destructor TManagerTestUiaApi.Destroy;
+begin
+  gLiveManagerTestApis.Remove(Self);
+  inherited Destroy;
+end;
+
+procedure TManagerTestUiaApi.ReleaseRecordedReferences;
+begin
+  fActionMenuMapping := nil;
+  fActionMenuDisconnectTarget := nil;
+  fCalloutObserver := nil;
+  fIdleObserver := nil;
+  fOnActionMenuReentry := nil;
+  fLastEventProvider := nil;
+  fLastNotificationProvider := nil;
+  fRecordedFocusProviders := nil;
+  fRecordedNotificationTexts := nil;
+  fPropertyObserver := nil;
+  fWatchedFocusProvider := nil;
+  fLastLabeledByNewValue := Unassigned;
+  fLastLabeledByOldValue := Unassigned;
+  fLastPropertyChangedNewValue := Unassigned;
+  fLastPropertyChangedOldValue := Unassigned;
+  fLastPropertyChangedProvider := nil;
+  fLastStructureChangeProvider := nil;
+  fReturnedProvider := nil;
 end;
 
 function TManagerTestUiaApi.ActionMenuMapping: IRawElementProviderSimple;
@@ -13178,6 +13250,8 @@ begin
   finally
     lApi.SetIdleObserver(nil);
     lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
+      // The closures share one frame that holds lTeardown, a reference to itself; clear it to break the cycle.
+    lTeardown := nil;
     lForm.Free;
     lHookProbe.Free;
     ResetManager;
@@ -13259,6 +13333,8 @@ begin
   finally
     lApi.SetIdleObserver(nil);
     lWinEvents.OnEvent := nil;
+    // The closures share one frame that holds lTeardown, a reference to itself; clear it to break the cycle.
+    lTeardown := nil;
     lForm.Free;
     lHost.Free;
     ResetManager;
@@ -24869,6 +24945,12 @@ begin
 end;
 
 initialization
+  // Preallocated so the list's storage is not counted as a leak of the first test that creates a mock.
+  gLiveManagerTestApis := TList<TManagerTestUiaApi>.Create;
+  gLiveManagerTestApis.Capacity := 64;
   TDUnitX.RegisterTestFixture(TAccessibilityManagerTests);
+
+finalization
+  gLiveManagerTestApis.Free;
 
 end.

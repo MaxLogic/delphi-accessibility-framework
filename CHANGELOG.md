@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09
+
+### Fixed
+- `TAccessibilityScreenReaderDetector.Detect` and `IsLikelyActive` no longer leak the Windows probe object on each call.
+
 ## 2026-12-08
 
 ### Added

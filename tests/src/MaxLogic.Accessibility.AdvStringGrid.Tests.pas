@@ -207,6 +207,8 @@ type
     function LastDirectProvider: IRawElementProviderSimple;
     function PropertyEventContains(const aText: string): Boolean;
     procedure ClearPropertyEventText;
+    // Drops the captured provider, which holds this API; call it while the manager still references the API.
+    procedure ReleaseRecordedProviders;
   end;
 
   TAdvStringGridTestUiaApi = class(TInterfacedObject, IAdvStringGridTestUiaApi)
@@ -225,6 +227,7 @@ type
     function LastDirectProvider: IRawElementProviderSimple;
     function PropertyEventContains(const aText: string): Boolean;
     procedure ClearPropertyEventText;
+    procedure ReleaseRecordedProviders;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
@@ -381,6 +384,11 @@ begin
     fLastDirectProvider := aProvider;
     Result := 1;
   end;
+end;
+
+procedure TAdvStringGridTestUiaApi.ReleaseRecordedProviders;
+begin
+  fLastDirectProvider := nil;
 end;
 
 function TAdvStringGridTestUiaApi.LastDirectProvider: IRawElementProviderSimple;
@@ -2309,6 +2317,7 @@ begin
     Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lUiaEditor.GetPropertyValue(UIA_ValueValuePropertyId, lValue));
   finally
     TAccessibilityManager.Uninstall;
+    lApi.ReleaseRecordedProviders;
     TAccessibilityManagerInternals.SetUiaApi(nil);
     lForm.Free;
     lProbe.Free;

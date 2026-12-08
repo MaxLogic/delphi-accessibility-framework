@@ -879,6 +879,8 @@ begin
   Assert.AreEqual(1, lApi.HostCalls, 'Published providers should cache host-provider lookup per HWND.');
   Assert.IsFalse(lApi.ReentrantHandled);
   Assert.AreEqual(0, lApi.ReturnCalls);
+  // The provider holds this API; drop the API's reference to the provider to break the cycle.
+  lApi.SetReentrantProvider(nil);
 end;
 
 procedure TProviderCoreTests.UnpublishedNativeWindowProvidersDoNotLookupHostProvider;

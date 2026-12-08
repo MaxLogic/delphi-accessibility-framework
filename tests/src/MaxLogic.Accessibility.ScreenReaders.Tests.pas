@@ -41,6 +41,13 @@ type
     function UiaClientsAreListening: Boolean;
   end;
 
+// Returns the fake as an interface, so the caller's temporary releases it; Detect takes a const parameter.
+function FakeProbe(aSystemQuerySucceeded: Boolean; aSystemEnabled: Boolean;
+  aUiaListening: Boolean): IAccessibilityScreenReaderProbe;
+begin
+  Result := TFakeScreenReaderProbe.Create(aSystemQuerySucceeded, aSystemEnabled, aUiaListening);
+end;
+
 constructor TFakeScreenReaderProbe.Create(aSystemQuerySucceeded: Boolean; aSystemEnabled: Boolean;
   aUiaListening: Boolean);
 begin
@@ -75,7 +82,7 @@ procedure TAccessibilityScreenReaderTests.DetectReturnsInactiveWhenNoSignalsAreP
 var
   lDetection: TAccessibilityScreenReaderDetection;
 begin
-  lDetection := TAccessibilityScreenReaderDetector.Detect(TFakeScreenReaderProbe.Create(True, False, False));
+  lDetection := TAccessibilityScreenReaderDetector.Detect(FakeProbe(True, False, False));
 
   Assert.IsFalse(lDetection.LikelyActive);
   Assert.IsTrue(lDetection.Signals = []);
@@ -88,7 +95,7 @@ procedure TAccessibilityScreenReaderTests.DetectSurvivesSystemParameterFailureWh
 var
   lDetection: TAccessibilityScreenReaderDetection;
 begin
-  lDetection := TAccessibilityScreenReaderDetector.Detect(TFakeScreenReaderProbe.Create(False, True, True));
+  lDetection := TAccessibilityScreenReaderDetector.Detect(FakeProbe(False, True, True));
 
   Assert.IsTrue(lDetection.LikelyActive);
   Assert.IsTrue(srsUiaClientListener in lDetection.Signals);
@@ -102,7 +109,7 @@ procedure TAccessibilityScreenReaderTests.DetectUsesSystemScreenReaderParameterS
 var
   lDetection: TAccessibilityScreenReaderDetection;
 begin
-  lDetection := TAccessibilityScreenReaderDetector.Detect(TFakeScreenReaderProbe.Create(True, True, False));
+  lDetection := TAccessibilityScreenReaderDetector.Detect(FakeProbe(True, True, False));
 
   Assert.IsTrue(lDetection.LikelyActive);
   Assert.IsTrue(srsSystemScreenReaderParameter in lDetection.Signals);
@@ -116,7 +123,7 @@ procedure TAccessibilityScreenReaderTests.DetectUsesUiaClientListenerSignal;
 var
   lDetection: TAccessibilityScreenReaderDetection;
 begin
-  lDetection := TAccessibilityScreenReaderDetector.Detect(TFakeScreenReaderProbe.Create(True, False, True));
+  lDetection := TAccessibilityScreenReaderDetector.Detect(FakeProbe(True, False, True));
 
   Assert.IsTrue(lDetection.LikelyActive);
   Assert.IsFalse(srsSystemScreenReaderParameter in lDetection.Signals);

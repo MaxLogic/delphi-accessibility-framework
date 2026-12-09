@@ -10,6 +10,9 @@ type
   [Category('AdvStringGridAccessibility')]
   TAdvStringGridAccessibilityTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure DefaultVclRegistryDoesNotApplyTmsSpecificTextHandling;
     [Test]
@@ -152,7 +155,8 @@ uses
   AdvCGrid, AdvGrid, AdvObj, DUnitX.Assert,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState,
+  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 type
@@ -727,6 +731,11 @@ begin
     TAccessibilityVclAdapters.RegisterDefaultAdapters,
     TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters
   ]);
+end;
+
+procedure TAdvStringGridAccessibilityTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAdvStringGridAccessibilityTests.TmsRegistrarAddsOnlyTmsAdapter;

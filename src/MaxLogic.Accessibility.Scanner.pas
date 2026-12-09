@@ -160,6 +160,11 @@ type
       IAccessibilityScanTree; static;
   end;
 
+  TAccessibilityScannerInternals = record
+  public
+    class procedure ResetProcessCaches; static;
+  end;
+
 implementation
 
 uses
@@ -3000,6 +3005,17 @@ end;
 class procedure TAccessibilityScanner.ReleaseRetainedControlHooks;
 begin
   TAccessibilityControlHook.ReleaseRetainedHooks;
+end;
+
+class procedure TAccessibilityScannerInternals.ResetProcessCaches;
+begin
+  // Test hook: forget the per-class mask property lookups and drop the empty retained hook list, so a test leaves the
+  // scanner as it found it. Both are rebuilt on demand; production code never calls this.
+  gMaskProperties.Clear;
+  if (gRetainedHooks <> nil) and (gRetainedHooks.Count = 0) then
+  begin
+    FreeAndNil(gRetainedHooks);
+  end;
 end;
 
 initialization

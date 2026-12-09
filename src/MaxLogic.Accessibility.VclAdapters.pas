@@ -235,6 +235,11 @@ type
       IAccessibilityProviderNode; overload; static;
   end;
 
+  TAccessibilityVclAdaptersInternals = record
+  public
+    class procedure ResetProcessCaches; static;
+  end;
+
 implementation
 
 uses
@@ -274,6 +279,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    procedure Clear;
     function Lookup(aObject: TObject; const aPropertyName: string): PPropInfo;
   end;
 
@@ -3248,6 +3254,26 @@ begin
     end;
   finally
     System.TMonitor.Exit(Self);
+  end;
+end;
+
+procedure TVclAdapterRttiPropertyCache.Clear;
+begin
+  System.TMonitor.Enter(Self);
+  try
+    fPropsByClass.Clear;
+  finally
+    System.TMonitor.Exit(Self);
+  end;
+end;
+
+class procedure TAccessibilityVclAdaptersInternals.ResetProcessCaches;
+begin
+  // Test hook: forget the per-class published property lookups so a test leaves the cache as it found it. The cache
+  // is keyed by class and rebuilt on demand; production code never calls this.
+  if gVclAdapterRttiPropertyCache <> nil then
+  begin
+    gVclAdapterRttiPropertyCache.Clear;
   end;
 end;
 

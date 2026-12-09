@@ -10,6 +10,9 @@ type
   [Category('VclAdapters')]
   TAccessibilityVclAdaptersTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure DefaultAdaptersExposeUsefulNonWindowedControlsOnly;
     [Test]
@@ -163,7 +166,8 @@ uses
   Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
   Vcl.Buttons, Vcl.Controls, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters,
+  MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters,
   AccessibilityDemoMainForm;
 
 type
@@ -923,6 +927,11 @@ end;
 function ControlScreenCenter(aControl: TControl): TPoint;
 begin
   Result := aControl.ClientToScreen(Point(aControl.Width div 2, aControl.Height div 2));
+end;
+
+procedure TAccessibilityVclAdaptersTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityVclAdaptersTests.DefaultAdaptersExposeUsefulNonWindowedControlsOnly;

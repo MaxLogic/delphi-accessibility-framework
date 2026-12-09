@@ -62,6 +62,7 @@ type
     class procedure ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
       out aFormHook, aChildHook: TComponent); static;
     class procedure ReleaseRetainedWindowHooks; static;
+    class procedure ResetProcessCaches; static;
     class procedure SetActionMenuMsaaMarshal(const aMarshal: TActionMenuMsaaMarshal); static;
     class procedure SetFormInstaller(const aInstaller: IAccessibilityFormInstaller); static;
     // Supplies the annotator for subsequent form installations. Nil restores the default.
@@ -258,6 +259,8 @@ type
     procedure Cancel(aHook: TAccessibilityControlWindowHook);
     procedure CheckFocus(aToken: WPARAM);
     procedure Clear;
+    // Frees the pending map while no check is pending and no wake-up window exists. Request creates it again.
+    procedure ReleaseIdleStorage;
     procedure Request(aHook: TAccessibilityControlWindowHook);
   end;
 
@@ -6252,6 +6255,14 @@ begin
   StopWakeups;
 end;
 
+procedure THostedGridRecreation.ReleaseIdleStorage;
+begin
+  if (fPending <> nil) and (fPending.Count = 0) and (fWindow = 0) then
+  begin
+    FreeAndNil(fPending);
+  end;
+end;
+
 function THostedGridRecreation.PostCheck: Boolean;
 begin
   // This wake-up carries no grid identity. Cancellation only needs to remove the grid from fPending.
@@ -7802,6 +7813,35 @@ begin
   ReleaseRetainedManagerWindowHooks;
   TAccessibilityHintControllerInternals.ReleaseRetainedControlHooks;
   TAccessibilityScanner.ReleaseRetainedControlHooks;
+end;
+
+class procedure TAccessibilityManagerInternals.ResetProcessCaches;
+begin
+  // Test hook: drop storage the manager keeps after its last entry is gone (empty retained hook lists, the idle
+  // hosted-grid pending map, spare list capacity), so a test leaves the manager as it found it. The storage is created
+  // again on demand; production code never calls this.
+  if (gRetainedControlHooks <> nil) and (gRetainedControlHooks.Count = 0) then
+  begin
+    FreeAndNil(gRetainedControlHooks);
+  end;
+  if (gRetainedFormHooks <> nil) and (gRetainedFormHooks.Count = 0) then
+  begin
+    FreeAndNil(gRetainedFormHooks);
+  end;
+  if gManagerState = nil then
+  begin
+    Exit;
+  end;
+
+  gManagerState.fHostedGridRecreation.ReleaseIdleStorage;
+  if gManagerState.fIdleFormHooks <> nil then
+  begin
+    gManagerState.fIdleFormHooks.TrimExcess;
+  end;
+  if gManagerState.fActionMenuHooks <> nil then
+  begin
+    gManagerState.fActionMenuHooks.TrimExcess;
+  end;
 end;
 
 class procedure TAccessibilityManagerInternals.SetActionMenuMsaaMarshal(const aMarshal: TActionMenuMsaaMarshal);

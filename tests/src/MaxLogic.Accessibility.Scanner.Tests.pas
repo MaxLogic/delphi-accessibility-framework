@@ -10,6 +10,9 @@ type
   [Category('Scanner')]
   TAccessibilityScannerTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure AdapterRegistryResolvesNearestRegisteredClass;
     // The per-test leak monitor fails if a raising adapter leaves the partially built scan tree alive.
@@ -82,7 +85,7 @@ uses
   System.Actions, System.Classes, System.Diagnostics, System.SysUtils,
   Winapi.Messages, Winapi.Windows,
   Vcl.ActnList, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState;
 
 type
   TAccessibleLabel = class(TLabel)
@@ -451,6 +454,11 @@ begin
       Result := lTicks;
     end;
   end;
+end;
+
+procedure TAccessibilityScannerTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityScannerTests.ScanFormReleasesPartialTreeWhenAdapterRaises;

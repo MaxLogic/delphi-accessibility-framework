@@ -15,6 +15,9 @@ type
   [Category('StringGridAccessibility')]
   TStringGridAccessibilityTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     [Category('StringGridAccessibility,WindowRoots')]
     procedure UiaClientFindsGridCellAfterInstallingOnFocusedForm;
@@ -257,8 +260,8 @@ uses
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa,
   MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
-  MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState,
+  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
@@ -984,6 +987,11 @@ begin
       end;
       Assert.AreEqual<HWND>(lGridWindow, GetFocus, 'The grid HWND must retain keyboard focus.');
     end, aOldWindow, lCellClass);
+end;
+
+procedure TStringGridAccessibilityTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TStringGridAccessibilityTests.DetachedFocusClientReportsStartup(aCanOpenReadyEvent: Boolean);

@@ -13,6 +13,9 @@ type
     fDefaultActionCalls: Integer;
     procedure RecordDefaultAction(aSender: TObject);
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure MsaaHitTestReturnsPageControlTabHeader;
     [Test]
@@ -174,9 +177,9 @@ uses
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   AdvGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState,
+  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
   cQueueModalInvoke = WM_APP + $42;
@@ -685,6 +688,11 @@ begin
 
   lHitDispatch := IDispatch(TVarData(lHit).VDispatch);
   Result := AccessibleFromDispatch(lHitDispatch);
+end;
+
+procedure TAccessibilityMsaaTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityMsaaTests.MsaaHitTestReturnsPageControlTabHeader;

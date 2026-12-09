@@ -10,6 +10,9 @@ type
   [Category('ProviderCore')]
   TProviderCoreTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure FragmentNavigationIsDeterministic;
     [Test]
@@ -99,7 +102,8 @@ uses
   Winapi.ActiveX, Winapi.Windows,
   Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness;
+  MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.UiaClientHarness;
 
 type
   // Simulates a failed allocation. EOutOfMemory is not used: the RTL never frees EHeapException objects that
@@ -735,6 +739,11 @@ end;
 function TPatternProbeProviderNode.PatternProbeCount: Integer;
 begin
   Result := fPatternProbeCount;
+end;
+
+procedure TProviderCoreTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TProviderCoreTests.AutomationEventsAreRaisedOnlyWhenClientsListen;

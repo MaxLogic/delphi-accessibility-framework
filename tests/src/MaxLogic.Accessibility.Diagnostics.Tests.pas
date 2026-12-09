@@ -53,6 +53,9 @@ type
     procedure RecordCheckClick(aSender: TObject);
     procedure RecordClick(aSender: TObject);
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [TestCase('List box', 'False,0')]
     [TestCase('Check list box', 'True,0')]
     [TestCase('Linked list box label', 'False,1')]
@@ -146,6 +149,9 @@ type
   [Category('ProviderHotspotPerformance')]
   TAccessibilityProviderHotspotPerformanceTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     [Category('ListBoxPerformance')]
     procedure ListBoxProviderHotspotMetricsCaptureGetSelection;
@@ -298,9 +304,8 @@ uses
   MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
   MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.UiaClientHarness,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 type
   TChecklistTestAccess = class(TCheckListBox);
@@ -1861,6 +1866,12 @@ begin
   Assert.AreEqual(0, TAccessibilityDiagnosticsInternals.PendingLogRecordCount,
     'Diagnostics teardown left queued records.');
   TAccessibilityDiagnosticsInternals.SetMaximumLogBytes(0);
+  TAccessibilityTestProcessState.ReleaseCaches;
+end;
+
+procedure TAccessibilityProviderHotspotPerformanceTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityProviderHotspotPerformanceTests.ListBoxProviderHotspotMetricsCaptureGetSelection;
@@ -2865,7 +2876,7 @@ var
     Assert.AreEqual(0, lMetrics.StringGridRefreshCount);
     Assert.AreEqual(0, lMetrics.StringGridRowRefreshCount);
     Assert.AreEqual(0, lMetrics.TmsAdvStringGridRefreshCount);
-    Writeln(Format('GRID_FRESHNESS mode=%d rows=%d viewport=%d reads=%d ticks=%d frequency=%d',
+    System.Writeln(Format('GRID_FRESHNESS mode=%d rows=%d viewport=%d reads=%d ticks=%d frequency=%d',
       [aMode, aRows, lCount, lReads, lElapsed, TStopwatch.Frequency]));
   end;
 
@@ -3162,6 +3173,11 @@ begin
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
+end;
+
+procedure TAccessibilityListBoxPerformanceTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityListBoxPerformanceTests.CheckListBoxFragmentsExposeLiveStateOutsideNativeNavigation;

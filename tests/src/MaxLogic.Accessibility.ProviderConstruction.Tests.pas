@@ -10,6 +10,9 @@ type
   [Category('ProviderConstruction')]
   TAccessibilityProviderConstructionTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure ActivatedTabSupportsFocusNavigationHitTestAndSelection;
     [Test]
@@ -37,8 +40,8 @@ uses
   System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Types, System.Variants,
   Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
-  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.TestProcessState,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
 const
   cControlCountPerTab = 23;
@@ -384,6 +387,11 @@ end;
 function TProviderConstructionFormFixture.TabSheet(aIndex: Integer): TTabSheet;
 begin
   Result := fTabSheets[aIndex];
+end;
+
+procedure TAccessibilityProviderConstructionTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityProviderConstructionTests.ActivatedTabSupportsFocusNavigationHitTestAndSelection;
@@ -759,7 +767,7 @@ begin
     lFixture.ConstructedProviderCounts(lProvider, lActiveCount, lInactiveCount);
     lConstructedCount := lActiveCount + lInactiveCount;
 
-    Writeln(Format(
+    System.Writeln(Format(
       'PROVIDER_CONSTRUCTION_METRIC samples=%d tabs=%d nestedControls=%d totalControls=%d activeControls=%d constructedActive=%d constructedInactive=%d constructedTotal=%d medianTicks=%d p95Ticks=%d maxTicks=%d frequency=%d',
       [cSampleCount, cTabCount, cTabCount * cControlCountPerTab, lFixture.ExpectedProviderCount,
       lFixture.ExpectedActiveProviderCount, lActiveCount, lInactiveCount, lConstructedCount,

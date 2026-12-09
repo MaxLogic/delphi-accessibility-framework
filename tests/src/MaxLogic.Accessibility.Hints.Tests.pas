@@ -10,6 +10,9 @@ type
   [Category('HintAccessibility')]
   TAccessibilityHintTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure ControlHintIsExposedAsHelpText;
     [Test]
@@ -133,7 +136,7 @@ uses
   AccessibilityDemoMainForm, MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.HintNotificationListener,
   MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.ProviderCore,
-  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
@@ -211,7 +214,12 @@ type
   end;
 
   TMissingNotificationApi = class(TInterfacedObject, IAccessibilityUiaApi)
+  private
+    fLiveRegionSenders: TList<IRawElementProviderSimple>;
   public
+    constructor Create;
+    destructor Destroy; override;
+    procedure DisconnectLiveRegionSenders;
     function ClientsAreListening: Boolean;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
@@ -675,6 +683,11 @@ begin
   Assert.AreEqual(S_OK, aProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lFragment));
   Assert.IsNotNull(lFragment);
   Assert.IsTrue(Supports(lFragment, IRawElementProviderSimple, Result));
+end;
+
+procedure TAccessibilityHintTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityHintTests.ControlHintIsExposedAsHelpText;
@@ -1400,6 +1413,33 @@ begin
   end;
 end;
 
+constructor TMissingNotificationApi.Create;
+begin
+  inherited Create;
+  fLiveRegionSenders := TList<IRawElementProviderSimple>.Create;
+end;
+
+destructor TMissingNotificationApi.Destroy;
+begin
+  fLiveRegionSenders.Free;
+  inherited Destroy;
+end;
+
+procedure TMissingNotificationApi.DisconnectLiveRegionSenders;
+var
+  lSender: IRawElementProviderSimple;
+begin
+  // UI Automation keeps a reference to an event sender after the in-process client has unsubscribed and its thread
+  // has ended. Pumping this thread's messages for 5 s did not release it; it was released during a later, unrelated
+  // test. Disconnecting the sender releases the UI Automation references now. Clearing the list also breaks the
+  // sender -> API -> sender cycle.
+  for lSender in fLiveRegionSenders do
+  begin
+    UiaDisconnectProvider(lSender);
+  end;
+  fLiveRegionSenders.Clear;
+end;
+
 function TMissingNotificationApi.ClientsAreListening: Boolean;
 begin
   Result := UiaClientsAreListening <> BOOL(False);
@@ -1430,6 +1470,10 @@ end;
 function TMissingNotificationApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
+  if aEventId = UIA_LiveRegionChangedEventId then
+  begin
+    fLiveRegionSenders.Add(aProvider);
+  end;
   Result := UiaRaiseAutomationEvent(aProvider, aEventId);
 end;
 
@@ -1505,6 +1549,8 @@ procedure TAccessibilityHintTests.UiAutomationClientReceivesProgrammaticAnnounce
   aFallback: Boolean);
 var
   lActivityId: string;
+  lApi: TMissingNotificationApi;
+  lApiRef: IAccessibilityUiaApi;
   lChildCount: Integer;
   lForm: TForm;
   lLiveSetting: Integer;
@@ -1513,6 +1559,7 @@ var
   lText: string;
   lUiaNames: string;
 begin
+  lApi := nil;
   TAccessibilityManager.Uninstall;
   CreateGUID(lMarker);
   lText := '  Status ' + GUIDToString(lMarker) + #9 + #$017C + '  ';
@@ -1526,7 +1573,9 @@ begin
   end;
   if aFallback then
   begin
-    TAccessibilityManagerInternals.SetUiaApi(TMissingNotificationApi.Create);
+    lApi := TMissingNotificationApi.Create;
+    lApiRef := lApi;
+    TAccessibilityManagerInternals.SetUiaApi(lApiRef);
     if aUrgent then
     begin
       lLiveSetting := UIA_LiveSetting_Assertive;
@@ -1570,6 +1619,10 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);
+    if lApi <> nil then
+    begin
+      lApi.DisconnectLiveRegionSenders;
+    end;
     lForm.Free;
   end;
 end;

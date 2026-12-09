@@ -50,6 +50,7 @@ type
       overload; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
+    class procedure ResetProcessState; static;
 {$IFDEF DEBUG}
     class procedure SetCaptureCompletionEventClass(aEventClass: TAgentBridgeCompletionEventClass); static;
     class procedure SetCaptureAdmissionWaitHook(const aHook: TAgentBridgeAdmissionWaitHook); static;
@@ -6175,6 +6176,33 @@ begin
   gCaptureAdmissionElapsed := aElapsed;
 end;
 {$ENDIF}
+
+class procedure TAccessibilityAgentBridgeInternals.ResetProcessState;
+begin
+  // Test hook: drop the lazily created bridge state (snapshot refs, rectangles, operation history), the capture
+  // admission and the empty command and grid reader registries, so the next request starts from the state of a freshly
+  // started process. Callers that still hold the admission keep their own reference. Production code never calls this.
+  FreeAndNil(gBridgeState);
+  System.TMonitor.Enter(gCaptureAdmissionLock);
+  try
+    gCaptureAdmission := nil;
+  finally
+    System.TMonitor.Exit(gCaptureAdmissionLock);
+  end;
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if (gRegisteredCommands <> nil) and (gRegisteredCommands.Count = 0) then
+    begin
+      FreeAndNil(gRegisteredCommands);
+    end;
+    if (gGridReaders <> nil) and (gGridReaders.Count = 0) then
+    begin
+      FreeAndNil(gGridReaders);
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
 
 type
   // Windows IO_STATUS_BLOCK and FILE_PIPE_LOCAL_INFORMATION layouts.

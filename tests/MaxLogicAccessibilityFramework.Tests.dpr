@@ -26,6 +26,7 @@ uses
   MaxLogic.Accessibility.ScreenReaders.Tests in 'src\MaxLogic.Accessibility.ScreenReaders.Tests.pas',
   MaxLogic.Accessibility.Smoke.Tests in 'src\MaxLogic.Accessibility.Smoke.Tests.pas',
   MaxLogic.Accessibility.StringGrid.Tests in 'src\MaxLogic.Accessibility.StringGrid.Tests.pas',
+  MaxLogic.Accessibility.TestProcessState in 'src\MaxLogic.Accessibility.TestProcessState.pas',
   MaxLogic.Accessibility.Text.Tests in 'src\MaxLogic.Accessibility.Text.Tests.pas',
   MaxLogic.Accessibility.UIAutomationCore.Tests in 'src\MaxLogic.Accessibility.UIAutomationCore.Tests.pas',
   MaxLogic.Accessibility.UiaClientHarness in 'src\MaxLogic.Accessibility.UiaClientHarness.pas',
@@ -53,8 +54,14 @@ begin
       end;
       Exit;
     end;
+    if ParamStr(1) = cApplicationRunChildSwitch then
+    begin
+      System.ExitCode := RunApplicationRunChild;
+      Exit;
+    end;
     TDUnitX.CheckCommandLine;
     TAccessibilityLeakMonitor.Register;
+    TAccessibilityTestProcessState.WarmUp;
 
     lRunner := TDUnitX.CreateRunner;
     lRunner.UseRTTI := True;

@@ -79,6 +79,7 @@ type
     class function ObserverHookCount(aController: TAccessibilityHintController): Integer; static;
     class function ObserverRefreshCount(aController: TAccessibilityHintController): Integer; static;
     class procedure ReleaseRetainedControlHooks; static;
+    class procedure ResetProcessCaches; static;
   end;
 
 function CreateFormNotificationSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi): IRawElementProviderSimple;
@@ -273,6 +274,20 @@ end;
 class procedure TAccessibilityHintControllerInternals.ReleaseRetainedControlHooks;
 begin
   ReleaseRetainedHintControlHooks;
+end;
+
+class procedure TAccessibilityHintControllerInternals.ResetProcessCaches;
+begin
+  // Test hook: drop the empty retained controller and hook lists, so a test leaves the hint state as it found it. Both
+  // lists are created again on demand; production code never calls this.
+  if (gRetainedHintControllers <> nil) and (gRetainedHintControllers.Count = 0) then
+  begin
+    FreeAndNil(gRetainedHintControllers);
+  end;
+  if (gRetainedHintControlHooks <> nil) and (gRetainedHintControlHooks.Count = 0) then
+  begin
+    FreeAndNil(gRetainedHintControlHooks);
+  end;
 end;
 
 procedure ReleaseRetainedHintControllers;

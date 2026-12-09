@@ -285,6 +285,7 @@ type
     class procedure RecordNativeLabelNameSynchronization; static;
     class procedure PauseLogWriter(aPaused: Boolean); static;
     class function QueueCapacity: Integer; static;
+    class procedure ReleaseIdleWriter; static;
     class procedure SetMaximumLogBytes(aMaxBytes: Int64); static;
     class function WriterAcceptingRecords: Boolean; static;
     class function WriterStarted: Boolean; static;
@@ -2635,6 +2636,23 @@ end;
 class function TAccessibilityDiagnosticsInternals.QueueCapacity: Integer;
 begin
   Result := cDiagnosticsLogQueueCapacity;
+end;
+
+class procedure TAccessibilityDiagnosticsInternals.ReleaseIdleWriter;
+begin
+  // Test hook: replace an idle, started writer with a fresh one, which ends its thread, so a test that started the
+  // writer leaves the process as it found it. Production keeps the writer thread for the process; it never calls this.
+  gDiagnosticsWriterLock.BeginWrite;
+  try
+    if (gDiagnosticsWriter <> nil) and gDiagnosticsWriter.WriterStarted and not gDiagnosticsWriter.IsEnabled and
+      (gDiagnosticsWriter.PendingRecordCount = 0) then
+    begin
+      FreeAndNil(gDiagnosticsWriter);
+      gDiagnosticsWriter := TAccessibilityDiagnosticWriter.Create;
+    end;
+  finally
+    gDiagnosticsWriterLock.EndWrite;
+  end;
 end;
 
 class procedure TAccessibilityDiagnosticsInternals.SetMaximumLogBytes(aMaxBytes: Int64);

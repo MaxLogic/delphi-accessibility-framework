@@ -22,6 +22,7 @@ procedure SignalUiaChildProbeReady;
 procedure RequireDiagnosticsFlush(const aMessage: string = 'Diagnostics did not become idle.');
 procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
 procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
+function WaitForUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string): DWORD;
 procedure StopUiaChild(aProcess: THandle; const aDescription: string);
 function UiaElementFromHandle(const aClient: IUnknown; aWindow: HWND; out aElement: IUnknown): HRESULT;
 function UiaGetFocusedElement(const aClient: IUnknown; out aElement: IUnknown): HRESULT;

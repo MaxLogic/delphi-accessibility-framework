@@ -10,6 +10,9 @@ type
   [Category('AgentBridge')]
   TAccessibilityAgentBridgeTests = class
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
     [Test]
     procedure HelloReportsFrameworkPresenceAndMutationGate;
     [Test]
@@ -239,8 +242,8 @@ uses
   Vcl.DBGrids, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.DBGrid, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Msaa,
-  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.VclAdapters;
 
 const
   cGridCellDescription = 'Synthetic described cell';
@@ -1340,6 +1343,11 @@ begin
   finally
     lForm.Free;
   end;
+end;
+
+procedure TAccessibilityAgentBridgeTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityAgentBridgeTests.HelloReportsFrameworkPresenceAndMutationGate;

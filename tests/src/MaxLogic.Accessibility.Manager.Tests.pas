@@ -6,6 +6,13 @@ uses
   Vcl.StdCtrls,
   DUnitX.TestFramework;
 
+const
+  cApplicationRunChildSwitch = '--application-run-child';
+
+// Runs the TAccessibilityManager.Run scenario of RunInstallsCurrentFormsAndUninstallsAfterApplicationRun in this fresh
+// process and returns the child exit code.
+function RunApplicationRunChild: Integer;
+
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
     rpProviderDisconnect);
@@ -1222,7 +1229,7 @@ uses
   Winapi.ActiveX, Winapi.CommCtrl, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.DBCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Mask, Vcl.StdStyleActnCtrls,
-  AdvDirectoryEdit, AdvEdBtn, AdvEdit, AdvFileNameEdit, AdvGrid, AdvIPEdit, AdvListBox, AdvObj, AdvOfficePager,
+  AdvCustomControl, AdvDirectoryEdit, AdvEdBtn, AdvEdit, AdvFileNameEdit, AdvGrid, AdvIPEdit, AdvListBox, AdvObj, AdvOfficePager,
   AdvPanel, AdvPDFViewer, AdvSmoothComboBox, AdvSmoothEdit, AdvSmoothEditButton, AdvSmoothListBox, AdvTreeView,
   CurvyControls,
 {$IFDEF A11Y_EXTENDED_MASK_SURVEY}
@@ -1232,8 +1239,8 @@ uses
   AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
   MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.TmsAdvStringGridAdapters, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
+  MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
 
 const
   cActionMenuProbeMessage = WM_APP + 115;
@@ -1454,6 +1461,7 @@ type
   end;
 
   TMaskSurveyPdfAccess = class(TAdvCustomPDFViewer);
+  TMaskSurveyTmsControlAccess = class(TAdvCustomControl);
 {$IFDEF A11Y_EXTENDED_MASK_SURVEY}
   TMaskSurveyWxPdfAccess = class(TTMSFNCWXCustomPDFViewer);
   TMaskSurveyZipAccess = class(TAbCustomZipOutline);
@@ -3507,6 +3515,9 @@ procedure TAccessibilityManagerTests.TearDown;
 begin
   ResetManager;
   ReleaseManagerTestApis;
+  // The freed mocks left the list; give back the capacity the test grew.
+  gLiveManagerTestApis.TrimExcess;
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 constructor TActionMenuHookFixture.Create(aInstall: Boolean);
@@ -7417,7 +7428,7 @@ begin
       end;
     end;
 
-    Writeln(Format('INSTALL_REENTRY outer=%s callouts=%d [%s] cases=%d failures=%d',
+    System.Writeln(Format('INSTALL_REENTRY outer=%s callouts=%d [%s] cases=%d failures=%d',
       [GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), lCalloutClasses.Count, lCalloutClasses.CommaText,
       lCases, lFailures.Count]));
     Assert.AreEqual(lExpectedCases, lCases, 'Every callout, nested action and delivery must run.');
@@ -7446,7 +7457,7 @@ begin
           lFixture.fRepeatNested := True;
           lFixture.fSequence := lFixture.fSequence + ' repeat=every-disconnect';
           lFixture.Run;
-          Writeln(Format('INSTALL_REENTRY_REPEAT delivery=%s nested=%d marker_releases=%d bound=%d guard_hit=%s',
+          System.Writeln(Format('INSTALL_REENTRY_REPEAT delivery=%s nested=%d marker_releases=%d bound=%d guard_hit=%s',
             [GetEnumName(TypeInfo(TInstallReentryDelivery), Ord(lDelivery)), lFixture.fNestedRuns,
             lFixture.fOuterMarkerReleases, lFixture.fRepeatBound, BoolToStr(lFixture.fRepeatGuardHit, True)]));
         finally
@@ -7649,7 +7660,7 @@ begin
       end;
     end;
 
-    Writeln(Format('SERIALIZATION outer=%s callouts=%d [%s] cases=%d failures=%d',
+    System.Writeln(Format('SERIALIZATION outer=%s callouts=%d [%s] cases=%d failures=%d',
       [GetEnumName(TypeInfo(TInstallReentryOuter), Ord(aOuter)), lCalloutClasses.Count, lCalloutClasses.CommaText,
       lCases, lFailures.Count]));
     Assert.AreEqual(lExpectedCases, lCases, 'Every callout, nested action and delivery must run.');
@@ -7846,7 +7857,7 @@ begin
         lFirstUninstalled := i;
       end;
     end;
-    Writeln(Format('SCAN_CREATING calls=%d created=%d first_uninstalled=%d', [lCalls, lCreated.Count,
+    System.Writeln(Format('SCAN_CREATING calls=%d created=%d first_uninstalled=%d', [lCalls, lCreated.Count,
       lFirstUninstalled]));
     Assert.IsTrue(lCreated.Count < cCreateCap, Format('The scan only stopped at the test cap (%d forms, %d calls).',
       [lCreated.Count, lCalls]));
@@ -8760,24 +8771,68 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.RunInstallsCurrentFormsAndUninstallsAfterApplicationRun;
+const
+  cApplicationRunChildMissedForm = $01;
+  cApplicationRunChildKeptForms = $02;
+  cApplicationRunChildRaised = $04;
+
+function RunApplicationRunChild: Integer;
 var
   lForm: TForm;
   lRecorder: IFormInstallRecorder;
 begin
-  ResetManager;
-  lRecorder := TFormInstallRecorder.Create;
-  TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
-  lForm := TForm.Create(nil);
+  Result := 0;
   try
-    TAccessibilityManager.Run(Application);
-
-    Assert.AreEqual(1, lRecorder.CountFor(lForm));
-    Assert.AreEqual(0, TAccessibilityManagerInternals.InstalledFormCount);
-  finally
-    lForm.Free;
     ResetManager;
+    lRecorder := TFormInstallRecorder.Create;
+    TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
+    lForm := TForm.Create(nil);
+    try
+      TAccessibilityManager.Run(Application);
+
+      if lRecorder.CountFor(lForm) <> 1 then
+      begin
+        Result := Result or cApplicationRunChildMissedForm;
+      end;
+      if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
+      begin
+        Result := Result or cApplicationRunChildKeptForms;
+      end;
+    finally
+      lForm.Free;
+      ResetManager;
+    end;
+  except
+    on lError: Exception do
+    begin
+      OutputDebugString(PChar(lError.ClassName + ': ' + lError.Message));
+      Result := Result or cApplicationRunChildRaised;
+    end;
   end;
+end;
+
+procedure TAccessibilityManagerTests.RunInstallsCurrentFormsAndUninstallsAfterApplicationRun;
+const
+  cDescription = 'Application.Run child';
+  cTimeoutMs = 30000;
+var
+  lExitCode: DWORD;
+  lProcess: THandle;
+begin
+  // TApplication.Run calls SysUtils.AddExitProc on every call, and the exit procedure record is freed only at process
+  // exit. An application runs it once; the child process does the same, so the test process does not accumulate it.
+  lProcess := StartUiaChild(cApplicationRunChildSwitch, cDescription);
+  try
+    lExitCode := WaitForUiaChildExit(lProcess, GetTickCount64 + cTimeoutMs,
+      'TAccessibilityManager.Run in a fresh process');
+  finally
+    StopUiaChild(lProcess, cDescription);
+  end;
+
+  Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildRaised, 'Run raised in the child.');
+  Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildMissedForm, 'Run must install the forms that exist.');
+  Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildKeptForms, 'Run must uninstall after Application.Run.');
+  Assert.AreEqual<DWORD>(0, lExitCode, Format('The Application.Run child failed (exit code 0x%.8x).', [lExitCode]));
 end;
 
 procedure TAccessibilityManagerTests.RunUninstallsPartialApplicationInstallWhenInstallFails;
@@ -12062,6 +12117,7 @@ var
   lProvider: IRawElementProviderSimple;
   lRoot: IAccessibilityProviderNode;
 begin
+  lControl := nil;
   lForm := TForm.CreateNew(nil);
   lProblems := TStringList.Create;
   try
@@ -12157,6 +12213,12 @@ begin
     lProvider := nil;
     lNode := nil;
     lProblems.Free;
+    if lControl is TAdvCustomControl then
+    begin
+      // TMS TAdvCustomControl creates its check box and radio button bitmaps in CreateWnd and frees them only in
+      // DestroyGraphicElements, never in its destructor (AdvCustomControl.pas, TMS VCL UI Pack).
+      TMaskSurveyTmsControlAccess(lControl).DestroyGraphicElements;
+    end;
     lForm.Free;
   end;
 end;
@@ -18311,7 +18373,7 @@ begin
       JoinUiaClient(lClient);
       lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
       lOffMainCalls := lMetrics.ProviderCallsOffMainThread - lBefore;
-      Writeln(Format('UIA_GRID_CALLS options=%d property=%d pattern=%d off_main=%d',
+      System.Writeln(Format('UIA_GRID_CALLS options=%d property=%d pattern=%d off_main=%d',
         [lMetrics.ProviderGetProviderOptionsCount, lMetrics.ProviderGetPropertyValueCount,
         lMetrics.ProviderGetPatternProviderCount, lOffMainCalls]));
       Assert.AreEqual(cGridName, string(lName));
@@ -18365,6 +18427,10 @@ begin
     lGrid.WindowProc(lMessage);
 
     Assert.AreNotEqual(0, Integer(lMessage.Result), 'StringGrid hook did not return an MSAA result.');
+    // LresultFromObject keeps a marshaled reference until a client unmarshals the result; take it back so oleacc
+    // releases the grid's accessible object with the form. An in-process ObjectFromLresult returns E_FAIL for this
+    // nonzero WM_GETOBJECT wParam and S_OK for 0, so the result is unmarshaled with 0.
+    Assert.IsNotNull(AccessibleFromLResult(lMessage.Result, 0));
   finally
     lForm.Free;
     ResetManager;
@@ -23436,7 +23502,7 @@ begin
       lSamples := lSamples + Format(' %d=%d/%d', [i,
         TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount, lMetrics.SortedChildrenCallCount]);
     end;
-    Writeln(Format('COLLECTION_RESIZE class=%s scenario=%d sync/sort per step:%s',
+    System.Writeln(Format('COLLECTION_RESIZE class=%s scenario=%d sync/sort per step:%s',
       [lControl.ClassName, aScenario, lSamples]));
     Assert.AreEqual(0, lSynchronizations, 'No scan revisions during five move/resize steps');
     Assert.AreEqual(0, lTotalScans, 'No scanning during five move/resize steps');
@@ -25004,9 +25070,7 @@ begin
 end;
 
 initialization
-  // Preallocated so the list's storage is not counted as a leak of the first test that creates a mock.
   gLiveManagerTestApis := TList<TManagerTestUiaApi>.Create;
-  gLiveManagerTestApis.Capacity := 64;
   TDUnitX.RegisterTestFixture(TAccessibilityManagerTests);
 
 finalization

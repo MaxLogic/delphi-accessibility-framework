@@ -24,6 +24,9 @@ type
     procedure CheckStopDuringCapture(aStopDuringClick: Boolean);
 {$ENDIF}
   public
+    // Drops the framework process caches a test filled, so the per-test leak monitor sees them released.
+    [TearDown]
+    procedure TearDown;
 {$IFDEF DEBUG}
     [Test]
     [Category('AgentBridge,AgentBridgeAdmission,AgentBridgePipeConcurrency,AgentBridgePipeServer')]
@@ -128,7 +131,7 @@ uses
   Winapi.Messages, Winapi.Windows,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.PipeServer,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState;
 
 const
 {$IFDEF DEBUG}
@@ -857,6 +860,11 @@ begin
   CloseHandle(fHandles[aIndex]);
   fHandles[aIndex] := 0;
   fRelease[aIndex].SetEvent;
+end;
+
+procedure TAccessibilityAgentBridgePipeServerTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
 end;
 
 procedure TAccessibilityAgentBridgePipeServerTests.DefaultAdmissionReturnsBusyWhileCaptureIsQueued;

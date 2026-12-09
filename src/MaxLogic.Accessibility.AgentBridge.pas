@@ -4135,9 +4135,11 @@ begin
         lControlDrifts := nil;
         lDrift := nil;
         lFormEntry := nil;
-        lCheckedPpis := TJSONArray.Create;
-        lControlSnapshots := TList<TLayoutCheckControlSnapshot>.Create;
+        lCheckedPpis := nil;
+        lControlSnapshots := nil;
         try
+          lCheckedPpis := TJSONArray.Create;
+          lControlSnapshots := TList<TLayoutCheckControlSnapshot>.Create;
           CaptureLayoutControlSnapshots(lForm, lFormPath, lControlSnapshots);
           lCheckedPpis.Add(lOriginalPpi);
           lBaselineOverlaps := THashSet<string>.Create(TStringComparer.Ordinal);
@@ -4259,6 +4261,7 @@ begin
               (lCtrlDriftHeight <> 0) or (lCtrlDriftFontHeight <> 0) then
             begin
               lControlDrift := TJSONObject.Create;
+              lControlDrifts.AddElement(lControlDrift);
               lControlDrift.AddPair('control', lSnapshot.Control.Name);
               lControlDrift.AddPair('path', lSnapshot.Path);
               lControlDrift.AddPair('className', lSnapshot.Control.ClassName);
@@ -4267,7 +4270,6 @@ begin
               AddInt(lControlDrift, 'width', lCtrlDriftWidth);
               AddInt(lControlDrift, 'height', lCtrlDriftHeight);
               AddInt(lControlDrift, 'fontHeight', lCtrlDriftFontHeight);
-              lControlDrifts.AddElement(lControlDrift);
             end;
           end;
 

@@ -213,18 +213,25 @@ type
     procedure RaiseNextAnnouncementException;
   end;
 
-  IMissingNotificationApi = interface(IAccessibilityUiaApi)
+  // Forwards to UI Automation and keeps every notification and live-region sender it raised, so the test can release
+  // them before it ends.
+  IEventSenderRecordingApi = interface(IAccessibilityUiaApi)
     ['{F1416DFA-096F-4776-99B5-4E3F7EC77644}']
-    procedure DisconnectLiveRegionSenders;
+    function ReleaseEventSenders: Integer;
   end;
 
-  TMissingNotificationApi = class(TInterfacedObject, IAccessibilityUiaApi, IMissingNotificationApi)
+  TEventSenderRecordingApi = class(TInterfacedObject, IAccessibilityUiaApi, IEventSenderRecordingApi)
   private
-    fLiveRegionSenders: TList<IRawElementProviderSimple>;
+    fNotificationExportMissing: Boolean;
+    // Each sender is kept twice: the interface keeps it alive, the object reference reads its count without adding one.
+    fSenderObjects: TList<TObject>;
+    fSenders: TList<IRawElementProviderSimple>;
+    procedure RecordSender(const aSender: IRawElementProviderSimple);
+    function UnreleasedSenderCount: Integer;
   public
-    constructor Create;
+    constructor Create(aNotificationExportMissing: Boolean);
     destructor Destroy; override;
-    procedure DisconnectLiveRegionSenders;
+    function ReleaseEventSenders: Integer;
     function ClientsAreListening: Boolean;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
     function HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
@@ -1388,14 +1395,18 @@ end;
 
 procedure TAccessibilityHintTests.UiAutomationClientReceivesFormHintNotification;
 var
+  lApi: IEventSenderRecordingApi;
   lForm: TForm;
   lLabel: TLabel;
   lMarker: TGUID;
   lText: string;
+  lUnreleasedSenders: Integer;
 begin
   TAccessibilityManager.Uninstall;
   CreateGUID(lMarker);
   lText := 'UIA hint ' + GUIDToString(lMarker);
+  lApi := TEventSenderRecordingApi.Create(False);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
     lLabel := TLabel.Create(lForm);
@@ -1414,38 +1425,112 @@ begin
       end);
   finally
     TAccessibilityManager.Uninstall;
+    TAccessibilityManagerInternals.SetUiaApi(nil);
+    // Disconnect while the form window still exists; UI Automation ties the sender to that window.
+    lUnreleasedSenders := lApi.ReleaseEventSenders;
     lForm.Free;
   end;
+  Assert.AreEqual(0, lUnreleasedSenders, 'UI Automation must release the hint notification sender.');
 end;
 
-constructor TMissingNotificationApi.Create;
+constructor TEventSenderRecordingApi.Create(aNotificationExportMissing: Boolean);
 begin
   inherited Create;
-  fLiveRegionSenders := TList<IRawElementProviderSimple>.Create;
+  fNotificationExportMissing := aNotificationExportMissing;
+  fSenderObjects := TList<TObject>.Create;
+  fSenders := TList<IRawElementProviderSimple>.Create;
 end;
 
-destructor TMissingNotificationApi.Destroy;
+destructor TEventSenderRecordingApi.Destroy;
 begin
-  fLiveRegionSenders.Free;
+  fSenders.Free;
+  fSenderObjects.Free;
   inherited Destroy;
 end;
 
-procedure TMissingNotificationApi.DisconnectLiveRegionSenders;
+procedure TEventSenderRecordingApi.RecordSender(const aSender: IRawElementProviderSimple);
 var
-  lSender: IRawElementProviderSimple;
+  lObject: TObject;
 begin
-  // UI Automation keeps a reference to an event sender after the in-process client has unsubscribed and its thread
-  // has ended. Pumping this thread's messages for 5 s did not release it; it was released during a later, unrelated
-  // test. Disconnecting the sender releases the UI Automation references now. Clearing the list also breaks the
-  // sender -> API -> sender cycle.
-  for lSender in fLiveRegionSenders do
+  lObject := aSender as TObject;
+  if not (lObject is TInterfacedObject) then
   begin
-    UiaDisconnectProvider(lSender);
+    raise EInvalidOperation.CreateFmt('Unexpected event sender class %s.', [lObject.ClassName]);
   end;
-  fLiveRegionSenders.Clear;
+  fSenders.Add(aSender);
+  fSenderObjects.Add(lObject);
 end;
 
-function TMissingNotificationApi.ClientsAreListening: Boolean;
+function TEventSenderRecordingApi.UnreleasedSenderCount: Integer;
+var
+  lObject: TObject;
+begin
+  Result := 0;
+  for lObject in fSenderObjects do
+  begin
+    // fSenders holds the only reference that remains once UI Automation has released the sender.
+    if TInterfacedObject(lObject).RefCount > 1 then
+    begin
+      Inc(Result);
+    end;
+  end;
+end;
+
+function TEventSenderRecordingApi.ReleaseEventSenders: Integer;
+const
+  cReleaseTimeoutMs = 5000;
+  cMwmoInputAvailable = $0004;
+var
+  lDeadline: UInt64;
+  lMessage: TMsg;
+  lQuit: Boolean;
+  lQuitCode: Integer;
+  lSender: IRawElementProviderSimple;
+begin
+  // UI Automation keeps a reference to an event sender while it delivers the event. With out-of-process clients
+  // (any client on an interactive desktop) the release reaches this thread later as a COM call; after an in-process
+  // client has unsubscribed, the reference stayed until a later, unrelated test. Disconnecting asks UI Automation to
+  // release its references now, and the wait dispatches this thread's messages until only fSenders references each
+  // sender, so the senders are freed in the test that raised them. Clearing the lists also breaks the
+  // sender -> API -> sender cycle. Returns the number of senders UI Automation still referenced at the deadline.
+  lQuit := False;
+  lQuitCode := 0;
+  try
+    for lSender in fSenders do
+    begin
+      UiaDisconnectProvider(lSender);
+    end;
+    lSender := nil;
+    lDeadline := GetTickCount64 + cReleaseTimeoutMs;
+    Result := UnreleasedSenderCount;
+    while (Result > 0) and (GetTickCount64 < lDeadline) do
+    begin
+      MsgWaitForMultipleObjectsEx(0, Pointer(nil)^, 10, QS_ALLINPUT, cMwmoInputAvailable);
+      while PeekMessage(lMessage, 0, 0, 0, PM_REMOVE) do
+      begin
+        if lMessage.message = WM_QUIT then
+        begin
+          lQuit := True;
+          lQuitCode := Integer(lMessage.wParam);
+        end else begin
+          TranslateMessage(lMessage);
+          DispatchMessage(lMessage);
+        end;
+      end;
+      CheckSynchronize;
+      Result := UnreleasedSenderCount;
+    end;
+  finally
+    fSenderObjects.Clear;
+    fSenders.Clear;
+    if lQuit then
+    begin
+      PostQuitMessage(lQuitCode);
+    end;
+  end;
+end;
+
+function TEventSenderRecordingApi.ClientsAreListening: Boolean;
 begin
   Result := UiaClientsAreListening <> BOOL(False);
 end;
@@ -1462,40 +1547,46 @@ begin
   end;
 end;
 
-function TMissingNotificationApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+function TEventSenderRecordingApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
 begin
   Result := UiaDisconnectProvider(aProvider);
 end;
 
-function TMissingNotificationApi.HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
+function TEventSenderRecordingApi.HostProviderFromHwnd(aHwnd: HWND; out aProvider: IRawElementProviderSimple): HRESULT;
 begin
   Result := UiaHostProviderFromHwnd(aHwnd, aProvider);
 end;
 
-function TMissingNotificationApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
+function TEventSenderRecordingApi.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID): HRESULT;
 begin
   if aEventId = UIA_LiveRegionChangedEventId then
   begin
-    fLiveRegionSenders.Add(aProvider);
+    RecordSender(aProvider);
   end;
   Result := UiaRaiseAutomationEvent(aProvider, aEventId);
 end;
 
-function TMissingNotificationApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
+function TEventSenderRecordingApi.RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple;
   aPropertyId: PROPERTYID; const aOldValue, aNewValue: OleVariant): HRESULT;
 begin
   Result := UiaRaiseAutomationPropertyChangedEvent(aProvider, aPropertyId, aOldValue, aNewValue);
 end;
 
-function TMissingNotificationApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
+function TEventSenderRecordingApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
   aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing;
   const aDisplayString, aActivityId: WideString): HRESULT;
 begin
-  Result := UIA_E_NOTIFICATION_EXPORT_MISSING;
+  if fNotificationExportMissing then
+  begin
+    Exit(UIA_E_NOTIFICATION_EXPORT_MISSING);
+  end;
+  RecordSender(aProvider);
+  Result := UiaRaiseNotificationEvent(aProvider, aNotificationKind, aNotificationProcessing, aDisplayString,
+    aActivityId);
 end;
 
-function TMissingNotificationApi.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
+function TEventSenderRecordingApi.RaiseStructureChanged(const aProvider: IRawElementProviderSimple;
   aStructureChangeType: StructureChangeType; const aRuntimeId: TArray<Integer>): HRESULT;
 var
   lRuntimeId: PInteger;
@@ -1508,7 +1599,7 @@ begin
   Result := UiaRaiseStructureChangedEvent(aProvider, aStructureChangeType, lRuntimeId, Length(aRuntimeId));
 end;
 
-function TMissingNotificationApi.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
+function TEventSenderRecordingApi.ReturnRawElementProvider(aHwnd: HWND; aWParam: WPARAM; aLParam: LPARAM;
   const aProvider: IRawElementProviderSimple): LRESULT;
 begin
   Result := UiaReturnRawElementProvider(aHwnd, aWParam, aLParam, aProvider);
@@ -1554,7 +1645,7 @@ procedure TAccessibilityHintTests.UiAutomationClientReceivesProgrammaticAnnounce
   aFallback: Boolean);
 var
   lActivityId: string;
-  lApi: IMissingNotificationApi;
+  lApi: IEventSenderRecordingApi;
   lChildCount: Integer;
   lForm: TForm;
   lLiveSetting: Integer;
@@ -1562,8 +1653,8 @@ var
   lProcessing: NotificationProcessing;
   lText: string;
   lUiaNames: string;
+  lUnreleasedSenders: Integer;
 begin
-  lApi := nil;
   TAccessibilityManager.Uninstall;
   CreateGUID(lMarker);
   lText := '  Status ' + GUIDToString(lMarker) + #9 + #$017C + '  ';
@@ -1575,10 +1666,10 @@ begin
     lActivityId := 'test-status';
     lProcessing := NotificationProcessing_ImportantMostRecent;
   end;
+  lApi := TEventSenderRecordingApi.Create(aFallback);
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
   if aFallback then
   begin
-    lApi := TMissingNotificationApi.Create;
-    TAccessibilityManagerInternals.SetUiaApi(lApi);
     if aUrgent then
     begin
       lLiveSetting := UIA_LiveSetting_Assertive;
@@ -1622,12 +1713,11 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     TAccessibilityManagerInternals.SetUiaApi(nil);
-    if lApi <> nil then
-    begin
-      lApi.DisconnectLiveRegionSenders;
-    end;
+    // Disconnect while the form window still exists; UI Automation ties the sender to that window.
+    lUnreleasedSenders := lApi.ReleaseEventSenders;
     lForm.Free;
   end;
+  Assert.AreEqual(0, lUnreleasedSenders, 'UI Automation must release the announcement senders.');
 end;
 
 procedure WaitForBalloonNotification(const aApi: IHintTestUiaApi; aExpectedCount: Integer;

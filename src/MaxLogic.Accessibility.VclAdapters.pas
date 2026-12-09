@@ -237,6 +237,9 @@ type
 
   TAccessibilityVclAdaptersInternals = record
   public
+    // Queues aAction on the invoke dispatcher that provider Invoke and MSAA default actions use.
+    class function QueueTestInvoke(const aAction: TThreadProcedure): HResult; static;
+    class procedure ReleaseIdleInvokeDispatch; static;
     class procedure ResetProcessCaches; static;
   end;
 
@@ -4835,6 +4838,23 @@ begin
   finally
     lPending.Free;
   end;
+end;
+
+class procedure TAccessibilityVclAdaptersInternals.ReleaseIdleInvokeDispatch;
+begin
+  // Test hook: the first queued invoke creates the dispatcher window and its pending-invoke list, which stay until the
+  // next uninstall. Close them when no invoke is pending, so a test leaves the process as it found it; a pending
+  // invoke stays in place. Production code never calls this.
+  if (gPendingInvokes = nil) or (gPendingInvokes.Count = 0) then
+  begin
+    CloseInvokeWindow;
+  end;
+end;
+
+class function TAccessibilityVclAdaptersInternals.QueueTestInvoke(const aAction: TThreadProcedure): HResult;
+begin
+  // Test hook: provider Invoke needs an active form, which a non-interactive session cannot have.
+  Result := QueueInvoke(aAction);
 end;
 
 class procedure TAccessibilityVclInvokeDispatch.RunUninstall(aUninstall: TThreadMethod);

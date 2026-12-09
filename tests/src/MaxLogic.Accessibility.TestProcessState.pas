@@ -459,6 +459,7 @@ begin
   TAccessibilityAgentBridgeInternals.ResetProcessState;
   TAccessibilityScannerInternals.ResetProcessCaches;
   TAccessibilityVclAdaptersInternals.ResetProcessCaches;
+  TAccessibilityVclAdaptersInternals.ReleaseIdleInvokeDispatch;
   TAccessibilityManagerInternals.ResetProcessCaches;
   TAccessibilityHintControllerInternals.ResetProcessCaches;
   TAccessibilityDiagnosticsInternals.ReleaseIdleWriter;

@@ -66,6 +66,8 @@ type
     [Test]
     procedure CustomWindowedProvidersPublishNativeWindowHandleButLayoutContainersDoNot;
     [Test]
+    procedure ProcessCacheReleaseClosesOnlyAnIdleInvokeDispatcher;
+    [Test]
     procedure WindowedButtonAndCheckBoxProvidersExposeCaptionHintAndState;
     [Test]
     procedure RadioButtonProviderUsesSelectionItemPattern;
@@ -3217,6 +3219,30 @@ begin
   finally
     lForm.Free;
   end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.ProcessCacheReleaseClosesOnlyAnIdleInvokeDispatcher;
+var
+  lRuns: Integer;
+begin
+  // The first queued invoke creates the dispatcher window and its pending-invoke list; only an uninstall closes them.
+  // On an interactive desktop the MSAA and provider Invoke tests reached this path and the per-test leak monitor
+  // reported the list (108 B on Win32, 216 B on Win64) in the first invoking test after each uninstall.
+  lRuns := 0;
+  Assert.AreEqual<HResult>(S_OK, TAccessibilityVclAdaptersInternals.QueueTestInvoke(
+    procedure
+    begin
+      Inc(lRuns);
+    end));
+  Assert.AreNotEqual<HWND>(0, InvokeDispatchWindow, 'Queueing an invoke must create the dispatcher window.');
+
+  TAccessibilityTestProcessState.ReleaseCaches;
+  Assert.AreNotEqual<HWND>(0, InvokeDispatchWindow, 'A pending invoke must keep the dispatcher.');
+
+  DispatchPostedInvokes;
+  Assert.AreEqual(1, lRuns, 'The queued invoke must run once.');
+  TAccessibilityTestProcessState.ReleaseCaches;
+  Assert.AreEqual<HWND>(0, InvokeDispatchWindow, 'Releasing the process caches must close the idle dispatcher.');
 end;
 
 procedure TAccessibilityVclAdaptersTests.WindowedButtonAndCheckBoxProvidersExposeCaptionHintAndState;

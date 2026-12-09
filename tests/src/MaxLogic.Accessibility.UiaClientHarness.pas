@@ -19,6 +19,8 @@ function StartUiaClient(const aAction: TUiaClientAction; const aOnFailure: TUiaC
 function StartUiaChild(const aArguments, aDescription: string): THandle;
 function RunUiaChildProbe(const aArguments, aDescription: string): DWORD;
 procedure SignalUiaChildProbeReady;
+// Reads the --probe-ready option of RunUiaChildProbe in a child that does not parse its command line with DUnitX.
+procedure ReadUiaChildProbeReadyArgument;
 procedure RequireDiagnosticsFlush(const aMessage: string = 'Diagnostics did not become idle.');
 procedure RequireUiaChildReady(aProcess, aReady: THandle; aDeadline: UInt64; const aDescription: string);
 procedure RequireUiaChildExit(aProcess: THandle; aDeadline: UInt64; const aStep: string);
@@ -388,6 +390,21 @@ begin
       end;
     finally
       CloseHandle(lReady);
+    end;
+  end;
+end;
+
+procedure ReadUiaChildProbeReadyArgument;
+const
+  cProbeReadyPrefix = '--probe-ready:';
+var
+  i: Integer;
+begin
+  for i := 1 to ParamCount do
+  begin
+    if ParamStr(i).StartsWith(cProbeReadyPrefix) then
+    begin
+      gChildProbeReadyEvent := ParamStr(i).Substring(Length(cProbeReadyPrefix));
     end;
   end;
 end;

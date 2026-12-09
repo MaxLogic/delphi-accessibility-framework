@@ -12,6 +12,11 @@ const
 // Runs the TAccessibilityManager.Run scenario of RunInstallsCurrentFormsAndUninstallsAfterApplicationRun in this fresh
 // process and returns the child exit code.
 function RunApplicationRunChild: Integer;
+// True for the command-line switch of a VCL shutdown probe child (the *SurviveManagerFinalization tests).
+function IsManagerShutdownChildSwitch(const aSwitch: string): Boolean;
+// Installs the shutdown probe of aSwitch in this fresh process. Application owns the probe, which sets the process
+// exit code during Vcl.Forms finalization; the child runs no DUnitX test, so no test result can mask that exit code.
+procedure StartManagerShutdownChild(const aSwitch: string);
 
 type
   TActionMenuReentryPoint = (rpUia, rpMsaa, rpListener, rpForward, rpTimer, rpNotification, rpMappingRelease,
@@ -302,13 +307,13 @@ type
     [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime')]
     procedure FrameworkWindowHooksSurviveFinalization(aCovered, aUninstallFirst: Boolean);
     [Test]
-    [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownChainedChild,ManagerEventShutdownBareChild')]
+    [Category('AccessibilityManager,ManagerEventShutdown')]
     procedure ApplicationEventsSurviveManagerFinalization;
     [Test]
-    [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownPreFrameworkChild')]
+    [Category('AccessibilityManager,ManagerEventShutdown')]
     procedure PreFrameworkHandlersSurviveManagerFinalization;
     [Test]
-    [Category('AccessibilityManager,ManagerEventShutdown,ActiveFormDiscovery,ActiveFormDiscoveryShutdownChild')]
+    [Category('AccessibilityManager,ManagerEventShutdown,ActiveFormDiscovery')]
     procedure NonForwardingActiveFormHandlerSurvivesFinalization;
     [Test]
     [Category('AccessibilityManager,ManagerEventShutdown,ManagerEventShutdownHaltChild')]
@@ -1247,15 +1252,15 @@ const
   cNativeActionMenuUiaResult = 531;
   cNativeActionMenuMsaaResult = 532;
   cNativeActionMenuTimerResult = 533;
-  cChainedShutdownChild = '--include:ManagerEventShutdownChainedChild';
-  cBareShutdownChild = '--include:ManagerEventShutdownBareChild';
+  cChainedShutdownChild = '--manager-event-shutdown-chained-child';
+  cBareShutdownChild = '--manager-event-shutdown-bare-child';
   cShutdownProbePending = 70;
   cShutdownProbeWrongHandler = 71;
   cShutdownProbeReleasedScreen = 1;
   cShutdownProbeReleasedIdle = 2;
   cShutdownProbeReleasedBase = 80;
-  cPreFrameworkShutdownChild = '--include:ManagerEventShutdownPreFrameworkChild';
-  cActiveFormDiscoveryShutdownChild = '--include:ActiveFormDiscoveryShutdownChild';
+  cPreFrameworkShutdownChild = '--manager-event-shutdown-pre-framework-child';
+  cActiveFormDiscoveryShutdownChild = '--active-form-discovery-shutdown-child';
   // The pre-framework child exits with this base plus the failure flags below, or 0 when every check passed.
   cPreFrameworkResultBase = $1000;
   cPreFrameworkScreenFirst = $1;
@@ -5955,18 +5960,8 @@ end;
 
 procedure TAccessibilityManagerTests.ApplicationEventsSurviveManagerFinalization;
 var
-  lProbe: TManagerEventShutdownProbe;
   lExitCode: DWORD;
 begin
-  if (ParamStr(1) = cChainedShutdownChild) or (ParamStr(1) = cBareShutdownChild) then
-  begin
-    SignalUiaChildProbeReady;
-    // Application owns the probe and invokes it during Vcl.Forms finalization.
-    lProbe := TManagerEventShutdownProbe.Create(Application);
-    lProbe.Install(ParamStr(1) = cChainedShutdownChild);
-    Exit;
-  end;
-
   lExitCode := RunUiaChildProbe(cBareShutdownChild, 'VCL shutdown probe');
   Assert.AreEqual<DWORD>(0, lExitCode, 'Finalization must restore both original top-level VCL handlers.');
   lExitCode := RunUiaChildProbe(cChainedShutdownChild, 'VCL shutdown probe');
@@ -5982,17 +5977,7 @@ end;
 procedure TAccessibilityManagerTests.PreFrameworkHandlersSurviveManagerFinalization;
 var
   lExitCode: DWORD;
-  lProbe: TPreFrameworkShutdownProbe;
 begin
-  if ParamStr(1) = cPreFrameworkShutdownChild then
-  begin
-    SignalUiaChildProbeReady;
-    // Application owns the probe and invokes it during Vcl.Forms finalization.
-    lProbe := TPreFrameworkShutdownProbe.Create(Application);
-    lProbe.Install(True);
-    Exit;
-  end;
-
   lExitCode := RunUiaChildProbe(cPreFrameworkShutdownChild, 'VCL shutdown probe');
   Assert.AreEqual<DWORD>(0, lExitCode, DescribePreFrameworkShutdownResult(lExitCode));
 end;
@@ -6000,16 +5985,7 @@ end;
 procedure TAccessibilityManagerTests.NonForwardingActiveFormHandlerSurvivesFinalization;
 var
   lExitCode: DWORD;
-  lProbe: TPreFrameworkShutdownProbe;
 begin
-  if ParamStr(1) = cActiveFormDiscoveryShutdownChild then
-  begin
-    SignalUiaChildProbeReady;
-    lProbe := TPreFrameworkShutdownProbe.Create(Application);
-    lProbe.Install(False);
-    Exit;
-  end;
-
   lExitCode := RunUiaChildProbe(cActiveFormDiscoveryShutdownChild, 'VCL shutdown probe');
   Assert.AreEqual<DWORD>(0, lExitCode, DescribePreFrameworkShutdownResult(lExitCode));
 end;
@@ -8847,6 +8823,35 @@ begin
       OutputDebugString(PChar(lError.ClassName + ': ' + lError.Message));
       Result := Result or cApplicationRunChildRaised;
     end;
+  end;
+end;
+
+function IsManagerShutdownChildSwitch(const aSwitch: string): Boolean;
+begin
+  Result := (aSwitch = cBareShutdownChild) or (aSwitch = cChainedShutdownChild) or
+    (aSwitch = cPreFrameworkShutdownChild) or (aSwitch = cActiveFormDiscoveryShutdownChild);
+end;
+
+procedure StartManagerShutdownChild(const aSwitch: string);
+var
+  lManagerEventProbe: TManagerEventShutdownProbe;
+  lPreFrameworkProbe: TPreFrameworkShutdownProbe;
+begin
+  if not IsManagerShutdownChildSwitch(aSwitch) then
+  begin
+    raise EArgumentException.CreateFmt('Unknown shutdown child switch: %s', [aSwitch]);
+  end;
+  ReadUiaChildProbeReadyArgument;
+  SignalUiaChildProbeReady;
+  // Application owns the probe and invokes it during Vcl.Forms finalization. The probe memory lives until then by
+  // design, so this scenario runs outside DUnitX: its leak monitor would report the probe and set exit code 1.
+  if (aSwitch = cBareShutdownChild) or (aSwitch = cChainedShutdownChild) then
+  begin
+    lManagerEventProbe := TManagerEventShutdownProbe.Create(Application);
+    lManagerEventProbe.Install(aSwitch = cChainedShutdownChild);
+  end else begin
+    lPreFrameworkProbe := TPreFrameworkShutdownProbe.Create(Application);
+    lPreFrameworkProbe.Install(aSwitch = cPreFrameworkShutdownChild);
   end;
 end;
 

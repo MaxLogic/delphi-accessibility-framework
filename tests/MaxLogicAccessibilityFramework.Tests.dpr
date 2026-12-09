@@ -59,6 +59,12 @@ begin
       System.ExitCode := RunApplicationRunChild;
       Exit;
     end;
+    if IsManagerShutdownChildSwitch(ParamStr(1)) then
+    begin
+      // The probe sets the exit code during VCL finalization; it starts from 0 here.
+      StartManagerShutdownChild(ParamStr(1));
+      Exit;
+    end;
     TDUnitX.CheckCommandLine;
     TAccessibilityLeakMonitor.Register;
     TAccessibilityTestProcessState.WarmUp;

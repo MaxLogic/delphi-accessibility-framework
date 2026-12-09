@@ -405,6 +405,7 @@ end;
 procedure LoadTmsRuntimeClasses;
 var
   lControl: TAdvCustomControl;
+  lControls: TArray<TAdvCustomControl>;
   lForm: TForm;
 begin
   // TMS TAdvCustomControl registers its runtime classes (RegisterClass keeps the class names) on first creation, and
@@ -412,8 +413,8 @@ begin
   // CreateWnd and frees them only in DestroyGraphicElements, never in its destructor; release them here.
   lForm := TForm.CreateNew(nil);
   try
-    for lControl in TArray<TAdvCustomControl>.Create(TAdvCustomPDFViewer.Create(lForm), TAdvPDFViewer.Create(lForm),
-      TAdvTreeView.Create(lForm)) do
+    lControls := [TAdvCustomPDFViewer.Create(lForm), TAdvPDFViewer.Create(lForm), TAdvTreeView.Create(lForm)];
+    for lControl in lControls do
     begin
       lControl.Parent := lForm;
       lControl.HandleNeeded;

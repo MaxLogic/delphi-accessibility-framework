@@ -1229,15 +1229,15 @@ uses
   Winapi.ActiveX, Winapi.CommCtrl, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.DBCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Mask, Vcl.StdStyleActnCtrls,
-  AdvCustomControl, AdvDirectoryEdit, AdvEdBtn, AdvEdit, AdvFileNameEdit, AdvGrid, AdvIPEdit, AdvListBox, AdvObj, AdvOfficePager,
-  AdvPanel, AdvPDFViewer, AdvSmoothComboBox, AdvSmoothEdit, AdvSmoothEditButton, AdvSmoothListBox, AdvTreeView,
-  CurvyControls,
+  AdvCustomControl, AdvDirectoryEdit, AdvEdBtn, AdvEdit, AdvFileNameEdit, AdvGrid, AdvIPEdit, AdvListBox, AdvObj,
+  AdvOfficePager, AdvPanel, AdvPDFViewer, AdvSmoothComboBox, AdvSmoothEdit, AdvSmoothEditButton, AdvSmoothListBox,
+  AdvTreeView, CurvyControls,
 {$IFDEF A11Y_EXTENDED_MASK_SURVEY}
   AbZipOut, AdvChartEdit, CloudLookupEdit, VCL.TMSFNCEdit, VCL.TMSFNCListBox, VCL.TMSFNCWXPDFViewer,
   VirtualTrees, VirtualTrees.EditLink, VirtualTrees.Types, VrEdit,
 {$ENDIF}
   AccessibilityDemoMainForm, MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics,
-  MaxLogic.Accessibility.Manager,
+  MaxLogic.Accessibility.LeakMonitor, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.TmsAdvStringGridAdapters,
   MaxLogic.Accessibility.UIAutomationCore, MaxLogic.Accessibility.UiaClientHarness, MaxLogic.Accessibility.VclAdapters;
@@ -8775,32 +8775,71 @@ const
   cApplicationRunChildMissedForm = $01;
   cApplicationRunChildKeptForms = $02;
   cApplicationRunChildRaised = $04;
+  cApplicationRunChildLeaked = $08;
 
-function RunApplicationRunChild: Integer;
+procedure NoExitProcedure;
+begin
+  // Registered once to measure the size of one SysUtils exit procedure record; there is nothing to do at exit.
+end;
+
+function MeasureExitProcedureRecordBytes: Int64;
+var
+  lBefore: Int64;
+begin
+  lBefore := TAccessibilityLeakMonitor.AllocatedBytes;
+  AddExitProc(NoExitProcedure);
+  Result := TAccessibilityLeakMonitor.AllocatedBytes - lBefore;
+end;
+
+function RunApplicationRunScenario: Integer;
 var
   lForm: TForm;
   lRecorder: IFormInstallRecorder;
 begin
+  // Application has no main form here, so TApplication.Run returns after AddExitProc instead of running a message loop.
+  Result := 0;
+  ResetManager;
+  lRecorder := TFormInstallRecorder.Create;
+  TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
+  lForm := TForm.Create(nil);
+  try
+    TAccessibilityManager.Run(Application);
+
+    if lRecorder.CountFor(lForm) <> 1 then
+    begin
+      Result := Result or cApplicationRunChildMissedForm;
+    end;
+    if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
+    begin
+      Result := Result or cApplicationRunChildKeptForms;
+    end;
+  finally
+    lForm.Free;
+    ResetManager;
+    TAccessibilityTestProcessState.ReleaseCaches;
+  end;
+end;
+
+function RunApplicationRunChild: Integer;
+var
+  lBefore: Int64;
+  lDelta: Int64;
+  lExitProcedureBytes: Int64;
+begin
   Result := 0;
   try
-    ResetManager;
-    lRecorder := TFormInstallRecorder.Create;
-    TAccessibilityManagerInternals.SetFormInstaller(lRecorder);
-    lForm := TForm.Create(nil);
-    try
-      TAccessibilityManager.Run(Application);
-
-      if lRecorder.CountFor(lForm) <> 1 then
-      begin
-        Result := Result or cApplicationRunChildMissedForm;
-      end;
-      if TAccessibilityManagerInternals.InstalledFormCount <> 0 then
-      begin
-        Result := Result or cApplicationRunChildKeptForms;
-      end;
-    finally
-      lForm.Free;
-      ResetManager;
+    // The first run loads the lazy RTL, VCL and framework state of this fresh process. The second run is measured:
+    // TApplication.Run adds one exit procedure record per call (freed at process exit), so the heap may grow by exactly
+    // that record and nothing else.
+    Result := RunApplicationRunScenario;
+    lExitProcedureBytes := MeasureExitProcedureRecordBytes;
+    lBefore := TAccessibilityLeakMonitor.AllocatedBytes;
+    Result := Result or RunApplicationRunScenario;
+    lDelta := TAccessibilityLeakMonitor.AllocatedBytes - lBefore;
+    System.Writeln(Format('APPLICATION_RUN_CHILD exitProcedureBytes=%d delta=%d', [lExitProcedureBytes, lDelta]));
+    if lDelta <> lExitProcedureBytes then
+    begin
+      Result := Result or cApplicationRunChildLeaked;
     end;
   except
     on lError: Exception do
@@ -8821,6 +8860,7 @@ var
 begin
   // TApplication.Run calls SysUtils.AddExitProc on every call, and the exit procedure record is freed only at process
   // exit. An application runs it once; the child process does the same, so the test process does not accumulate it.
+  // The child checks its own heap (RunApplicationRunChild) because the leak monitor of this process cannot see it.
   lProcess := StartUiaChild(cApplicationRunChildSwitch, cDescription);
   try
     lExitCode := WaitForUiaChildExit(lProcess, GetTickCount64 + cTimeoutMs,
@@ -8832,6 +8872,8 @@ begin
   Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildRaised, 'Run raised in the child.');
   Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildMissedForm, 'Run must install the forms that exist.');
   Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildKeptForms, 'Run must uninstall after Application.Run.');
+  Assert.AreEqual<DWORD>(0, lExitCode and cApplicationRunChildLeaked,
+    'TAccessibilityManager.Run must not leave heap memory behind beyond the Application.Run exit procedure record.');
   Assert.AreEqual<DWORD>(0, lExitCode, Format('The Application.Run child failed (exit code 0x%.8x).', [lExitCode]));
 end;
 
@@ -13371,7 +13413,7 @@ begin
   finally
     lApi.SetIdleObserver(nil);
     lApi.WatchActionMenu(0, TActionMenuReentryPoint.rpListener, nil);
-      // The closures share one frame that holds lTeardown, a reference to itself; clear it to break the cycle.
+    // The closures share one frame that holds lTeardown, a reference to itself; clear it to break the cycle.
     lTeardown := nil;
     lForm.Free;
     lHookProbe.Free;

@@ -213,7 +213,12 @@ type
     procedure RaiseNextAnnouncementException;
   end;
 
-  TMissingNotificationApi = class(TInterfacedObject, IAccessibilityUiaApi)
+  IMissingNotificationApi = interface(IAccessibilityUiaApi)
+    ['{F1416DFA-096F-4776-99B5-4E3F7EC77644}']
+    procedure DisconnectLiveRegionSenders;
+  end;
+
+  TMissingNotificationApi = class(TInterfacedObject, IAccessibilityUiaApi, IMissingNotificationApi)
   private
     fLiveRegionSenders: TList<IRawElementProviderSimple>;
   public
@@ -1549,8 +1554,7 @@ procedure TAccessibilityHintTests.UiAutomationClientReceivesProgrammaticAnnounce
   aFallback: Boolean);
 var
   lActivityId: string;
-  lApi: TMissingNotificationApi;
-  lApiRef: IAccessibilityUiaApi;
+  lApi: IMissingNotificationApi;
   lChildCount: Integer;
   lForm: TForm;
   lLiveSetting: Integer;
@@ -1574,8 +1578,7 @@ begin
   if aFallback then
   begin
     lApi := TMissingNotificationApi.Create;
-    lApiRef := lApi;
-    TAccessibilityManagerInternals.SetUiaApi(lApiRef);
+    TAccessibilityManagerInternals.SetUiaApi(lApi);
     if aUrgent then
     begin
       lLiveSetting := UIA_LiveSetting_Assertive;

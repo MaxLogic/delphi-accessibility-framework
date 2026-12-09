@@ -255,6 +255,7 @@ type
     function FindFormByName(const aName: string; out aMatchCount: Integer): TCustomForm;
     function FormSummaryJson(aForm: TCustomForm): TJSONObject;
     function HitControlAt(const aPoint: TPoint): TControl;
+    function IsIdle: Boolean;
     function MakeOperationRoom: Boolean;
     procedure AddChildControls(aParent: TWinControl; const aParentRef: string; aDepth: Integer;
       const aParentClientOrigin: TPoint; var aContext: TAgentBridgeFormMapContext);
@@ -5452,6 +5453,26 @@ begin
   end;
 end;
 
+function TAccessibilityAgentBridgeState.IsIdle: Boolean;
+var
+  lOperation: TAgentBridgeOperation;
+begin
+  // Idle means no snapshot entry and no queued or running operation. Completed operations stay in the bounded history.
+  Result := (fObservedControls.Count = 0) and (fControlsByRef.Count = 0) and (fRefsByControl.Count = 0) and
+    (fScreenRectsByControl.Count = 0);
+  if not Result then
+  begin
+    Exit;
+  end;
+  for lOperation in fOperations.Values do
+  begin
+    if lOperation.Status in [abosQueued, abosRunning] then
+    begin
+      Exit(False);
+    end;
+  end;
+end;
+
 function TAccessibilityAgentBridgeState.MakeOperationRoom: Boolean;
 var
   lOldestOperationId: string;
@@ -6184,7 +6205,12 @@ begin
   // Test hook: drop the lazily created bridge state (snapshot refs, rectangles, operation history), the capture
   // admission and the empty command and grid reader registries, so the next request starts from the state of a freshly
   // started process. Callers that still hold the admission keep their own reference. Production code never calls this.
-  FreeAndNil(gBridgeState);
+  // The bridge state stays when it still tracks a control or holds a queued or running operation, so the leak monitor
+  // reports entries that outlive their test (for example a destroyed control left in the snapshot maps).
+  if (gBridgeState <> nil) and gBridgeState.IsIdle then
+  begin
+    FreeAndNil(gBridgeState);
+  end;
   System.TMonitor.Enter(gCaptureAdmissionLock);
   try
     gCaptureAdmission := nil;

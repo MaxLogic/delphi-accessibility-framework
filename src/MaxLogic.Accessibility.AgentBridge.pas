@@ -3479,15 +3479,20 @@ function CreateLayoutFindingJson(const aKind: string; aForm: TCustomForm; aContr
   aPpi: Integer; const aRect: TRect; const aMeasured: TSize; const aAvailable: TSize): TJSONObject;
 begin
   Result := TJSONObject.Create;
-  Result.AddPair('kind', aKind);
-  Result.AddPair('form', aForm.Name);
-  Result.AddPair('control', aControl.Name);
-  Result.AddPair('path', aPath);
-  Result.AddPair('className', aControl.ClassName);
-  AddInt(Result, 'ppi', aPpi);
-  Result.AddPair('rect', RectJson(aRect));
-  Result.AddPair('measured', LayoutCheckSizeJson(aMeasured.cx, aMeasured.cy));
-  Result.AddPair('available', LayoutCheckSizeJson(aAvailable.cx, aAvailable.cy));
+  try
+    Result.AddPair('kind', aKind);
+    Result.AddPair('form', aForm.Name);
+    Result.AddPair('control', aControl.Name);
+    Result.AddPair('path', aPath);
+    Result.AddPair('className', aControl.ClassName);
+    AddInt(Result, 'ppi', aPpi);
+    Result.AddPair('rect', RectJson(aRect));
+    Result.AddPair('measured', LayoutCheckSizeJson(aMeasured.cx, aMeasured.cy));
+    Result.AddPair('available', LayoutCheckSizeJson(aAvailable.cx, aAvailable.cy));
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function ParseLayoutCheckPpis(aRequest: TJSONObject; out aPpis: TArray<Integer>; out aError: string): Boolean;
@@ -3895,9 +3900,9 @@ begin
         lFinding := CreateLayoutFindingJson('OUTSIDE', aForm, lChild, lChildPath, aPpi, lChildRect,
           TSize.Create(lChildRect.Width, lChildRect.Height),
           TSize.Create(lParentClient.Width, lParentClient.Height));
+        aFindings.AddElement(lFinding);
         lFinding.AddPair('parentControl', aParent.Name);
         lFinding.AddPair('parentRect', RectJson(lParentClient));
-        aFindings.AddElement(lFinding);
       end;
 
       if TryGetLayoutCheckTextControl(lChild, lCaption, lShowAccelChar) and (lCaption <> '') then
@@ -3947,12 +3952,12 @@ begin
             lFinding := CreateLayoutFindingJson('OVERLAP', aForm, lChild, lChildPath, aPpi, lChildRect,
               TSize.Create(lIntersect.Width, lIntersect.Height),
               TSize.Create(lChildRect.Width, lChildRect.Height));
+            aFindings.AddElement(lFinding);
             lFinding.AddPair('otherControl', lOther.Name);
             lFinding.AddPair('otherPath', lOtherPath);
             lFinding.AddPair('otherClassName', lOther.ClassName);
             lFinding.AddPair('otherRect', RectJson(lOtherRect));
             lFinding.AddPair('intersectionRect', RectJson(lIntersect));
-            aFindings.AddElement(lFinding);
           end;
         end;
       end;
@@ -3982,6 +3987,7 @@ var
   lCtrlDriftTop: Integer;
   lCtrlDriftWidth: Integer;
   lDrift: TJSONObject;
+  lDrifted: Boolean;
   lDriftFontHeight: Integer;
   lDriftHeight: Integer;
   lDriftLeft: Integer;
@@ -4102,10 +4108,13 @@ begin
 
     lAnyRestoreIncomplete := False;
     lFirstScaleError := '';
+    lResponse := nil;
+    lFormsJson := nil;
+    lBitmap := nil;
     lFindings := TJSONArray.Create;
-    lFormsJson := TJSONArray.Create;
-    lBitmap := TBitmap.Create;
     try
+      lFormsJson := TJSONArray.Create;
+      lBitmap := TBitmap.Create;
       lBitmap.SetSize(1, 1);
       for i := 0 to Pred(lForms.Count) do
       begin
@@ -4122,6 +4131,9 @@ begin
 
         lRestoreIncomplete := False;
         lScaleError := '';
+        lControlDrifts := nil;
+        lDrift := nil;
+        lFormEntry := nil;
         lCheckedPpis := TJSONArray.Create;
         lControlSnapshots := TList<TLayoutCheckControlSnapshot>.Create;
         try
@@ -4266,9 +4278,11 @@ begin
           AddInt(lDrift, 'ppi', lDriftPpi);
           AddInt(lDrift, 'fontHeight', lDriftFontHeight);
           AddInt(lDrift, 'controlDriftCount', lControlDrifts.Count);
+          lDrifted := (lDriftPpi <> 0) or (lDriftLeft <> 0) or (lDriftTop <> 0) or (lDriftWidth <> 0) or
+            (lDriftHeight <> 0) or (lDriftFontHeight <> 0) or (lControlDrifts.Count > 0);
           lDrift.AddPair('controls', lControlDrifts);
-          AddBool(lDrift, 'drifted', (lDriftPpi <> 0) or (lDriftLeft <> 0) or (lDriftTop <> 0) or
-            (lDriftWidth <> 0) or (lDriftHeight <> 0) or (lDriftFontHeight <> 0) or (lControlDrifts.Count > 0));
+          lControlDrifts := nil;
+          AddBool(lDrift, 'drifted', lDrifted);
 
           lFormEntry := TJSONObject.Create;
           lFormEntry.AddPair('formName', lForm.Name);
@@ -4280,13 +4294,18 @@ begin
           lFormEntry.AddPair('originalBounds', RectJson(lOriginalBounds));
           lFormEntry.AddPair('restoredBounds', RectJson(lRestoredBounds));
           lFormEntry.AddPair('drift', lDrift);
+          lDrift := nil;
           AddBool(lFormEntry, 'restoreIncomplete', lRestoreIncomplete);
           if lScaleError <> '' then
           begin
             lFormEntry.AddPair('error', lScaleError);
           end;
           lFormsJson.AddElement(lFormEntry);
+          lFormEntry := nil;
         finally
+          lFormEntry.Free;
+          lDrift.Free;
+          lControlDrifts.Free;
           lControlSnapshots.Free;
           lCheckedPpis.Free;
         end;
@@ -4309,16 +4328,18 @@ begin
       end;
       AddInt(lResponse, 'formCount', lFormsJson.Count);
       lResponse.AddPair('forms', lFormsJson);
+      lFormsJson := nil;
       AddInt(lResponse, 'findingCount', lFindings.Count);
       lResponse.AddPair('findings', lFindings);
+      lFindings := nil;
       Result := lResponse;
-    except
+      lResponse := nil;
+    finally
+      lResponse.Free;
       lBitmap.Free;
       lFormsJson.Free;
       lFindings.Free;
-      raise;
     end;
-    lBitmap.Free;
   finally
     lForms.Free;
   end;

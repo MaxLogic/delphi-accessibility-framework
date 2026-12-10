@@ -3900,14 +3900,16 @@ var
 begin
   lForm := TForm.Create(nil);
   try
-    lForm.SetBounds(100, 100, 900, 900);
+    // Windows limits a window to the maximum tracking size of the desktop (788 pixels high on 1024x768). Keep the
+    // form below that limit so the last label, the hit point, stays inside the client area.
+    lForm.SetBounds(100, 100, 900, 650);
 
     for i := 1 to cControlCount do
     begin
       lLabel := TLabel.Create(lForm);
       lLabel.Caption := Format('Hit node %d', [i]);
       lLabel.Parent := lForm;
-      lLabel.SetBounds(8 + ((i - 1) mod 20) * 40, 8 + ((i - 1) div 20) * 22, 36, 18);
+      lLabel.SetBounds(8 + ((i - 1) mod 20) * 40, 8 + ((i - 1) div 20) * 16, 36, 14);
     end;
 
     lForm.HandleNeeded;

@@ -1904,6 +1904,12 @@ var
 begin
   pvarEndUpAt := Unassigned;
   try
+    if TryGetChildId(varStart, lChildId) and (lChildId < CHILDID_SELF) then
+    begin
+      // oleacc's window object navigates its siblings, spatial directions included, through the parent client with
+      // an HWND-encoded child id. Framework child ids are positive, so the standard client proxy owns these ids.
+      Exit(NavigateNativeChildWindow(navDir, varStart, pvarEndUpAt));
+    end;
     if not (navDir in [NAVDIR_FIRSTCHILD, NAVDIR_LASTCHILD, NAVDIR_NEXT, NAVDIR_PREVIOUS]) or (ActionBar <> nil) then
     begin
       Exit(DISP_E_MEMBERNOTFOUND);
@@ -1911,12 +1917,6 @@ begin
     if not TryGetChildId(varStart, lChildId) then
     begin
       Exit(E_INVALIDARG);
-    end;
-    if lChildId < CHILDID_SELF then
-    begin
-      // oleacc's window object navigates its siblings through the parent client with an HWND-encoded child id.
-      // Framework child ids are positive, so the standard client proxy of this window owns these ids.
-      Exit(NavigateNativeChildWindow(navDir, varStart, pvarEndUpAt));
     end;
     if not MsaaProviderIsAvailable(fProvider) then
     begin

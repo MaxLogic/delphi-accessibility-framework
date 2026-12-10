@@ -16944,6 +16944,32 @@ begin
   end;
 end;
 
+// NVDA climbs to the OBJID_WINDOW object and navigates there; oleacc then asks the parent's OBJID_CLIENT object,
+// the framework form client, with an HWND-encoded child id. aExpected = 0 expects no window in that direction.
+procedure AssertNativeWindowObjectMove(aStart: HWND; aDirection: Integer; aExpected: HWND);
+var
+  lEnd: OleVariant;
+  lEndAccessible: IAccessible;
+  lEndWindow: THandle;
+  lResult: HResult;
+  lStart: IAccessible;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aStart, DWORD(OBJID_WINDOW), IID_IAccessible, lStart));
+  lEnd := Unassigned;
+  lResult := lStart.accNavigate(aDirection, CHILDID_SELF, lEnd);
+  if aExpected = 0 then
+  begin
+    Assert.AreEqual<HRESULT>(S_FALSE, lResult, Format('direction %d from window %d', [aDirection, aStart]));
+    Exit;
+  end;
+  Assert.AreEqual<HRESULT>(S_OK, lResult, Format('direction %d from window %d', [aDirection, aStart]));
+  Assert.AreEqual(varDispatch, VarType(lEnd));
+  Assert.IsTrue(Supports(IDispatch(TVarData(lEnd).VDispatch), IAccessible, lEndAccessible));
+  lEndWindow := 0;
+  Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lEndAccessible, lEndWindow));
+  Assert.AreEqual<THandle>(aExpected, lEndWindow, Format('direction %d from window %d', [aDirection, aStart]));
+end;
+
 procedure TAccessibilityManagerTests.NativeWindowObjectNavigationReachesSiblingWindows(aUiaRootFirst: Boolean);
 var
   lApi: IManagerTestUiaApi;
@@ -16952,33 +16978,6 @@ var
   lForm: TForm;
   lSecond: TButton;
   lSecondWindow: HWND;
-
-  // NVDA climbs to the OBJID_WINDOW object and navigates there; oleacc then asks the parent's
-  // OBJID_CLIENT object, the framework form client, with an HWND-encoded child id.
-  procedure AssertMove(aStart: HWND; aDirection: Integer; aExpected: HWND);
-  var
-    lEnd: OleVariant;
-    lEndAccessible: IAccessible;
-    lEndWindow: THandle;
-    lResult: HResult;
-    lStart: IAccessible;
-  begin
-    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aStart, DWORD(OBJID_WINDOW), IID_IAccessible, lStart));
-    lEnd := Unassigned;
-    lResult := lStart.accNavigate(aDirection, CHILDID_SELF, lEnd);
-    if aExpected = 0 then
-    begin
-      Assert.AreEqual<HRESULT>(S_FALSE, lResult, Format('direction %d from the last window', [aDirection]));
-      Exit;
-    end;
-    Assert.AreEqual<HRESULT>(S_OK, lResult, Format('direction %d from window %d', [aDirection, aStart]));
-    Assert.AreEqual(varDispatch, VarType(lEnd));
-    Assert.IsTrue(Supports(IDispatch(TVarData(lEnd).VDispatch), IAccessible, lEndAccessible));
-    lEndWindow := 0;
-    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lEndAccessible, lEndWindow));
-    Assert.AreEqual<THandle>(aExpected, lEndWindow, Format('direction %d from window %d', [aDirection, aStart]));
-  end;
-
 begin
   ResetManager;
   lApi := TManagerTestUiaApi.Create;
@@ -17012,9 +17011,13 @@ begin
       ((lFirstWindow = lSecond.Handle) and (lSecondWindow = lFirst.Handle)), 'two sibling button windows');
     Assert.AreEqual<HWND>(0, GetWindow(lSecondWindow, GW_HWNDNEXT));
 
-    AssertMove(lFirstWindow, NAVDIR_NEXT, lSecondWindow);
-    AssertMove(lSecondWindow, NAVDIR_PREVIOUS, lFirstWindow);
-    AssertMove(lSecondWindow, NAVDIR_NEXT, 0);
+    AssertNativeWindowObjectMove(lFirstWindow, NAVDIR_NEXT, lSecondWindow);
+    AssertNativeWindowObjectMove(lSecondWindow, NAVDIR_PREVIOUS, lFirstWindow);
+    AssertNativeWindowObjectMove(lSecondWindow, NAVDIR_NEXT, 0);
+    // Spatial directions follow the screen layout: the second button lies below the first.
+    AssertNativeWindowObjectMove(lFirst.Handle, NAVDIR_DOWN, lSecond.Handle);
+    AssertNativeWindowObjectMove(lSecond.Handle, NAVDIR_UP, lFirst.Handle);
+    AssertNativeWindowObjectMove(lFirst.Handle, NAVDIR_UP, 0);
   finally
     lForm.Free;
     ResetManager;

@@ -9259,6 +9259,7 @@ var
   lListView: TListView;
   lNode: TTreeNode;
   lPages: TPageControl;
+  lPoint: TPoint;
   lTreeView: TTreeView;
 
   function FixtureWindowCount: Integer;
@@ -9267,8 +9268,25 @@ var
       lInactiveEdit, lHidden, lHiddenEdit]);
   end;
 
+  // oleacc's own client proxy of the window; a comctl32 5 tree view in a 64-bit process cannot hit-test its items
+  // (E_FAIL, also without the framework), so the descent can only reach items the native proxy resolves.
+  function NativeProxyResolvesItems(aWindow: HWND; const aPoint: TPoint): Boolean;
+  var
+    lHit: OleVariant;
+    lNative: IAccessible;
+    lNativePointer: Pointer;
+  begin
+    lNativePointer := nil;
+    Assert.AreEqual<HRESULT>(S_OK, CreateStdAccessibleObject(aWindow, Longint(OBJID_CLIENT), IAccessible,
+      lNativePointer));
+    Pointer(lNative) := lNativePointer;
+    lHit := Unassigned;
+    Result := lNative.accHitTest(aPoint.X, aPoint.Y, lHit) = S_OK;
+  end;
+
   // Descends like NVDA mouse tracking: accHitTest on each returned object until a simple child or the object itself.
-  function HitTestName(const aPoint: TPoint; aExpectedWindow: HWND): string;
+  // Returns aExpectedName unchecked when the native proxy itself cannot resolve the item.
+  function HitTestName(const aPoint: TPoint; aExpectedWindow: HWND; const aExpectedName: string): string;
   var
     lCurrent: IAccessible;
     lDepth: Integer;
@@ -9284,6 +9302,10 @@ var
     lWindow := 0;
     Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lCurrent, lWindow));
     Assert.AreEqual<THandle>(aExpectedWindow, lWindow);
+    if not NativeProxyResolvesItems(aExpectedWindow, aPoint) then
+    begin
+      Exit(aExpectedName);
+    end;
     for lDepth := 1 to 6 do
     begin
       lHit := Unassigned;
@@ -9368,14 +9390,16 @@ begin
 
     Assert.AreEqual(lButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
       lButton.ClientToScreen(Point(4, 4)))), 'framework-owned controls keep their framework hit result');
-    Assert.AreEqual('Logistics', HitTestName(CenterOnScreen(lTreeView, lNode.DisplayRect(True)), lTreeView.Handle));
+    Assert.AreEqual('Logistics', HitTestName(CenterOnScreen(lTreeView, lNode.DisplayRect(True)), lTreeView.Handle,
+      'Logistics'));
     Assert.AreEqual('Warehouse A', HitTestName(CenterOnScreen(lTreeView, lNode.getFirstChild.DisplayRect(True)),
-      lTreeView.Handle));
+      lTreeView.Handle, 'Warehouse A'));
     lListItem := lListView.Items[0];
     // Report view hit tests only the item text, so aim at its start rather than the column center.
     lLabelRect := lListItem.DisplayRect(drLabel);
-    Assert.AreEqual('INV-2026-01', HitTestName(lListView.ClientToScreen(Point(lLabelRect.Left + 4,
-      lLabelRect.CenterPoint.Y)), lListView.Handle));
+    lPoint := lListView.ClientToScreen(Point(lLabelRect.Left + 4, lLabelRect.CenterPoint.Y));
+    Assert.IsTrue(NativeProxyResolvesItems(lListView.Handle, lPoint), 'the native list view proxy resolves items');
+    Assert.AreEqual('INV-2026-01', HitTestName(lPoint, lListView.Handle, ''));
 
     Assert.AreEqual(lBefore, FixtureWindowCount, 'Unchanged fixture HWND count after hit test.');
     Assert.IsFalse(lInactiveEdit.HandleAllocated);

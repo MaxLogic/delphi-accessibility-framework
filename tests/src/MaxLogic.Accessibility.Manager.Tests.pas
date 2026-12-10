@@ -9351,6 +9351,8 @@ begin
     lHiddenEdit := TEdit.Create(lForm);
     lHiddenEdit.Parent := lHidden;
     lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle),
+      'This test requires the interactive desktop: oleacc skips the child windows of an invisible form');
     TAccessibilityManager.Install(lForm);
     if aUiaRootFirst then
     begin

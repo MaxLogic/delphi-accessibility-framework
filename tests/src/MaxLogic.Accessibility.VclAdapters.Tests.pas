@@ -94,9 +94,10 @@ type
     procedure MemoHitTestingPrunesScrolledProviders;
     [Test]
     procedure MemoProviderHitTestingReturnsLineUnderPointer;
-    [Test]
     [Category('VclAdapters,Memo')]
-    procedure RichEditProviderHitTestingReturnsLineUnderPointer;
+    [TestCase('TRichEdit', 'False')]
+    [TestCase('MemoOverRichEditClass', 'True')]
+    procedure RichEditProviderHitTestingReturnsLineUnderPointer(aMemoOverRichEditClass: Boolean);
     [Test]
     [Category('VclAdapters,ListBox')]
     procedure ListBoxProviderCacheRemainsBoundedAcrossScrollHistory;
@@ -167,8 +168,8 @@ type
 implementation
 
 uses
-  System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
+  System.Classes, System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.RichEdit, Winapi.Windows,
   Vcl.Buttons, Vcl.Controls, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
@@ -252,6 +253,14 @@ type
       const aProvider: IRawElementProviderSimple): LRESULT;
   end;
 
+  // A memo over the rich edit window class that does not descend from TCustomRichEdit.
+  TRichEditClassMemo = class(TCustomMemo)
+  protected
+    procedure CreateParams(var aParams: TCreateParams); override;
+  public
+    constructor Create(aOwner: TComponent); override;
+  end;
+
 procedure TCaptionGraphicControl.Paint;
 begin
 end; //PALOFF WARN27 intentional no-op paint for caption-only test control
@@ -293,6 +302,42 @@ begin
       Inc(fBulkSelectionMessageCount);
   end;
   inherited WndProc(aMessage);
+end;
+
+constructor TRichEditClassMemo.Create(aOwner: TComponent);
+begin
+  inherited Create(aOwner);
+  ScrollBars := ssNone;
+  WordWrap := False;
+end;
+
+procedure TRichEditClassMemo.CreateParams(var aParams: TCreateParams);
+const
+  cRichEditModule = 'msftedit.dll';
+begin
+  // MSFTEDIT.DLL registers the class; it stays loaded for the process, as for TCustomRichEdit.
+  if (GetModuleHandle(cRichEditModule) = 0) and (LoadLibrary(cRichEditModule) = 0) then
+  begin
+    RaiseLastOSError;
+  end;
+  inherited CreateParams(aParams);
+  CreateSubClass(aParams, MSFTEDIT_CLASS);
+end;
+
+function CreateRichEditHitTestMemo(aOwner: TForm; aMemoOverRichEditClass: Boolean): TCustomMemo;
+var
+  lRichEdit: TRichEdit;
+begin
+  if aMemoOverRichEditClass then
+  begin
+    Result := TRichEditClassMemo.Create(aOwner);
+  end else begin
+    lRichEdit := TRichEdit.Create(aOwner);
+    lRichEdit.ScrollBars := ssNone;
+    lRichEdit.WordWrap := False;
+    Result := lRichEdit;
+  end;
+  Result.Parent := aOwner;
 end;
 
 procedure FillListBox(aListBox: TCustomListBox; aCount: Integer);
@@ -1750,7 +1795,8 @@ begin
   end;
 end;
 
-procedure TAccessibilityVclAdaptersTests.RichEditProviderHitTestingReturnsLineUnderPointer;
+procedure TAccessibilityVclAdaptersTests.RichEditProviderHitTestingReturnsLineUnderPointer(
+  aMemoOverRichEditClass: Boolean);
 var
   lBoundaryFailures: NativeUInt;
   lCharIndex: LRESULT;
@@ -1761,17 +1807,14 @@ var
   lPoint: TPoint;
   lProvider: IAccessibilityProviderNode;
   lResult: HResult;
-  lRichEdit: TRichEdit;
+  lRichEdit: TCustomMemo;
   lRoot: IRawElementProviderFragmentRoot;
 begin
   lForm := TForm.Create(nil);
   try
     lForm.SetBounds(100, 100, 420, 220);
 
-    lRichEdit := TRichEdit.Create(lForm);
-    lRichEdit.Parent := lForm;
-    lRichEdit.ScrollBars := ssNone;
-    lRichEdit.WordWrap := False;
+    lRichEdit := CreateRichEditHitTestMemo(lForm, aMemoOverRichEditClass);
     lRichEdit.SetBounds(16, 16, 260, 100);
     lRichEdit.Lines.Text := 'First rich line' + sLineBreak + 'Second rich line' + sLineBreak + 'Third rich line';
 

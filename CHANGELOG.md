@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-10
+
+### Fixed
+- Moving the mouse over a `TRichEdit` while a UI Automation client listens no longer crashes MSFTEDIT.DLL with an access violation. Memo line hit testing and line bounds pass rich edit's `POINTL` parameters to `EM_CHARFROMPOS` and `EM_POSFROMCHAR`, and a fault in the memo provider's own edit messages stays at the provider boundary instead of reaching the VCL error dialog.
+
 ## 2026-12-09
 
 ### Fixed

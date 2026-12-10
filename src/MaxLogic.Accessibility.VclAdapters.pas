@@ -1507,6 +1507,7 @@ function MemoLineIndexAtPoint(aMemo: TCustomMemo; const aClientPoint: TPoint): I
 var
   lCharIndex: LRESULT;
   lCharIndexParam: WPARAM;
+  lPoint: TPointL;
   lRawCharIndex: Int64;
   lSignedCharIndex: Int64;
 begin
@@ -1516,15 +1517,30 @@ begin
     Exit;
   end;
 
-  lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, MakeLong(aClientPoint.X, aClientPoint.Y));
-  if lCharIndex < 0 then
+  if aMemo is TCustomRichEdit then
   begin
-    Exit;
-  end;
+    // Rich edit reads lParam as a POINTL pointer and returns the whole character index.
+    lPoint.x := aClientPoint.X;
+    lPoint.y := aClientPoint.Y;
+    lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, LPARAM(@lPoint));
+    if lCharIndex < 0 then
+    begin
+      Exit;
+    end;
 
-  lSignedCharIndex := Int64(lCharIndex); //PALOFF WARN63 explicit WPARAM sign normalization
-  lRawCharIndex := lSignedCharIndex and $00000000FFFFFFFF;
-  lCharIndexParam := WPARAM(lRawCharIndex and $FFFF); //PALOFF explicit reviewed Win32 word packing
+    lCharIndexParam := WPARAM(lCharIndex);
+  end else
+  begin
+    lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, MakeLong(aClientPoint.X, aClientPoint.Y));
+    if lCharIndex < 0 then
+    begin
+      Exit;
+    end;
+
+    lSignedCharIndex := Int64(lCharIndex); //PALOFF WARN63 explicit WPARAM sign normalization
+    lRawCharIndex := lSignedCharIndex and $00000000FFFFFFFF;
+    lCharIndexParam := WPARAM(lRawCharIndex and $FFFF); //PALOFF explicit reviewed Win32 word packing
+  end;
   Result := aMemo.Perform(EM_LINEFROMCHAR, lCharIndexParam, 0);
   if Result < 0 then
   begin
@@ -1536,6 +1552,7 @@ function MemoLineBounds(aMemo: TCustomMemo; aLine: Integer; out aRect: TRect): B
 var
   lCharIndex: LRESULT;
   lLinePoint: TPoint;
+  lRichEditPoint: TPointL;
 begin
   aRect := TRect.Empty;
   Result := False;
@@ -1550,7 +1567,16 @@ begin
     Exit;
   end;
 
-  lLinePoint := PointFromMessageResult(aMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
+  if aMemo is TCustomRichEdit then
+  begin
+    // Rich edit writes the position into the POINTL that wParam points to.
+    lRichEditPoint := Default(TPointL);
+    aMemo.Perform(EM_POSFROMCHAR, WPARAM(@lRichEditPoint), lCharIndex);
+    lLinePoint := Point(lRichEditPoint.x, lRichEditPoint.y);
+  end else
+  begin
+    lLinePoint := PointFromMessageResult(aMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
+  end;
   aRect := Rect(0, lLinePoint.Y, aMemo.ClientWidth, lLinePoint.Y + TextLineHeight(aMemo));
   Result := (aRect.Width > 0) and (aRect.Height > 0);
 end;
@@ -5262,7 +5288,7 @@ begin
     Exit;
   end;
 
-  lFirstVisibleLineResult := SendMessage(fMemo.Handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+  lFirstVisibleLineResult := fMemo.Perform(EM_GETFIRSTVISIBLELINE, 0, 0);
   Result := (fPreparedHandle = fMemo.Handle) and (fPreparedClientWidth = fMemo.ClientWidth) and
     (fPreparedClientHeight = fMemo.ClientHeight) and
     (fPreparedLineCount = MemoLineCount(fMemo)) and
@@ -5498,7 +5524,7 @@ begin
 
   lLastLine := Pred(aLineCount);
   lLineHeight := TextLineHeight(fMemo);
-  lFirstVisibleLineResult := SendMessage(fMemo.Handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+  lFirstVisibleLineResult := fMemo.Perform(EM_GETFIRSTVISIBLELINE, 0, 0);
   if lFirstVisibleLineResult > 0 then
   begin
     aFirstVisibleLine := Integer(lFirstVisibleLineResult);

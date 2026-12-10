@@ -95,6 +95,9 @@ type
     [Test]
     procedure MemoProviderHitTestingReturnsLineUnderPointer;
     [Test]
+    [Category('VclAdapters,Memo')]
+    procedure RichEditProviderHitTestingReturnsLineUnderPointer;
+    [Test]
     [Category('VclAdapters,ListBox')]
     procedure ListBoxProviderCacheRemainsBoundedAcrossScrollHistory;
     [Test]
@@ -1742,6 +1745,71 @@ begin
     lResult := lRoot.GetFocus(lFocus);
     Assert.IsTrue(lResult = S_OK, 'Memo focus query failed.');
     Assert.IsNull(lFocus, 'memo framework focus should stay out of native caret-line speech');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.RichEditProviderHitTestingReturnsLineUnderPointer;
+var
+  lBoundaryFailures: NativeUInt;
+  lCharIndex: LRESULT;
+  lForm: TForm;
+  lHit: IRawElementProviderFragment;
+  lLinePoint: TPointL;
+  lLineRect: UiaRect;
+  lPoint: TPoint;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HResult;
+  lRichEdit: TRichEdit;
+  lRoot: IRawElementProviderFragmentRoot;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(100, 100, 420, 220);
+
+    lRichEdit := TRichEdit.Create(lForm);
+    lRichEdit.Parent := lForm;
+    lRichEdit.ScrollBars := ssNone;
+    lRichEdit.WordWrap := False;
+    lRichEdit.SetBounds(16, 16, 260, 100);
+    lRichEdit.Lines.Text := 'First rich line' + sLineBreak + 'Second rich line' + sLineBreak + 'Third rich line';
+
+    lForm.HandleNeeded;
+    lRichEdit.HandleNeeded;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lRoot := FragmentRoot(lProvider);
+    lCharIndex := lRichEdit.Perform(EM_LINEINDEX, 1, 0);
+    lLinePoint := Default(TPointL);
+    // Rich edit 2.0+ writes the position into the POINTL that wParam points to.
+    lRichEdit.Perform(EM_POSFROMCHAR, WPARAM(@lLinePoint), lCharIndex);
+    lBoundaryFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+
+    lPoint := lRichEdit.ClientToScreen(Point(2, 0));
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, Format('Rich edit hit testing at the client origin failed: $%.8x.', [lResult]));
+    Assert.IsNotNull(lHit, 'the client origin should hit the first rich edit line');
+    Assert.AreEqual('First rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+
+    lPoint := lRichEdit.ClientToScreen(Point(lLinePoint.x + 4, lLinePoint.y + 2));
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, Format('Rich edit hit testing inside a line failed: $%.8x.', [lResult]));
+    Assert.IsNotNull(lHit, 'the point should hit the second rich edit line');
+    Assert.AreEqual('Second rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+    Assert.AreEqual(UIA_TextControlTypeId, ProviderIntProperty(lHit, UIA_ControlTypePropertyId));
+
+    lResult := lHit.Get_BoundingRectangle(lLineRect);
+    Assert.IsTrue(lResult = S_OK, 'Rich edit line bounds failed.');
+    Assert.IsTrue((lPoint.Y >= lLineRect.top) and (lPoint.Y < lLineRect.top + lLineRect.height),
+      Format('the second line bounds should contain the hit point: point y=%d, top=%g, height=%g',
+      [lPoint.Y, lLineRect.top, lLineRect.height]));
+
+    // A repeated hit test reuses the prepared children and queries the control again.
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, 'A repeated rich edit hit test failed.');
+    Assert.AreEqual('Second rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+    Assert.AreEqual<NativeUInt>(lBoundaryFailures, TAccessibilityDiagnostics.BoundaryFailureCount,
+      'rich edit hit testing must not fault at a provider boundary');
   finally
     lForm.Free;
   end;

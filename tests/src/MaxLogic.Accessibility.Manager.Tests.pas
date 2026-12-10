@@ -9242,6 +9242,83 @@ begin
   end;
 end;
 
+{$IFDEF WIN64}
+// oleacc's own client proxy of the window, without the framework. A comctl32 5 tree view in a 64-bit process cannot
+// hit-test its items (E_FAIL), so the descent there can only reach the items this proxy resolves.
+function NativeProxyResolvesItems(aWindow: HWND; const aPoint: TPoint): Boolean;
+var
+  lHit: OleVariant;
+  lNative: IAccessible;
+  lNativePointer: Pointer;
+begin
+  lNativePointer := nil;
+  Assert.AreEqual<HRESULT>(S_OK, CreateStdAccessibleObject(aWindow, Longint(OBJID_CLIENT), IAccessible,
+    lNativePointer));
+  Pointer(lNative) := lNativePointer;
+  lHit := Unassigned;
+  Result := lNative.accHitTest(aPoint.X, aPoint.Y, lHit) = S_OK;
+end;
+{$ENDIF}
+
+// The form client's hit test returns the object of the native child window aExpectedWindow.
+function HitTestNativeChildWindowObject(const aClient: IAccessible; const aPoint: TPoint;
+  aExpectedWindow: HWND): IAccessible;
+var
+  lHit: OleVariant;
+  lWindow: THandle;
+begin
+  lHit := Unassigned;
+  Assert.AreEqual<HRESULT>(S_OK, aClient.accHitTest(aPoint.X, aPoint.Y, lHit));
+  Assert.AreEqual(varDispatch, VarType(lHit), 'the form client should return the native child window object');
+  Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, Result));
+  lWindow := 0;
+  Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(Result, lWindow));
+  Assert.AreEqual<THandle>(aExpectedWindow, lWindow);
+end;
+
+// Descends like NVDA mouse tracking: accHitTest on each returned object until a simple child, whose name it returns.
+function HitTestDescendantName(const aStart: IAccessible; const aPoint: TPoint): string;
+var
+  lCurrent: IAccessible;
+  lDepth: Integer;
+  lHit: OleVariant;
+  lName: WideString;
+  lNext: IAccessible;
+begin
+  lCurrent := aStart;
+  for lDepth := 1 to 6 do
+  begin
+    lHit := Unassigned;
+    Assert.AreEqual<HRESULT>(S_OK, lCurrent.accHitTest(aPoint.X, aPoint.Y, lHit),
+      Format('hit test at depth %d (%d,%d) role %d', [lDepth, aPoint.X, aPoint.Y, AccessibleRole(lCurrent)]));
+    if VarType(lHit) = varDispatch then
+    begin
+      Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lNext));
+      lCurrent := lNext;
+      Continue;
+    end;
+    Assert.AreEqual(varInteger, VarType(lHit));
+    lName := '';
+    Assert.AreEqual<HRESULT>(S_OK, lCurrent.Get_accName(lHit, lName),
+      Format('name of child %d at depth %d (%d,%d) role %d', [Integer(lHit), lDepth, aPoint.X, aPoint.Y,
+      AccessibleRole(lCurrent)]));
+    Exit(string(lName));
+  end;
+  Result := '';
+  Assert.Fail('the hit test did not reach a simple child');
+end;
+
+// The form client's hit test keeps a point on the form surface on the form object itself.
+procedure AssertHitTestReturnsFormSelf(const aClient: IAccessible; const aPoint: TPoint; const aMessage: string);
+var
+  lHit: OleVariant;
+begin
+  lHit := Unassigned;
+  Assert.AreEqual<HRESULT>(S_OK, aClient.accHitTest(aPoint.X, aPoint.Y, lHit), aMessage);
+  Assert.AreEqual(varInteger, VarType(lHit), aMessage);
+  Assert.AreEqual(CHILDID_SELF, Integer(lHit), aMessage);
+end;
+
 procedure TAccessibilityManagerTests.MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
 var
   lActivePage: TTabSheet;
@@ -9249,6 +9326,7 @@ var
   lBefore: Integer;
   lButton: TButton;
   lClient: IAccessible;
+  lFixture: TArray<TWinControl>;
   lForm: TForm;
   lHidden: TPanel;
   lHiddenEdit: TEdit;
@@ -9260,79 +9338,11 @@ var
   lNode: TTreeNode;
   lPages: TPageControl;
   lPoint: TPoint;
+  lTreeItemPoint: TPoint;
+  lTreeItemsResolve: Boolean;
+  lTreeObject: IAccessible;
+  lTreeSubItemPoint: TPoint;
   lTreeView: TTreeView;
-
-  function FixtureWindowCount: Integer;
-  begin
-    Result := AllocatedFixtureWindowCount([lForm, lButton, lTreeView, lListView, lPages, lActivePage, lInactive,
-      lInactiveEdit, lHidden, lHiddenEdit]);
-  end;
-
-  // oleacc's own client proxy of the window; a comctl32 5 tree view in a 64-bit process cannot hit-test its items
-  // (E_FAIL, also without the framework), so the descent can only reach items the native proxy resolves.
-  function NativeProxyResolvesItems(aWindow: HWND; const aPoint: TPoint): Boolean;
-  var
-    lHit: OleVariant;
-    lNative: IAccessible;
-    lNativePointer: Pointer;
-  begin
-    lNativePointer := nil;
-    Assert.AreEqual<HRESULT>(S_OK, CreateStdAccessibleObject(aWindow, Longint(OBJID_CLIENT), IAccessible,
-      lNativePointer));
-    Pointer(lNative) := lNativePointer;
-    lHit := Unassigned;
-    Result := lNative.accHitTest(aPoint.X, aPoint.Y, lHit) = S_OK;
-  end;
-
-  // Descends like NVDA mouse tracking: accHitTest on each returned object until a simple child or the object itself.
-  // Returns aExpectedName unchecked when the native proxy itself cannot resolve the item.
-  function HitTestName(const aPoint: TPoint; aExpectedWindow: HWND; const aExpectedName: string): string;
-  var
-    lCurrent: IAccessible;
-    lDepth: Integer;
-    lHit: OleVariant;
-    lName: WideString;
-    lNext: IAccessible;
-    lWindow: THandle;
-  begin
-    lHit := Unassigned;
-    Assert.AreEqual<HRESULT>(S_OK, lClient.accHitTest(aPoint.X, aPoint.Y, lHit));
-    Assert.AreEqual(varDispatch, VarType(lHit), 'the form client should return the native child window object');
-    Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lCurrent));
-    lWindow := 0;
-    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lCurrent, lWindow));
-    Assert.AreEqual<THandle>(aExpectedWindow, lWindow);
-    if not NativeProxyResolvesItems(aExpectedWindow, aPoint) then
-    begin
-      Exit(aExpectedName);
-    end;
-    for lDepth := 1 to 6 do
-    begin
-      lHit := Unassigned;
-      Assert.AreEqual<HRESULT>(S_OK, lCurrent.accHitTest(aPoint.X, aPoint.Y, lHit),
-        Format('hit test at depth %d (%d,%d) role %d', [lDepth, aPoint.X, aPoint.Y, AccessibleRole(lCurrent)]));
-      if VarType(lHit) = varDispatch then
-      begin
-        Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lNext));
-        lCurrent := lNext;
-        Continue;
-      end;
-      Assert.AreEqual(varInteger, VarType(lHit));
-      lName := '';
-      Assert.AreEqual<HRESULT>(S_OK, lCurrent.Get_accName(lHit, lName),
-        Format('name of child %d at depth %d (%d,%d) role %d', [Integer(lHit), lDepth, aPoint.X, aPoint.Y,
-        AccessibleRole(lCurrent)]));
-      Exit(string(lName));
-    end;
-    Result := '';
-    Assert.Fail('the hit test did not reach a simple child');
-  end;
-
-  function CenterOnScreen(aControl: TWinControl; const aRect: TRect): TPoint;
-  begin
-    Result := aControl.ClientToScreen(aRect.CenterPoint);
-  end;
-
 begin
   ResetManager;
   lApi := TManagerTestUiaApi.Create;
@@ -9370,6 +9380,7 @@ begin
     lHidden := TPanel.Create(lForm);
     lHidden.Visible := False;
     lHidden.Parent := lForm;
+    lHidden.SetBounds(260, 200, 200, 80);
     lHiddenEdit := TEdit.Create(lForm);
     lHiddenEdit.Parent := lHidden;
     lForm.Show;
@@ -9386,25 +9397,44 @@ begin
     Assert.IsFalse(lInactiveEdit.HandleAllocated);
     Assert.IsFalse(lHidden.HandleAllocated);
     Assert.IsFalse(lHiddenEdit.HandleAllocated);
-    lBefore := FixtureWindowCount;
+    lFixture := [lForm, lButton, lTreeView, lListView, lPages, lActivePage, lInactive, lInactiveEdit, lHidden,
+      lHiddenEdit];
+    lBefore := AllocatedFixtureWindowCount(lFixture);
 
     Assert.AreEqual(lButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
       lButton.ClientToScreen(Point(4, 4)))), 'framework-owned controls keep their framework hit result');
-    Assert.AreEqual('Logistics', HitTestName(CenterOnScreen(lTreeView, lNode.DisplayRect(True)), lTreeView.Handle,
-      'Logistics'));
-    Assert.AreEqual('Warehouse A', HitTestName(CenterOnScreen(lTreeView, lNode.getFirstChild.DisplayRect(True)),
-      lTreeView.Handle, 'Warehouse A'));
+    AssertHitTestReturnsFormSelf(lClient, lForm.ClientToScreen(Point(lForm.ClientWidth - 8, 20)),
+      'an empty point on the form surface');
+    AssertHitTestReturnsFormSelf(lClient, lForm.ClientToScreen(lHidden.BoundsRect.CenterPoint),
+      'a point over a hidden control');
+
+    lTreeItemPoint := lTreeView.ClientToScreen(lNode.DisplayRect(True).CenterPoint);
+    lTreeSubItemPoint := lTreeView.ClientToScreen(lNode.getFirstChild.DisplayRect(True).CenterPoint);
+    lTreeObject := HitTestNativeChildWindowObject(lClient, lTreeItemPoint, lTreeView.Handle);
+    {$IFDEF WIN64}
+    // Native limit, also without the framework: see NativeProxyResolvesItems. The window object is asserted above.
+    lTreeItemsResolve := NativeProxyResolvesItems(lTreeView.Handle, lTreeItemPoint);
+    {$ELSE}
+    lTreeItemsResolve := True;
+    {$ENDIF}
+    if lTreeItemsResolve then
+    begin
+      Assert.AreEqual('Logistics', HitTestDescendantName(lTreeObject, lTreeItemPoint));
+      Assert.AreEqual('Warehouse A', HitTestDescendantName(HitTestNativeChildWindowObject(lClient,
+        lTreeSubItemPoint, lTreeView.Handle), lTreeSubItemPoint));
+    end;
     lListItem := lListView.Items[0];
     // Report view hit tests only the item text, so aim at its start rather than the column center.
     lLabelRect := lListItem.DisplayRect(drLabel);
     lPoint := lListView.ClientToScreen(Point(lLabelRect.Left + 4, lLabelRect.CenterPoint.Y));
-    Assert.IsTrue(NativeProxyResolvesItems(lListView.Handle, lPoint), 'the native list view proxy resolves items');
-    Assert.AreEqual('INV-2026-01', HitTestName(lPoint, lListView.Handle, ''));
+    Assert.AreEqual('INV-2026-01', HitTestDescendantName(HitTestNativeChildWindowObject(lClient, lPoint,
+      lListView.Handle), lPoint));
 
-    Assert.AreEqual(lBefore, FixtureWindowCount, 'Unchanged fixture HWND count after hit test.');
+    Assert.AreEqual(lBefore, AllocatedFixtureWindowCount(lFixture), 'Unchanged fixture HWND count after hit test.');
     Assert.IsFalse(lInactiveEdit.HandleAllocated);
     Assert.IsFalse(lHiddenEdit.HandleAllocated);
   finally
+    lTreeObject := nil;
     lClient := nil;
     lForm.Free;
     ResetManager;

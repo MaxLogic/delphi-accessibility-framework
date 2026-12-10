@@ -106,7 +106,7 @@ type
     function DirectAccess: IAccessibilityProviderDirectAccess;
     function Fragment: IRawElementProviderFragment;
     function GeometryAccess: IAccessibilityProviderGeometryAccess;
-    function HitTestNativeChildWindow(aX: Integer; aY: Integer): OleVariant;
+    function HitTestNativeChildWindow(x: Integer; y: Integer): OleVariant;
     function InvokeProvider(out aProvider: IInvokeProvider): Boolean;
     function NavigateNativeChildWindow(aNavDir: Integer; const aStart: OleVariant;
       out aEndUpAt: OleVariant): HResult;
@@ -1857,7 +1857,7 @@ begin
   aEndUpAt := lDispatch;
 end;
 
-function TAccessibilityMsaaProvider.HitTestNativeChildWindow(aX: Integer; aY: Integer): OleVariant;
+function TAccessibilityMsaaProvider.HitTestNativeChildWindow(x: Integer; y: Integer): OleVariant;
 var
   lClient: IAccessible;
   lDispatch: IDispatch;
@@ -1871,7 +1871,7 @@ begin
   end;
 
   lHit := Unassigned;
-  if lClient.accHitTest(aX, aY, lHit) <> S_OK then
+  if lClient.accHitTest(x, y, lHit) <> S_OK then
   begin
     Exit;
   end;

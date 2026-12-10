@@ -8003,6 +8003,7 @@ begin
   lForm := TForm.Create(nil);
   try
     lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit'], False, True);
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The popup owner must own the foreground.');
     Winapi.Windows.SetFocus(lForm.Handle);
     Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The popup owner must be active on this thread.');
     Assert.IsTrue(lPopup.Visible and lPopup.InMenuLoop, 'The popup must be open.');

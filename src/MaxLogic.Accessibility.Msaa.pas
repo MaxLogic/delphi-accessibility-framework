@@ -106,6 +106,7 @@ type
     function DirectAccess: IAccessibilityProviderDirectAccess;
     function Fragment: IRawElementProviderFragment;
     function GeometryAccess: IAccessibilityProviderGeometryAccess;
+    function HitTestNativeChildWindow(aX: Integer; aY: Integer): OleVariant;
     function InvokeProvider(out aProvider: IInvokeProvider): Boolean;
     function NavigateNativeChildWindow(aNavDir: Integer; const aStart: OleVariant;
       out aEndUpAt: OleVariant): HResult;
@@ -1856,6 +1857,37 @@ begin
   aEndUpAt := lDispatch;
 end;
 
+function TAccessibilityMsaaProvider.HitTestNativeChildWindow(aX: Integer; aY: Integer): OleVariant;
+var
+  lClient: IAccessible;
+  lDispatch: IDispatch;
+  lHit: OleVariant;
+begin
+  // Points without a framework element stay on this object unless a native child window lies there.
+  Result := CHILDID_SELF;
+  if not TryGetStandardClient(lClient) then
+  begin
+    Exit;
+  end;
+
+  lHit := Unassigned;
+  if lClient.accHitTest(aX, aY, lHit) <> S_OK then
+  begin
+    Exit;
+  end;
+  if VarType(lHit) = varDispatch then
+  begin
+    Result := lHit;
+  end else if (VarType(lHit) = varInteger) and (Integer(lHit) <> CHILDID_SELF) then
+  begin
+    lDispatch := nil;
+    if (lClient.Get_accChild(lHit, lDispatch) = S_OK) and (lDispatch <> nil) then
+    begin
+      Result := lDispatch;
+    end;
+  end;
+end;
+
 function TAccessibilityMsaaProvider.accNavigate(navDir: Integer; varStart: OleVariant;
   out pvarEndUpAt: OleVariant): HResult;
 var
@@ -2023,7 +2055,8 @@ begin
           Exit(S_OK);
         end;
 
-        pvarChild := CHILDID_SELF;
+        // Native controls without a framework provider, such as tree and list views, keep their own objects.
+        pvarChild := HitTestNativeChildWindow(xLeft, yTop);
         Exit(S_OK);
       end;
     end;
@@ -2037,7 +2070,7 @@ begin
       Exit(S_OK);
     end;
 
-    pvarChild := CHILDID_SELF;
+    pvarChild := HitTestNativeChildWindow(xLeft, yTop);
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.

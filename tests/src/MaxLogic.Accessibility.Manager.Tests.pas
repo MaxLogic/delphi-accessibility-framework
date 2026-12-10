@@ -453,6 +453,10 @@ type
     [TestCase('MSAA', 'True')]
     [Category('AccessibilityManager,A11Y196,LazyHitTest')]
     procedure HitTestPreservesUncreatedChildWindows(aMsaa: Boolean);
+    [Category('AccessibilityManager,A11Y196,LazyHitTest,Msaa,A11Y240')]
+    [TestCase('UiaRootObjectId', 'True')]
+    [TestCase('OBJID_CLIENT', 'False')]
+    procedure MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,A11Y196')]
     procedure WindowlessEmptyMemoAndListBoxStayOutOfTree;
@@ -9233,6 +9237,149 @@ begin
     Assert.AreEqual(lBefore, AllocatedFixtureWindowCount([lForm, lTarget, lPages, lActivePage, lInactive,
       lInactiveChild, lHidden, lChild]), 'Unchanged fixture HWND count after hit test.');
   finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
+var
+  lActivePage: TTabSheet;
+  lApi: IManagerTestUiaApi;
+  lBefore: Integer;
+  lButton: TButton;
+  lClient: IAccessible;
+  lForm: TForm;
+  lHidden: TPanel;
+  lHiddenEdit: TEdit;
+  lInactive: TTabSheet;
+  lInactiveEdit: TEdit;
+  lLabelRect: TRect;
+  lListItem: TListItem;
+  lListView: TListView;
+  lNode: TTreeNode;
+  lPages: TPageControl;
+  lTreeView: TTreeView;
+
+  function FixtureWindowCount: Integer;
+  begin
+    Result := AllocatedFixtureWindowCount([lForm, lButton, lTreeView, lListView, lPages, lActivePage, lInactive,
+      lInactiveEdit, lHidden, lHiddenEdit]);
+  end;
+
+  // Descends like NVDA mouse tracking: accHitTest on each returned object until a simple child or the object itself.
+  function HitTestName(const aPoint: TPoint; aExpectedWindow: HWND): string;
+  var
+    lCurrent: IAccessible;
+    lDepth: Integer;
+    lHit: OleVariant;
+    lName: WideString;
+    lNext: IAccessible;
+    lWindow: THandle;
+  begin
+    lHit := Unassigned;
+    Assert.AreEqual<HRESULT>(S_OK, lClient.accHitTest(aPoint.X, aPoint.Y, lHit));
+    Assert.AreEqual(varDispatch, VarType(lHit), 'the form client should return the native child window object');
+    Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lCurrent));
+    lWindow := 0;
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lCurrent, lWindow));
+    Assert.AreEqual<THandle>(aExpectedWindow, lWindow);
+    for lDepth := 1 to 6 do
+    begin
+      lHit := Unassigned;
+      Assert.AreEqual<HRESULT>(S_OK, lCurrent.accHitTest(aPoint.X, aPoint.Y, lHit),
+        Format('hit test at depth %d (%d,%d) role %d', [lDepth, aPoint.X, aPoint.Y, AccessibleRole(lCurrent)]));
+      if VarType(lHit) = varDispatch then
+      begin
+        Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lNext));
+        lCurrent := lNext;
+        Continue;
+      end;
+      Assert.AreEqual(varInteger, VarType(lHit));
+      lName := '';
+      Assert.AreEqual<HRESULT>(S_OK, lCurrent.Get_accName(lHit, lName),
+        Format('name of child %d at depth %d (%d,%d) role %d', [Integer(lHit), lDepth, aPoint.X, aPoint.Y,
+        AccessibleRole(lCurrent)]));
+      Exit(string(lName));
+    end;
+    Result := '';
+    Assert.Fail('the hit test did not reach a simple child');
+  end;
+
+  function CenterOnScreen(aControl: TWinControl; const aRect: TRect): TPoint;
+  begin
+    Result := aControl.ClientToScreen(aRect.CenterPoint);
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(100, 100, 520, 360);
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Caption := 'Framework button';
+    lTreeView := TTreeView.Create(lForm);
+    lTreeView.Parent := lForm;
+    lTreeView.SetBounds(8, 40, 200, 120);
+    lNode := lTreeView.Items.Add(nil, 'Logistics');
+    lTreeView.Items.AddChild(lNode, 'Warehouse A');
+    lNode.Expand(False);
+    lListView := TListView.Create(lForm);
+    lListView.Parent := lForm;
+    lListView.SetBounds(220, 40, 280, 120);
+    lListView.ViewStyle := vsReport;
+    lListView.Columns.Add.Caption := 'Invoice';
+    lListView.Columns[0].Width := 160;
+    lListView.Items.Add.Caption := 'INV-2026-01';
+    lListView.Items.Add.Caption := 'INV-2026-02';
+    lPages := TPageControl.Create(lForm);
+    lPages.Parent := lForm;
+    lPages.SetBounds(8, 180, 200, 100);
+    lActivePage := TTabSheet.Create(lForm);
+    lActivePage.PageControl := lPages;
+    lInactive := TTabSheet.Create(lForm);
+    lInactive.PageControl := lPages;
+    lPages.ActivePage := lActivePage;
+    lInactiveEdit := TEdit.Create(lForm);
+    lInactiveEdit.Parent := lInactive;
+    lHidden := TPanel.Create(lForm);
+    lHidden.Visible := False;
+    lHidden.Parent := lForm;
+    lHiddenEdit := TEdit.Create(lForm);
+    lHiddenEdit.Parent := lHidden;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, DWORD(OBJID_CLIENT), IID_IAccessible,
+      lClient));
+    Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    Assert.IsFalse(lHidden.HandleAllocated);
+    Assert.IsFalse(lHiddenEdit.HandleAllocated);
+    lBefore := FixtureWindowCount;
+
+    Assert.AreEqual(lButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+      lButton.ClientToScreen(Point(4, 4)))), 'framework-owned controls keep their framework hit result');
+    Assert.AreEqual('Logistics', HitTestName(CenterOnScreen(lTreeView, lNode.DisplayRect(True)), lTreeView.Handle));
+    Assert.AreEqual('Warehouse A', HitTestName(CenterOnScreen(lTreeView, lNode.getFirstChild.DisplayRect(True)),
+      lTreeView.Handle));
+    lListItem := lListView.Items[0];
+    // Report view hit tests only the item text, so aim at its start rather than the column center.
+    lLabelRect := lListItem.DisplayRect(drLabel);
+    Assert.AreEqual('INV-2026-01', HitTestName(lListView.ClientToScreen(Point(lLabelRect.Left + 4,
+      lLabelRect.CenterPoint.Y)), lListView.Handle));
+
+    Assert.AreEqual(lBefore, FixtureWindowCount, 'Unchanged fixture HWND count after hit test.');
+    Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    Assert.IsFalse(lHiddenEdit.HandleAllocated);
+  finally
+    lClient := nil;
     lForm.Free;
     ResetManager;
   end;

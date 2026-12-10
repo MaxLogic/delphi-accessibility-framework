@@ -5,6 +5,7 @@
 ### Fixed
 - Moving the mouse over a `TRichEdit` while a UI Automation client listens no longer crashes MSFTEDIT.DLL with an access violation. Memo line hit testing and line bounds pass rich edit's `POINTL` parameters to `EM_CHARFROMPOS` and `EM_POSFROMCHAR`, and a fault in the memo provider's own edit messages stays at the provider boundary instead of reaching the VCL error dialog.
 - MSAA object navigation from a native child window on a framework form (for example NVDA's next/previous object from a `TButton`) reaches the sibling windows again. The framework form client hands oleacc's HWND-encoded child ids to the standard client proxy instead of rejecting them with `E_INVALIDARG`.
+- MSAA hit testing on a framework form returns the native child window's object when the point lies over a native control without a framework provider, such as `TTreeView` or `TListView`, so NVDA mouse tracking reads their items again. Framework-owned elements are returned as before, and points on the form surface still return the form itself.
 
 ## 2026-12-09
 

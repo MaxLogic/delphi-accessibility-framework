@@ -174,8 +174,8 @@ type
 
   THashProbeEdit = class(TEdit)
   public
-    class var EqualsCalls: Integer;
-    class var HashCodeCalls: Integer;
+    class var fEqualsCalls: Integer;
+    class var fHashCodeCalls: Integer;
     function Equals(aObj: TObject): Boolean; override;
     function GetHashCode: Integer; override;
   end;
@@ -200,13 +200,13 @@ end;
 
 function THashProbeEdit.Equals(aObj: TObject): Boolean;
 begin
-  Inc(EqualsCalls);
+  Inc(fEqualsCalls);
   Result := inherited Equals(aObj);
 end;
 
 function THashProbeEdit.GetHashCode: Integer;
 begin
-  Inc(HashCodeCalls);
+  Inc(fHashCodeCalls);
   Result := inherited GetHashCode;
 end;
 
@@ -711,8 +711,8 @@ var
   lNode: IAccessibilityScanNode;
   lScan: IAccessibilityObservedFormScan;
 begin
-  THashProbeEdit.EqualsCalls := 0;
-  THashProbeEdit.HashCodeCalls := 0;
+  THashProbeEdit.fEqualsCalls := 0;
+  THashProbeEdit.fHashCodeCalls := 0;
   lForm := TForm.CreateNew(nil);
   try
     lScan := TAccessibilityScanner.ObserveForm(lForm);
@@ -722,26 +722,26 @@ begin
     lEdit.Hint := cHint;
 
     lInitialTree := lScan.Tree;
-    THashProbeEdit.EqualsCalls := 0;
-    THashProbeEdit.HashCodeCalls := 0;
+    THashProbeEdit.fEqualsCalls := 0;
+    THashProbeEdit.fHashCodeCalls := 0;
 
     lNode := lInitialTree.FindNode(lEdit);
-    lFindNodeHashCalls := THashProbeEdit.HashCodeCalls;
+    lFindNodeHashCalls := THashProbeEdit.fHashCodeCalls;
     Assert.IsNotNull(lNode);
 
-    THashProbeEdit.HashCodeCalls := 0;
+    THashProbeEdit.fHashCodeCalls := 0;
     Assert.AreEqual(cMarker, lNode.Name);
-    lIsLiveHashCalls := THashProbeEdit.HashCodeCalls;
+    lIsLiveHashCalls := THashProbeEdit.fHashCodeCalls;
 
-    THashProbeEdit.HashCodeCalls := 0;
+    THashProbeEdit.fHashCodeCalls := 0;
     Assert.AreEqual(cHint, lNode.HelpText);
-    lHelpTextHashCalls := THashProbeEdit.HashCodeCalls;
+    lHelpTextHashCalls := THashProbeEdit.fHashCodeCalls;
 
     Assert.AreEqual(0, lFindNodeHashCalls + lIsLiveHashCalls + lHelpTextHashCalls,
       Format('Scanner lookups must hash controls by pointer identity without calling GetHashCode ' +
         '(FindNode=%d, IsLive=%d, SafeHelpText=%d).',
         [lFindNodeHashCalls, lIsLiveHashCalls, lHelpTextHashCalls]));
-    Assert.AreEqual(0, THashProbeEdit.EqualsCalls,
+    Assert.AreEqual(0, THashProbeEdit.fEqualsCalls,
       'Scanner lookups must compare controls by pointer identity without calling Equals.');
 
     // Free the tracked control and exercise both lookups with the dangling pointer.
@@ -751,8 +751,8 @@ begin
     Assert.IsNull(lScan.Tree.FindNode(lEdit), 'Refreshed observed scan tree must not find a freed control.');
     Assert.AreEqual<Pointer>(Pointer(lNode), Pointer(lInitialTree.FindNode(lEdit)),
       'Retained scan tree FindNode must match by pointer identity without dereferencing.');
-    Assert.AreEqual(0, THashProbeEdit.HashCodeCalls, 'Post-free lookups must not call GetHashCode.');
-    Assert.AreEqual(0, THashProbeEdit.EqualsCalls, 'Post-free lookups must not call Equals.');
+    Assert.AreEqual(0, THashProbeEdit.fHashCodeCalls, 'Post-free lookups must not call GetHashCode.');
+    Assert.AreEqual(0, THashProbeEdit.fEqualsCalls, 'Post-free lookups must not call Equals.');
 
     lNode := nil;
     lInitialTree := nil;

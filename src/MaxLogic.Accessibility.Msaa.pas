@@ -107,6 +107,8 @@ type
     function Fragment: IRawElementProviderFragment;
     function GeometryAccess: IAccessibilityProviderGeometryAccess;
     function InvokeProvider(out aProvider: IInvokeProvider): Boolean;
+    function NavigateNativeChildWindow(aNavDir: Integer; const aStart: OleVariant;
+      out aEndUpAt: OleVariant): HResult;
     function ProviderBoolProperty(aPropertyId: PROPERTYID; aDefault: Boolean): Boolean;
     function ProviderIntProperty(aPropertyId: PROPERTYID; aDefault: Integer): Integer;
     function ProviderStringProperty(aPropertyId: PROPERTYID): string;
@@ -116,6 +118,7 @@ type
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
+    function TryGetStandardClient(out aClient: IAccessible): Boolean;
     function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
@@ -1014,12 +1017,22 @@ var
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
   lPreviousFailures: NativeUInt;
+  lStandardClient: IAccessible;
 begin
   ppdispChild := nil;
   try
-    if not TryGetChildId(varChild, lChildId) or (lChildId <= CHILDID_SELF) then
+    if not TryGetChildId(varChild, lChildId) or (lChildId = CHILDID_SELF) then
     begin
       Exit(E_INVALIDARG);
+    end;
+    if lChildId < CHILDID_SELF then
+    begin
+      // HWND-encoded child ids name native child windows, which the standard client proxy resolves.
+      if not TryGetStandardClient(lStandardClient) then
+      begin
+        Exit(E_INVALIDARG);
+      end;
+      Exit(lStandardClient.Get_accChild(varChild, ppdispChild));
     end;
 
     lBar := ActionBar;
@@ -1784,6 +1797,65 @@ begin
   end;
 end;
 
+function TAccessibilityMsaaProvider.TryGetStandardClient(out aClient: IAccessible): Boolean;
+var
+  lClient: Pointer;
+  lDirectAccess: IAccessibilityProviderDirectAccess;
+  lWindow: HWND;
+begin
+  aClient := nil;
+  lDirectAccess := DirectAccess;
+  if (lDirectAccess = nil) or not lDirectAccess.TryGetNativeWindowHandle(lWindow) or (lWindow = 0) or
+    not IsWindow(lWindow) then
+  begin
+    Exit(False);
+  end;
+
+  // The proxy oleacc would have returned for OBJID_CLIENT; it does not send WM_GETOBJECT back to this window.
+  lClient := nil;
+  if Failed(CreateStdAccessibleObject(lWindow, Longint(OBJID_CLIENT), IAccessible, lClient)) or (lClient = nil) then
+  begin
+    Exit(False);
+  end;
+  Pointer(aClient) := lClient;
+  Result := True;
+end;
+
+function TAccessibilityMsaaProvider.NavigateNativeChildWindow(aNavDir: Integer; const aStart: OleVariant;
+  out aEndUpAt: OleVariant): HResult;
+var
+  lClient: IAccessible;
+  lDispatch: IDispatch;
+  lEnd: OleVariant;
+begin
+  aEndUpAt := Unassigned;
+  if not TryGetStandardClient(lClient) then
+  begin
+    Exit(E_INVALIDARG);
+  end;
+
+  lEnd := Unassigned;
+  Result := lClient.accNavigate(aNavDir, aStart, lEnd);
+  if Result <> S_OK then
+  begin
+    Exit;
+  end;
+  if VarType(lEnd) <> varInteger then
+  begin
+    aEndUpAt := lEnd;
+    Exit;
+  end;
+
+  // Hand out the sibling window object, so callers never resolve an HWND child id through this object.
+  lDispatch := nil;
+  Result := lClient.Get_accChild(lEnd, lDispatch);
+  if (Result <> S_OK) or (lDispatch = nil) then
+  begin
+    Exit(S_FALSE);
+  end;
+  aEndUpAt := lDispatch;
+end;
+
 function TAccessibilityMsaaProvider.accNavigate(navDir: Integer; varStart: OleVariant;
   out pvarEndUpAt: OleVariant): HResult;
 var
@@ -1804,9 +1876,15 @@ begin
     begin
       Exit(DISP_E_MEMBERNOTFOUND);
     end;
-    if not TryGetChildId(varStart, lChildId) or (lChildId < CHILDID_SELF) then
+    if not TryGetChildId(varStart, lChildId) then
     begin
       Exit(E_INVALIDARG);
+    end;
+    if lChildId < CHILDID_SELF then
+    begin
+      // oleacc's window object navigates its siblings through the parent client with an HWND-encoded child id.
+      // Framework child ids are positive, so the standard client proxy of this window owns these ids.
+      Exit(NavigateNativeChildWindow(navDir, varStart, pvarEndUpAt));
     end;
     if not MsaaProviderIsAvailable(fProvider) then
     begin

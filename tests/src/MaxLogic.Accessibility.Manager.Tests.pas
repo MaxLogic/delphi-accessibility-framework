@@ -898,6 +898,10 @@ type
     [TestCase('UIA', '-25')]
     [TestCase('MSAA', '-4')]
     procedure FormInstallLeavesPageControlNativeGetObject(aObjectId: Integer);
+    [Category('AccessibilityManager,ManagerFocusRouting,Msaa,A11Y203')]
+    [TestCase('UiaRootObjectId', 'True')]
+    [TestCase('OBJID_CLIENT', 'False')]
+    procedure NativeWindowObjectNavigationReachesSiblingWindows(aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     [TestCase('Page control', 'false')]
@@ -16761,6 +16765,81 @@ begin
 
     Assert.AreEqual<LRESULT>(64201, lPageControl.Perform(WM_GETOBJECT, 0, LPARAM(aObjectId)));
     Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+procedure TAccessibilityManagerTests.NativeWindowObjectNavigationReachesSiblingWindows(aUiaRootFirst: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lFirst: TButton;
+  lFirstWindow: HWND;
+  lForm: TForm;
+  lSecond: TButton;
+  lSecondWindow: HWND;
+
+  // NVDA climbs to the OBJID_WINDOW object and navigates there; oleacc then asks the parent's
+  // OBJID_CLIENT object, the framework form client, with an HWND-encoded child id.
+  procedure AssertMove(aStart: HWND; aDirection: Integer; aExpected: HWND);
+  var
+    lEnd: OleVariant;
+    lEndAccessible: IAccessible;
+    lEndWindow: THandle;
+    lResult: HResult;
+    lStart: IAccessible;
+  begin
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aStart, DWORD(OBJID_WINDOW), IID_IAccessible, lStart));
+    lEnd := Unassigned;
+    lResult := lStart.accNavigate(aDirection, CHILDID_SELF, lEnd);
+    if aExpected = 0 then
+    begin
+      Assert.AreEqual<HRESULT>(S_FALSE, lResult, Format('direction %d from the last window', [aDirection]));
+      Exit;
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, lResult, Format('direction %d from window %d', [aDirection, aStart]));
+    Assert.AreEqual(varDispatch, VarType(lEnd));
+    Assert.IsTrue(Supports(IDispatch(TVarData(lEnd).VDispatch), IAccessible, lEndAccessible));
+    lEndWindow := 0;
+    Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lEndAccessible, lEndWindow));
+    Assert.AreEqual<THandle>(aExpected, lEndWindow, Format('direction %d from window %d', [aDirection, aStart]));
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(100, 100, 320, 180);
+    lFirst := TButton.Create(lForm);
+    lFirst.Parent := lForm;
+    lFirst.Caption := 'First native';
+    lFirst.Top := 8;
+    lSecond := TButton.Create(lForm);
+    lSecond.Parent := lForm;
+    lSecond.Caption := 'Second native';
+    lSecond.Top := 48;
+    lForm.Show;
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+      Assert.AreEqual(1, lApi.ReturnCalls);
+    end;
+
+    // Sibling order of the native windows; the form has no other child windows.
+    lFirstWindow := GetWindow(lForm.Handle, GW_CHILD);
+    lSecondWindow := GetWindow(lFirstWindow, GW_HWNDNEXT);
+    Assert.IsTrue(((lFirstWindow = lFirst.Handle) and (lSecondWindow = lSecond.Handle)) or
+      ((lFirstWindow = lSecond.Handle) and (lSecondWindow = lFirst.Handle)), 'two sibling button windows');
+    Assert.AreEqual<HWND>(0, GetWindow(lSecondWindow, GW_HWNDNEXT));
+
+    AssertMove(lFirstWindow, NAVDIR_NEXT, lSecondWindow);
+    AssertMove(lSecondWindow, NAVDIR_PREVIOUS, lFirstWindow);
+    AssertMove(lSecondWindow, NAVDIR_NEXT, 0);
   finally
     lForm.Free;
     ResetManager;

@@ -16969,6 +16969,8 @@ begin
     lSecond.Caption := 'Second native';
     lSecond.Top := 48;
     lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle),
+      'This test requires the interactive desktop: oleacc skips the child windows of an invisible form');
     TAccessibilityManager.Install(lForm);
     if aUiaRootFirst then
     begin

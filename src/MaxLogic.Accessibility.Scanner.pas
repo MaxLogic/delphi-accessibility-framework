@@ -215,7 +215,7 @@ type
 
   TScanEditNameNotifications = class(TComponent)
   private
-    fControls: TDictionary<TControl, Byte>;
+    fControls: THashSet<Pointer>;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
@@ -294,7 +294,7 @@ type
     fFlattenedNodes: TArray<IAccessibilityScanNode>;
     fNativeLabels: TArray<TAccessibilityNativeLabelAssociation>;
     fNodeCount: Integer;
-    fNodesByControl: TDictionary<TControl, IAccessibilityScanNode>;
+    fNodesByControl: TDictionary<Pointer, IAccessibilityScanNode>;
     fRevision: Integer;
     fRoot: IAccessibilityScanNode;
     procedure AddFlattenedChildren(const aNode: IAccessibilityScanNode; var aNodes:
@@ -1703,7 +1703,7 @@ end;
 constructor TScanEditNameNotifications.Create(aOwner: TComponent);
 begin
   inherited Create(aOwner);
-  fControls := TDictionary<TControl, Byte>.Create;
+  fControls := THashSet<Pointer>.Create;
 end;
 
 destructor TScanEditNameNotifications.Destroy;
@@ -1717,7 +1717,7 @@ begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent is TControl) then
   begin
-    fControls.Remove(TControl(aComponent));
+    fControls.Remove(Pointer(aComponent));
   end;
 end;
 
@@ -1731,7 +1731,7 @@ end;
 
 procedure TScanEditNameNotifications.Watch(aControl: TControl);
 begin
-  if not (csDestroying in aControl.ComponentState) and fControls.TryAdd(aControl, 0) then
+  if not (csDestroying in aControl.ComponentState) and fControls.Add(Pointer(aControl)) then
   begin
     aControl.FreeNotification(Self);
   end;
@@ -1739,7 +1739,7 @@ end;
 
 function TScanEditNameNotifications.IsLive(aControl: TControl): Boolean;
 begin
-  Result := fControls.ContainsKey(aControl) and not (csDestroying in aControl.ComponentState);
+  Result := fControls.Contains(Pointer(aControl)) and not (csDestroying in aControl.ComponentState);
 end;
 
 function TScanEditNameNotifications.MayExposeName(aControl: TControl): Boolean;
@@ -1750,7 +1750,7 @@ end;
 function TScanEditNameNotifications.SafeHelpText(aControl: TControl; const aHelpText: string): string;
 begin
   Result := '';
-  if fControls.ContainsKey(aControl) and not (csDestroying in aControl.ComponentState) then
+  if fControls.Contains(Pointer(aControl)) and not (csDestroying in aControl.ComponentState) then
   begin
     Result := TAccessibilityEditProtection.SafeHint(aControl, aHelpText);
   end;
@@ -2048,7 +2048,7 @@ constructor TAccessibilityScanTree.Create(const aRoot: IAccessibilityScanNode; a
 begin
   inherited Create;
   fNativeLabels := aNativeLabels;
-  fNodesByControl := TDictionary<TControl, IAccessibilityScanNode>.Create;
+  fNodesByControl := TDictionary<Pointer, IAccessibilityScanNode>.Create;
   fRoot := aRoot;
   fRevision := aRevision;
   IndexNode(fRoot);
@@ -2100,7 +2100,7 @@ begin
     Exit(nil);
   end;
 
-  if not fNodesByControl.TryGetValue(aControl, Result) then
+  if not fNodesByControl.TryGetValue(Pointer(aControl), Result) then
   begin
     Result := nil;
   end;
@@ -2116,9 +2116,9 @@ begin
   end;
 
   Inc(fNodeCount);
-  if (aNode.Control <> nil) and not fNodesByControl.ContainsKey(aNode.Control) then
+  if (aNode.Control <> nil) and not fNodesByControl.ContainsKey(Pointer(aNode.Control)) then
   begin
-    fNodesByControl.Add(aNode.Control, aNode);
+    fNodesByControl.Add(Pointer(aNode.Control), aNode);
   end;
 
   for i := 0 to Pred(aNode.ChildCount) do

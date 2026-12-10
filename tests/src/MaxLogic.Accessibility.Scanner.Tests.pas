@@ -30,6 +30,8 @@ type
     procedure RuntimeControlChangesCoalesceUntilObservedTreeIsRead;
     [Test]
     procedure DestroyedWinControlIsUnhookedBeforeObserverRelease;
+    [Test]
+    procedure FreedControlLookupsUsePointerIdentityWithoutDereferencing;
     [TestCase('Idle', '0')]
     [TestCase('Covered ordinary dispatch', '1')]
     [TestCase('Covered structure dispatch', '2')]
@@ -170,6 +172,14 @@ type
     property Text;
   end;
 
+  THashProbeEdit = class(TEdit)
+  public
+    class var EqualsCalls: Integer;
+    class var HashCodeCalls: Integer;
+    function Equals(aObj: TObject): Boolean; override;
+    function GetHashCode: Integer; override;
+  end;
+
   TWindowProcChainProbe = class
   private
     fCalls: Integer;
@@ -186,6 +196,18 @@ procedure TNativeEditWrapper.CreateParams(var aParams: TCreateParams);
 begin
   inherited CreateParams(aParams);
   CreateSubClass(aParams, 'EDIT');
+end;
+
+function THashProbeEdit.Equals(aObj: TObject): Boolean;
+begin
+  Inc(EqualsCalls);
+  Result := inherited Equals(aObj);
+end;
+
+function THashProbeEdit.GetHashCode: Integer;
+begin
+  Inc(HashCodeCalls);
+  Result := inherited GetHashCode;
 end;
 
 function TRaisingAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
@@ -669,6 +691,71 @@ begin
     lPanel.Free;
 
     Assert.IsNull(lScan.Tree.FindNode(lPanel));
+    lScan := nil;
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.FreedControlLookupsUsePointerIdentityWithoutDereferencing;
+const
+  cHint = 'SyntheticLookupHint';
+  cMarker = 'SyntheticLookupMarker';
+var
+  lEdit: THashProbeEdit;
+  lFindNodeHashCalls: Integer;
+  lForm: TForm;
+  lHelpTextHashCalls: Integer;
+  lInitialTree: IAccessibilityScanTree;
+  lIsLiveHashCalls: Integer;
+  lNode: IAccessibilityScanNode;
+  lScan: IAccessibilityObservedFormScan;
+begin
+  THashProbeEdit.EqualsCalls := 0;
+  THashProbeEdit.HashCodeCalls := 0;
+  lForm := TForm.CreateNew(nil);
+  try
+    lScan := TAccessibilityScanner.ObserveForm(lForm);
+    lEdit := THashProbeEdit.Create(lForm);
+    lEdit.Parent := lForm;
+    lEdit.Text := cMarker;
+    lEdit.Hint := cHint;
+
+    lInitialTree := lScan.Tree;
+    THashProbeEdit.EqualsCalls := 0;
+    THashProbeEdit.HashCodeCalls := 0;
+
+    lNode := lInitialTree.FindNode(lEdit);
+    lFindNodeHashCalls := THashProbeEdit.HashCodeCalls;
+    Assert.IsNotNull(lNode);
+
+    THashProbeEdit.HashCodeCalls := 0;
+    Assert.AreEqual(cMarker, lNode.Name);
+    lIsLiveHashCalls := THashProbeEdit.HashCodeCalls;
+
+    THashProbeEdit.HashCodeCalls := 0;
+    Assert.AreEqual(cHint, lNode.HelpText);
+    lHelpTextHashCalls := THashProbeEdit.HashCodeCalls;
+
+    Assert.AreEqual(0, lFindNodeHashCalls + lIsLiveHashCalls + lHelpTextHashCalls,
+      Format('Scanner lookups must hash controls by pointer identity without calling GetHashCode ' +
+        '(FindNode=%d, IsLive=%d, SafeHelpText=%d).',
+        [lFindNodeHashCalls, lIsLiveHashCalls, lHelpTextHashCalls]));
+    Assert.AreEqual(0, THashProbeEdit.EqualsCalls,
+      'Scanner lookups must compare controls by pointer identity without calling Equals.');
+
+    // Free the tracked control and exercise both lookups with the dangling pointer.
+    lEdit.Free;
+    Assert.AreEqual('', lNode.Name, 'Retained scan node Name must be suppressed after the control is freed.');
+    Assert.AreEqual('', lNode.HelpText, 'Retained scan node HelpText must be suppressed after the control is freed.');
+    Assert.IsNull(lScan.Tree.FindNode(lEdit), 'Refreshed observed scan tree must not find a freed control.');
+    Assert.AreEqual<Pointer>(Pointer(lNode), Pointer(lInitialTree.FindNode(lEdit)),
+      'Retained scan tree FindNode must match by pointer identity without dereferencing.');
+    Assert.AreEqual(0, THashProbeEdit.HashCodeCalls, 'Post-free lookups must not call GetHashCode.');
+    Assert.AreEqual(0, THashProbeEdit.EqualsCalls, 'Post-free lookups must not call Equals.');
+
+    lNode := nil;
+    lInitialTree := nil;
     lScan := nil;
   finally
     lForm.Free;

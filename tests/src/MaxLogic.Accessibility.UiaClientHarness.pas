@@ -43,6 +43,10 @@ function UiaAddEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EV
 function UiaRemoveEventHandler(const aClient, aElement, aHandler: IUnknown; aId: EVENTID): HRESULT;
 function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
+// Brings a fixture window to the foreground of an interactive desktop. A window that a background process shows stays
+// behind the foreground window, and MSAA then treats its application as inactive. Returns True when aWindow owns the
+// foreground, or when the desktop has no foreground window at all (a disconnected desktop).
+function TakeForegroundForFixture(aWindow: HWND): Boolean;
 
 implementation
 
@@ -629,6 +633,37 @@ var
 begin
   lClient := PAutomationClient(Pointer(aClient));
   Result := lClient^^.RemoveNotificationHandler(lClient, Pointer(aElement), Pointer(aHandler));
+end;
+
+function TakeForegroundForFixture(aWindow: HWND): Boolean;
+var
+  lForeground: HWND;
+  lForegroundThread: DWORD;
+  lWindowThread: DWORD;
+begin
+  lForeground := GetForegroundWindow;
+  if (lForeground = 0) or (lForeground = aWindow) then
+  begin
+    Exit(True);
+  end;
+
+  if not SetForegroundWindow(aWindow) then
+  begin
+    // The foreground lock refuses a process that did not receive the last input. While the thread of aWindow shares
+    // the input state of the foreground thread, activating aWindow only moves activation within that shared state.
+    lWindowThread := GetWindowThreadProcessId(aWindow, nil);
+    lForegroundThread := GetWindowThreadProcessId(lForeground, nil);
+    if (lWindowThread <> 0) and (lForegroundThread <> 0) and (lForegroundThread <> lWindowThread) and
+      AttachThreadInput(lWindowThread, lForegroundThread, True) then
+    begin
+      try
+        SetForegroundWindow(aWindow);
+      finally
+        AttachThreadInput(lWindowThread, lForegroundThread, False);
+      end;
+    end;
+  end;
+  Result := GetForegroundWindow = aWindow;
 end;
 
 initialization

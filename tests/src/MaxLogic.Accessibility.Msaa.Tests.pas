@@ -2257,6 +2257,7 @@ begin
     lBarItem.Items.Add.Action := lAction;
     lBar.RecreateControls;
     lForm.Show;
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The toolbar form must own the foreground');
 
     TAccessibilityManager.Install(Application);
     TMsaaToolbarButtonAccess(lBar.ActionControls[0]).Click;
@@ -2366,6 +2367,7 @@ begin
     lEdit.Parent := lForm;
     lEdit.Top := 60;
     lForm.Show;
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The main menu form must own the foreground');
     lEdit.SetFocus;
     Application.ProcessMessages;
     TAccessibilityManager.Install(Application);
@@ -2437,8 +2439,8 @@ begin
   try
     ConfigureMainMenuFixture(lForm, lBar);
     lForm.Show;
-    Assert.IsTrue(SetForegroundWindow(lForm.Handle), 'This test requires the interactive desktop');
-    Assert.AreEqual<HWND>(lForm.Handle, GetForegroundWindow);
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The main menu form must own the foreground');
+    Assert.AreEqual<HWND>(lForm.Handle, GetForegroundWindow, 'This test requires the interactive desktop');
     TAccessibilityManager.Install(Application);
     lBar.Start;
     lBar.ActionControls[0].Selected := True;
@@ -2478,7 +2480,7 @@ begin
     lWorker.Start;
     Assert.AreEqual(wrSignaled, lReady.WaitFor(3000));
     Assert.IsTrue(lForeground <> 0, 'Create the foreground window on a separate input queue');
-    Assert.IsTrue(SetForegroundWindow(lForeground), 'Activate the separate input queue');
+    Assert.IsTrue(TakeForegroundForFixture(lForeground), 'Activate the separate input queue');
     Assert.IsTrue(SendMessageTimeout(lForeground, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, @lMessageResult) <> 0);
     SetActiveWindow(lForm.Handle);
     Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
@@ -2546,6 +2548,7 @@ begin
     lBar.RecreateControls;
 
     lForm.Show;
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The main menu form must own the foreground');
     lEdit.SetFocus;
     lPopup := TMsaaFocusPopup.Create(lBar);
     lPopup.Parent := lBar;

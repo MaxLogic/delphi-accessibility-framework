@@ -9320,6 +9320,74 @@ begin
   Assert.AreEqual(CHILDID_SELF, Integer(lHit), aMessage);
 end;
 
+// Emulates a DPI-unaware process on a 200% display: physical screen coordinates are twice the logical ones.
+function EmulateDoubleScreenScale(aWindow: HWND; var aPoint: TPoint): BOOL; stdcall;
+begin
+  aPoint := Point(aPoint.X * 2, aPoint.Y * 2);
+  Result := True;
+end;
+
+// Like EmulateDoubleScreenScale, but the conversion fails outside the client area of the top-level window. This
+// emulates window-rect corners that cannot be converted, such as a maximized frame past the monitor edge. On this
+// host at 100%, LogicalToPhysicalPointForPerMonitorDPI fails only outside the window rect; the failure is emulated.
+function EmulateDoubleScreenScaleInsideRootClient(aWindow: HWND; var aPoint: TPoint): BOOL; stdcall;
+var
+  lRect: TRect;
+  lRoot: HWND;
+begin
+  lRoot := GetAncestor(aWindow, GA_ROOT);
+  if (lRoot = 0) or not Winapi.Windows.GetClientRect(lRoot, lRect) then
+  begin
+    Exit(False);
+  end;
+  MapWindowPoints(lRoot, 0, lRect, 2);
+  if not lRect.Contains(aPoint) then
+  begin
+    Exit(False);
+  end;
+  Result := EmulateDoubleScreenScale(aWindow, aPoint);
+end;
+
+function DoubledPoint(const aPoint: TPoint): TPoint;
+begin
+  Result := Point(aPoint.X * 2, aPoint.Y * 2);
+end;
+
+// At the emulated 200% scale the form client receives physical points and reports physical rectangles. The native
+// child window objects are oleacc's own proxies, which the emulation cannot scale, so their descent uses aLogical.
+procedure AssertScaledMsaaHitTestAndLocation(const aClient: IAccessible; aButton: TButton; aTreeView: TTreeView;
+  const aTreeItemPoint: TPoint; aTreeItemsResolve: Boolean; aListView: TListView; const aListItemPoint: TPoint;
+  aConversion: TAccessibilityMsaaPointConversion);
+var
+  lButtonObject: IAccessible;
+  lButtonRect: TRect;
+  lHeight: Integer;
+  lLeft: Integer;
+  lTop: Integer;
+  lTreeObject: IAccessible;
+  lWidth: Integer;
+begin
+  TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(aConversion);
+  try
+    lTreeObject := HitTestNativeChildWindowObject(aClient, DoubledPoint(aTreeItemPoint), aTreeView.Handle);
+    if aTreeItemsResolve then
+    begin
+      Assert.AreEqual('Logistics', HitTestDescendantName(lTreeObject, aTreeItemPoint));
+    end;
+    Assert.AreEqual('INV-2026-01', HitTestDescendantName(HitTestNativeChildWindowObject(aClient,
+      DoubledPoint(aListItemPoint), aListView.Handle), aListItemPoint));
+
+    lButtonRect := TRect.Create(aButton.ClientToScreen(Point(0, 0)), aButton.Width, aButton.Height);
+    lButtonObject := AccessibleHitTestAt(aClient, DoubledPoint(lButtonRect.CenterPoint));
+    Assert.AreEqual(aButton.Caption, AccessibleName(lButtonObject), 'a physical point over a framework control');
+    Assert.AreEqual<HRESULT>(S_OK, lButtonObject.accLocation(lLeft, lTop, lWidth, lHeight, CHILDID_SELF));
+    Assert.AreEqual(TRect.Create(DoubledPoint(lButtonRect.TopLeft), DoubledPoint(lButtonRect.BottomRight)),
+      TRect.Create(Point(lLeft, lTop), lWidth, lHeight), 'accLocation reports the physical rectangle');
+  finally
+    TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(nil);
+  end;
+end;
+
 procedure TAccessibilityManagerTests.MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
 var
   lActivePage: TTabSheet;
@@ -9430,6 +9498,17 @@ begin
     lPoint := lListView.ClientToScreen(Point(lLabelRect.Left + 4, lLabelRect.CenterPoint.Y));
     Assert.AreEqual('INV-2026-01', HitTestDescendantName(HitTestNativeChildWindowObject(lClient, lPoint,
       lListView.Handle), lPoint));
+    // oleacc's standard client proxy also returns disabled child windows; the framework's hit test keeps that.
+    lListView.Enabled := False;
+    try
+      HitTestNativeChildWindowObject(lClient, lPoint, lListView.Handle);
+    finally
+      lListView.Enabled := True;
+    end;
+    AssertScaledMsaaHitTestAndLocation(lClient, lButton, lTreeView, lTreeItemPoint, lTreeItemsResolve, lListView,
+      lPoint, EmulateDoubleScreenScale);
+    AssertScaledMsaaHitTestAndLocation(lClient, lButton, lTreeView, lTreeItemPoint, lTreeItemsResolve, lListView,
+      lPoint, EmulateDoubleScreenScaleInsideRootClient);
 
     Assert.AreEqual(lBefore, AllocatedFixtureWindowCount(lFixture), 'Unchanged fixture HWND count after hit test.');
     Assert.IsFalse(lInactiveEdit.HandleAllocated);

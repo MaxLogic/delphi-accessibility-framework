@@ -3718,10 +3718,15 @@ type
     fStreamPtr: Pointer;
     fUnmarshaled: TEvent;
     fWorker: TThread;
+    function EndWorker: Boolean;
     procedure Run;
   public
     constructor Create;
+    // Free only through Dispose: the worker uses this object until it ends.
     destructor Destroy; override;
+    // Ends the worker, bounded, and frees aHolder. A worker that does not end even after its outgoing call was
+    // cancelled is reported on the error output and abandoned with its holder instead of blocking the test run.
+    class procedure Dispose(var aHolder: TMtaAccessibleHolder); static;
     function CallAfterRelease(out aResult: HRESULT): Boolean;
     function Hold(const aAccessible: IAccessible): HRESULT;
     function WaitUntilHeld: Boolean;
@@ -3730,6 +3735,10 @@ type
 
 const
   cMtaHolderTimeoutMs = 10000;
+
+// Not declared by Winapi.ActiveX.
+function CoCancelCall(dwThreadId: DWORD; ulTimeout: ULONG): HRESULT; stdcall; external 'ole32.dll';
+function CoEnableCallCancellation(pReserved: Pointer): HRESULT; stdcall; external 'ole32.dll';
 
 // Waits for aHandle while dispatching the messages that cross-apartment calls into this STA need.
 function PumpUntilSignaled(aHandle: THandle; aTimeoutMs: Cardinal): Boolean;
@@ -3763,23 +3772,60 @@ end;
 
 destructor TMtaAccessibleHolder.Destroy;
 begin
-  fRelease.SetEvent;
-  if fWorker <> nil then
-  begin
-    PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
-    fWorker.Free;
-  end;
-  // The worker has ended: a packet it did not unmarshal is released on this, the marshaling apartment.
+  // Dispose has ended the worker. A packet it did not unmarshal is released on this, the marshaling apartment.
   ReleaseUnconsumedMarshalStream(fStreamPtr);
   fUnmarshaled.Free;
   fRelease.Free;
   inherited Destroy;
 end;
 
-function TMtaAccessibleHolder.CallAfterRelease(out aResult: HRESULT): Boolean;
+class procedure TMtaAccessibleHolder.Dispose(var aHolder: TMtaAccessibleHolder);
+var
+  lHolder: TMtaAccessibleHolder;
+begin
+  lHolder := aHolder;
+  aHolder := nil;
+  if lHolder = nil then
+  begin
+    Exit;
+  end;
+  if lHolder.EndWorker then
+  begin
+    lHolder.Free;
+  end else begin
+    System.WriteLn(ErrOutput, 'TMtaAccessibleHolder: ' + lHolder.Error +
+      ' The worker thread and its holder are abandoned, not freed.');
+  end;
+end;
+
+// Lets the worker make its last call and waits for it to end while pumping this STA, which the call may need. A
+// worker still blocked after that, such as in a call this STA cannot answer, has its outgoing call cancelled and gets
+// one more bounded wait.
+function TMtaAccessibleHolder.EndWorker: Boolean;
 begin
   fRelease.SetEvent;
-  Result := (fWorker <> nil) and PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
+  if fWorker = nil then
+  begin
+    Exit(True);
+  end;
+  Result := PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
+  if not Result then
+  begin
+    CoCancelCall(fWorker.ThreadID, 0);
+    Result := PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
+  end;
+  if not Result then
+  begin
+    fError := Format('The MTA worker thread %d did not end within %d ms, even after its call was cancelled.',
+      [fWorker.ThreadID, 2 * cMtaHolderTimeoutMs]);
+    Exit;
+  end;
+  FreeAndNil(fWorker);
+end;
+
+function TMtaAccessibleHolder.CallAfterRelease(out aResult: HRESULT): Boolean;
+begin
+  Result := (fWorker <> nil) and EndWorker;
   aResult := fCallResult;
 end;
 
@@ -3808,6 +3854,8 @@ begin
     Exit;
   end;
   try
+    // Lets EndWorker cancel a proxy call that this thread cannot complete.
+    CoEnableCallCancellation(nil);
     lResult := CoGetInterfaceAndReleaseStream(IStream(fStreamPtr), IID_IAccessible, lRemote);
     fStreamPtr := nil;
     if Failed(lResult) then
@@ -4374,7 +4422,7 @@ begin
     lChildAccess := nil;
     lControlFragment := nil;
     lRoot := nil;
-    lHolder.Free;
+    TMtaAccessibleHolder.Dispose(lHolder);
     lForm.Free;
   end;
 end;

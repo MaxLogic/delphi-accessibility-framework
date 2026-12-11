@@ -461,6 +461,15 @@ type
     [TestCase('UiaRootObjectId', 'True')]
     [TestCase('OBJID_CLIENT', 'False')]
     procedure MsaaScaledHitTestKeepsLastPhysicalPixelInsideControl(aUiaRootFirst: Boolean);
+    [Category('AccessibilityManager,LazyHitTest,Msaa,A11Y247')]
+    [TestCase('125% UiaRootObjectId', '125,True')]
+    [TestCase('125% OBJID_CLIENT', '125,False')]
+    [TestCase('150% UiaRootObjectId', '150,True')]
+    [TestCase('150% OBJID_CLIENT', '150,False')]
+    [TestCase('175% UiaRootObjectId', '175,True')]
+    [TestCase('175% OBJID_CLIENT', '175,False')]
+    procedure MsaaFractionalScaleHitTestAndLocationMatchPhysicalBoundaries(aScalePercent: Integer;
+      aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,A11Y196')]
     procedure WindowlessEmptyMemoAndListBoxStayOutOfTree;
@@ -9357,6 +9366,28 @@ begin
   Result := Point(aPoint.X * 2, aPoint.Y * 2);
 end;
 
+var
+  gEmulatedScalePercent: Integer = 100;
+
+// One axis of EmulatePercentScreenScale: the physical coordinate rounded to the nearest pixel, half up.
+function ScaledCoordinate(aLogical: Integer): Integer;
+begin
+  Result := Floor((Int64(aLogical) * gEmulatedScalePercent + 50) / 100);
+end;
+
+function ScaledPoint(const aPoint: TPoint): TPoint;
+begin
+  Result := Point(ScaledCoordinate(aPoint.X), ScaledCoordinate(aPoint.Y));
+end;
+
+// Emulates a DPI-unaware process on a display at gEmulatedScalePercent: every logical screen point converts to the
+// nearest physical pixel, as LogicalToPhysicalPointForPerMonitorDPI rounds a fractional scale.
+function EmulatePercentScreenScale(aWindow: HWND; var aPoint: TPoint): BOOL; stdcall;
+begin
+  aPoint := ScaledPoint(aPoint);
+  Result := True;
+end;
+
 // At the emulated 200% scale the form client receives physical points and reports physical rectangles. The native
 // child window objects are oleacc's own proxies, which the emulation cannot scale, so their descent uses aLogical.
 procedure AssertScaledMsaaHitTestAndLocation(const aClient: IAccessible; aButton: TButton; aTreeView: TTreeView;
@@ -9590,6 +9621,132 @@ begin
         TRect.Create(Point(lLeft, lTop), lWidth, lHeight), 'accLocation still covers the whole physical rectangle');
     finally
       TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(nil);
+    end;
+  finally
+    lTarget := nil;
+    lClient := nil;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+// At a fractional scale each logical edge converts to one rounded physical pixel, so a control covers the physical
+// pixels from its converted left/top edge up to, not including, its converted right/bottom edge. Abutting buttons of
+// different widths put those edges at every rounding phase; each first and last physical pixel must hit its own
+// button, the next pixel the neighbour, and accLocation must report exactly the converted rectangle.
+procedure TAccessibilityManagerTests.MsaaFractionalScaleHitTestAndLocationMatchPhysicalBoundaries(
+  aScalePercent: Integer; aUiaRootFirst: Boolean);
+const
+  cRowLeft = 7;
+  cRowTop = 9;
+  cRowHeight = 31;
+  cWidths: array[0..3] of Integer = (33, 34, 35, 36);
+var
+  lApi: IManagerTestUiaApi;
+  lButtons: array[0..3] of TButton;
+  lCenter: TPoint;
+  lClient: IAccessible;
+  lContext: string;
+  lForm: TForm;
+  lHeight: Integer;
+  lIndex: Integer;
+  lLeft: Integer;
+  lLower: TButton;
+  lPhysical: TRect;
+  lTarget: IAccessible;
+  lTop: Integer;
+  lWidth: Integer;
+  lX: Integer;
+
+  function CreateButton(const aCaption: string; aLeft, aTop, aWidth, aHeight: Integer): TButton;
+  begin
+    Result := TButton.Create(lForm);
+    Result.Parent := lForm;
+    Result.Caption := aCaption;
+    Result.SetBounds(aLeft, aTop, aWidth, aHeight);
+  end;
+
+  // The hit element's name; a hit on the form client itself (VT_I4 child id) or outside it yields a marker.
+  function HitName(const aPoint: TPoint): string;
+  var
+    lHit: OleVariant;
+  begin
+    lHit := Unassigned;
+    if lClient.accHitTest(aPoint.X, aPoint.Y, lHit) <> S_OK then
+    begin
+      Exit('<no hit>');
+    end;
+    if VarType(lHit) <> varDispatch then
+    begin
+      Exit(Format('<child %s>', [VarToStr(lHit)]));
+    end;
+    Result := AccessibleName(IDispatch(TVarData(lHit).VDispatch) as IAccessible);
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(101, 103, 320, 200);
+    lX := cRowLeft;
+    for lIndex := Low(lButtons) to High(lButtons) do
+    begin
+      lButtons[lIndex] := CreateButton('Button ' + IntToStr(lIndex), lX, cRowTop, cWidths[lIndex], cRowHeight);
+      Inc(lX, cWidths[lIndex]);
+    end;
+    lLower := CreateButton('Lower button', cRowLeft, cRowTop + cRowHeight, lX - cRowLeft, 30);
+    lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle), 'This test requires a visible form');
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, DWORD(OBJID_CLIENT), IID_IAccessible,
+      lClient));
+
+    gEmulatedScalePercent := aScalePercent;
+    TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(EmulatePercentScreenScale);
+    try
+      for lIndex := Low(lButtons) to High(lButtons) do
+      begin
+        lPhysical := TRect.Create(ScaledPoint(lButtons[lIndex].ClientToScreen(Point(0, 0))),
+          ScaledPoint(lButtons[lIndex].ClientToScreen(Point(lButtons[lIndex].Width, lButtons[lIndex].Height))));
+        lCenter := ScaledPoint(lButtons[lIndex].ClientToScreen(Point(lButtons[lIndex].Width div 2,
+          lButtons[lIndex].Height div 2)));
+        lContext := Format('%s at %d%%, physical %d,%d-%d,%d: ', [lButtons[lIndex].Caption, aScalePercent,
+          lPhysical.Left, lPhysical.Top, lPhysical.Right, lPhysical.Bottom]);
+
+        Assert.AreEqual(lButtons[lIndex].Caption, HitName(Point(lPhysical.Left, lCenter.Y)),
+          lContext + 'the first physical pixel inside the left edge');
+        Assert.AreEqual(lButtons[lIndex].Caption, HitName(Point(lPhysical.Right - 1, lCenter.Y)),
+          lContext + 'the last physical pixel inside the right edge');
+        if lIndex < High(lButtons) then
+        begin
+          Assert.AreEqual(lButtons[lIndex + 1].Caption, HitName(Point(lPhysical.Right, lCenter.Y)),
+            lContext + 'the first physical pixel of the right neighbour');
+        end;
+        Assert.AreEqual(lButtons[lIndex].Caption, HitName(Point(lCenter.X, lPhysical.Top)),
+          lContext + 'the first physical pixel inside the top edge');
+        Assert.AreEqual(lButtons[lIndex].Caption, HitName(Point(lCenter.X, lPhysical.Bottom - 1)),
+          lContext + 'the last physical pixel inside the bottom edge');
+        Assert.AreEqual(lLower.Caption, HitName(Point(lCenter.X, lPhysical.Bottom)),
+          lContext + 'the first physical pixel of the lower neighbour');
+
+        lTarget := AccessibleHitTestAt(lClient, Point(lPhysical.Right - 1, lPhysical.Bottom - 1));
+        Assert.AreEqual(lButtons[lIndex].Caption, AccessibleName(lTarget),
+          lContext + 'the last physical pixel of the bottom-right corner');
+        Assert.AreEqual<HRESULT>(S_OK, lTarget.accLocation(lLeft, lTop, lWidth, lHeight, CHILDID_SELF));
+        Assert.AreEqual(lPhysical, TRect.Create(Point(lLeft, lTop), lWidth, lHeight),
+          lContext + 'accLocation is the converted physical rectangle');
+        lTarget := nil;
+      end;
+    finally
+      TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(nil);
+      gEmulatedScalePercent := 100;
     end;
   finally
     lTarget := nil;

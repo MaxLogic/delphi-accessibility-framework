@@ -46,7 +46,8 @@ function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknow
 // Brings a fixture window to the foreground of an interactive desktop. A window that a background process shows stays
 // behind the foreground window, and MSAA then treats its application as inactive. Returns True when aWindow owns the
 // foreground, or when the desktop has no foreground window at all (a disconnected desktop). Activation of a window on
-// another thread completes asynchronously, so the check waits, bounded, until that thread has processed it.
+// another thread completes asynchronously, so the check waits, bounded, until that thread has processed it, and
+// returns False when that thread does not respond in time. For a window of the calling thread it pumps instead.
 function TakeForegroundForFixture(aWindow: HWND): Boolean;
 
 implementation
@@ -636,6 +637,24 @@ begin
   Result := lClient^^.RemoveNotificationHandler(lClient, Pointer(aElement), Pointer(aHandler));
 end;
 
+// Dispatches the messages queued for this thread now, bounded so a message that keeps reposting itself cannot keep
+// the fixture here.
+procedure PumpFixtureMessages;
+const
+  cMaxMessages = 1000;
+var
+  lCount: Integer;
+  lMessage: TMsg;
+begin
+  lCount := 0;
+  while (lCount < cMaxMessages) and PeekMessage(lMessage, 0, 0, 0, PM_REMOVE) do
+  begin
+    TranslateMessage(lMessage);
+    DispatchMessage(lMessage);
+    Inc(lCount);
+  end;
+end;
+
 function TakeForegroundForFixture(aWindow: HWND): Boolean;
 const
   cActivationTimeoutMs = 3000;
@@ -643,6 +662,7 @@ var
   lForeground: HWND;
   lForegroundThread: DWORD;
   lMessageResult: DWORD_PTR;
+  lSameThread: Boolean;
   lStopwatch: TStopwatch;
   lWindowThread: DWORD;
 begin
@@ -652,13 +672,18 @@ begin
     Exit(True);
   end;
 
+  lWindowThread := GetWindowThreadProcessId(aWindow, nil);
+  if lWindowThread = 0 then
+  begin
+    Exit(False);
+  end;
+  lSameThread := lWindowThread = GetCurrentThreadId;
   if not SetForegroundWindow(aWindow) then
   begin
     // The foreground lock refuses a process that did not receive the last input. While the thread of aWindow shares
     // the input state of the foreground thread, activating aWindow only moves activation within that shared state.
-    lWindowThread := GetWindowThreadProcessId(aWindow, nil);
     lForegroundThread := GetWindowThreadProcessId(lForeground, nil);
-    if (lWindowThread <> 0) and (lForegroundThread <> 0) and (lForegroundThread <> lWindowThread) and
+    if (lForegroundThread <> 0) and (lForegroundThread <> lWindowThread) and
       AttachThreadInput(lWindowThread, lForegroundThread, True) then
     begin
       try
@@ -668,13 +693,28 @@ begin
       end;
     end;
   end;
-  // Barrier: the thread of aWindow has processed the activation messages queued before WM_NULL.
-  SendMessageTimeout(aWindow, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, cActivationTimeoutMs, @lMessageResult);
+
   lStopwatch := TStopwatch.StartNew;
+  // SendMessageTimeout ignores its timeout for a window of the calling thread: it calls the window procedure directly,
+  // so it cannot serve as a barrier there. The activation messages reach that thread synchronously; while activation
+  // is still pending, the wait below pumps this thread's queue instead.
+  if not lSameThread then
+  begin
+    // Barrier: the thread of aWindow has processed the activation messages queued before WM_NULL. A hung or busy
+    // thread fails the fixture instead of letting the caller test an unsettled activation.
+    if SendMessageTimeout(aWindow, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, cActivationTimeoutMs, @lMessageResult) = 0 then
+    begin
+      Exit(False);
+    end;
+  end;
   Result := GetForegroundWindow = aWindow;
   while (not Result) and (lStopwatch.ElapsedMilliseconds < cActivationTimeoutMs) do
   begin
     MsgWaitForMultipleObjects(0, PHandle(nil)^, False, 10, QS_ALLINPUT);
+    if lSameThread then
+    begin
+      PumpFixtureMessages;
+    end;
     Result := GetForegroundWindow = aWindow;
   end;
 end;

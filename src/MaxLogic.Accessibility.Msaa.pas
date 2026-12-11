@@ -388,15 +388,24 @@ type
   // Maps between this thread's logical screen coordinates and physical screen coordinates within one window. MSAA
   // passes physical points to accHitTest and expects physical rectangles from accLocation; a DPI-unaware or
   // system-aware window works in logical coordinates. For a per-monitor-aware window both are the same.
+  //
+  // Windows converts each logical point to one rounded physical pixel, so a logical edge E lies at physical
+  // Convert(E) and logical pixel X covers the physical pixels from Convert(X) up to Convert(X + 1). Where the
+  // conversion succeeds (points inside the window) the mapping uses it directly; elsewhere, such as rectangles of
+  // scrolled or clipped elements, it uses the linear map with the exact scale ratio (LogicalSpan : PhysicalSpan in
+  // lowest terms) and rounds outward. The ratio is never the quotient of two converted corners: their rounding would
+  // put boundary pixels of fractional scales into the neighbouring element.
   TMsaaScreenScale = record
+    Window: HWND;
     LogicalOrigin: TPoint;
     LogicalSpan: TPoint;
     PhysicalOrigin: TPoint;
     PhysicalSpan: TPoint;
     function IsIdentity: Boolean;
-    // Floors, so every physical pixel of an element maps to a logical point inside it.
+    // The logical point whose logical pixel holds the physical pixel aPoint.
     function ToLogical(const aPoint: TPoint): TPoint;
-    // Floors the near corner and rounds the exclusive far corner up, so the physical rectangle covers the element.
+    // Converts the edges; where a corner cannot be converted it floors the near and rounds up the exclusive far
+    // corner, so the physical rectangle covers the element.
     function ToPhysicalRect(const aRect: TRect): TRect;
   end;
 
@@ -445,11 +454,50 @@ begin
   Result := LogicalToPhysicalPointForPerMonitorDPI(aWindow, aPoint);
 end;
 
+// The fraction with the smallest denominator in the closed range [aLowNum / aLowDen, aHighNum / aHighDen], for
+// 0 < low <= high and positive denominators (continued-fraction descent of the Stern-Brocot tree).
+procedure SimplestFractionInRange(aLowNum, aLowDen, aHighNum, aHighDen: Int64; out aNum, aDen: Int64);
+var
+  lDen: Int64;
+  lNum: Int64;
+  lWhole: Int64;
+begin
+  lWhole := (aLowNum + aLowDen - 1) div aLowDen;
+  if lWhole * aHighDen <= aHighNum then
+  begin
+    aNum := lWhole;
+    aDen := 1;
+    Exit;
+  end;
+  // low is not a whole number and both bounds lie between lWhole - 1 and lWhole: recurse on the reciprocals of their
+  // fractional parts.
+  Dec(lWhole);
+  SimplestFractionInRange(aHighDen, aHighNum - lWhole * aHighDen, aLowDen, aLowNum - lWhole * aLowDen, lNum, lDen);
+  aNum := lWhole * lNum + lDen;
+  aDen := lNum;
+end;
+
+// The exact scale ratio of one axis, from a logical span and its converted physical span. Each converted corner is
+// rounded by at most half a pixel, so the true ratio lies within (aPhysical +- 1) / aLogical. Windows scales are
+// ratios of DPI values (such as 144 : 96 = 3 : 2 at 150 %), which have small terms, so the simplest fraction in that
+// range is the exact ratio once the span exceeds a few dozen pixels.
+procedure ExactScaleRatio(aLogical, aPhysical: Integer; out aLogicalTerm, aPhysicalTerm: Integer);
+var
+  lDen: Int64;
+  lNum: Int64;
+begin
+  SimplestFractionInRange(Max(aPhysical - 1, 1), aLogical, aPhysical + 1, aLogical, lNum, lDen);
+  aPhysicalTerm := Integer(lNum);
+  aLogicalTerm := Integer(lDen);
+end;
+
 // Converts two inner corners of aRect, which lies in aWindow, to define the linear mapping for every point.
 function TryGetScreenScaleFromRect(aWindow: HWND; const aRect: TRect; out aScale: TMsaaScreenScale): Boolean;
 var
   lFarCorner: TPoint;
+  lLogicalSpan: TPoint;
   lNearCorner: TPoint;
+  lPhysicalSpan: TPoint;
 begin
   aScale := Default(TMsaaScreenScale);
   if (aRect.Width < 2) or (aRect.Height < 2) then
@@ -459,16 +507,23 @@ begin
 
   lNearCorner := aRect.TopLeft;
   lFarCorner := Point(aRect.Right - 1, aRect.Bottom - 1);
+  aScale.Window := aWindow;
   aScale.LogicalOrigin := lNearCorner;
-  aScale.LogicalSpan := lFarCorner - lNearCorner;
+  lLogicalSpan := lFarCorner - lNearCorner;
   if not LogicalToPhysicalWindowPoint(aWindow, lNearCorner) or
     not LogicalToPhysicalWindowPoint(aWindow, lFarCorner) then
   begin
     Exit(False);
   end;
   aScale.PhysicalOrigin := lNearCorner;
-  aScale.PhysicalSpan := lFarCorner - lNearCorner;
-  Result := (aScale.PhysicalSpan.X > 0) and (aScale.PhysicalSpan.Y > 0);
+  lPhysicalSpan := lFarCorner - lNearCorner;
+  if (lPhysicalSpan.X <= 0) or (lPhysicalSpan.Y <= 0) then
+  begin
+    Exit(False);
+  end;
+  ExactScaleRatio(lLogicalSpan.X, lPhysicalSpan.X, aScale.LogicalSpan.X, aScale.PhysicalSpan.X);
+  ExactScaleRatio(lLogicalSpan.Y, lPhysicalSpan.Y, aScale.LogicalSpan.Y, aScale.PhysicalSpan.Y);
+  Result := True;
 end;
 
 // LogicalToPhysicalPointForPerMonitorDPI fails for points outside the given window, and rectangles of scrolled or
@@ -535,7 +590,17 @@ begin
   Result := -FloorDiv(-aNumerator, aDenominator);
 end;
 
+// The linear estimate floors and is off by at most one pixel (the origin carries the rounding of one converted
+// corner). Where the conversion succeeds the estimate is corrected to the logical pixel X with
+// Convert(X) <= aPoint < Convert(X + 1); a few steps always suffice.
 function TMsaaScreenScale.ToLogical(const aPoint: TPoint): TPoint;
+const
+  cMaxCorrections = 4;
+var
+  lChanged: Boolean;
+  lFar: TPoint;
+  lNear: TPoint;
+  lStep: Integer;
 begin
   if IsIdentity then
   begin
@@ -543,19 +608,62 @@ begin
   end;
   Result.X := LogicalOrigin.X + FloorDiv(Int64(aPoint.X - PhysicalOrigin.X) * LogicalSpan.X, PhysicalSpan.X);
   Result.Y := LogicalOrigin.Y + FloorDiv(Int64(aPoint.Y - PhysicalOrigin.Y) * LogicalSpan.Y, PhysicalSpan.Y);
+  for lStep := 1 to cMaxCorrections do
+  begin
+    lNear := Result;
+    lFar := Point(Result.X + 1, Result.Y + 1);
+    if not LogicalToPhysicalWindowPoint(Window, lNear) or not LogicalToPhysicalWindowPoint(Window, lFar) then
+    begin
+      Exit;
+    end;
+    lChanged := True;
+    if lNear.X > aPoint.X then
+    begin
+      Dec(Result.X);
+    end else if lFar.X <= aPoint.X then
+    begin
+      Inc(Result.X);
+    end else begin
+      lChanged := False;
+    end;
+    if lNear.Y > aPoint.Y then
+    begin
+      Dec(Result.Y);
+      lChanged := True;
+    end else if lFar.Y <= aPoint.Y then
+    begin
+      Inc(Result.Y);
+      lChanged := True;
+    end;
+    if not lChanged then
+    begin
+      Exit;
+    end;
+  end;
 end;
 
 function TMsaaScreenScale.ToPhysicalRect(const aRect: TRect): TRect;
+var
+  lFar: TPoint;
+  lNear: TPoint;
 begin
   if IsIdentity then
   begin
     Exit(aRect);
   end;
-  Result.Left := PhysicalOrigin.X + FloorDiv(Int64(aRect.Left - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
-  Result.Top := PhysicalOrigin.Y + FloorDiv(Int64(aRect.Top - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
-  Result.Right := PhysicalOrigin.X + CeilDiv(Int64(aRect.Right - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
-  Result.Bottom := PhysicalOrigin.Y + CeilDiv(Int64(aRect.Bottom - LogicalOrigin.Y) * PhysicalSpan.Y,
-    LogicalSpan.Y);
+  lNear := aRect.TopLeft;
+  if not LogicalToPhysicalWindowPoint(Window, lNear) then
+  begin
+    lNear.X := PhysicalOrigin.X + FloorDiv(Int64(aRect.Left - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
+    lNear.Y := PhysicalOrigin.Y + FloorDiv(Int64(aRect.Top - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
+  end;
+  lFar := aRect.BottomRight;
+  if not LogicalToPhysicalWindowPoint(Window, lFar) then
+  begin
+    lFar.X := PhysicalOrigin.X + CeilDiv(Int64(aRect.Right - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
+    lFar.Y := PhysicalOrigin.Y + CeilDiv(Int64(aRect.Bottom - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
+  end;
+  Result := TRect.Create(lNear, lFar);
 end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;

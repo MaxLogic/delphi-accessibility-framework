@@ -174,13 +174,17 @@ type
     [Test]
     [Category('Msaa,A11Y242')]
     procedure DetachFromParentWithoutDisconnectDetachesMsaaWrapper;
+    [Category('Msaa,A11Y245')]
+    [TestCase('Grid cell', 'False')]
+    [TestCase('List item', 'True')]
+    procedure AdapterRemovalWithoutDisconnectCutsCrossApartmentMsaaStub(aListItem: Boolean);
   end;
 
 implementation
 
 uses
-  System.Actions, System.Classes, System.IOUtils, System.SyncObjs, System.SysUtils, System.Types, System.TypInfo,
-  System.UITypes, System.Variants,
+  System.Actions, System.Classes, System.Diagnostics, System.IOUtils, System.SyncObjs, System.SysUtils, System.Types,
+  System.TypInfo, System.UITypes, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.oleacc, Winapi.Windows,
   Vcl.ActnCtrls, Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
@@ -2440,7 +2444,6 @@ var
   lFocus: OleVariant;
   lForm: TForm;
   lForeground: HWND;
-  lMessageResult: DWORD_PTR;
   lReady: TEvent;
   lStop: TEvent;
   lWorker: TThread;
@@ -2496,7 +2499,6 @@ begin
     Assert.AreEqual(wrSignaled, lReady.WaitFor(3000));
     Assert.IsTrue(lForeground <> 0, 'Create the foreground window on a separate input queue');
     Assert.IsTrue(TakeForegroundForFixture(lForeground), 'Activate the separate input queue');
-    Assert.IsTrue(SendMessageTimeout(lForeground, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, @lMessageResult) <> 0);
     SetActiveWindow(lForm.Handle);
     Assert.AreEqual<HWND>(lForeground, GetForegroundWindow);
     Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The background input queue has a locally active form');
@@ -3674,6 +3676,162 @@ begin
   RemoveChildNode(aChild, False);
 end;
 
+// Releases a marshal packet that no apartment unmarshaled, then its stream. Call it on the apartment that marshaled
+// the packet: releasing only the stream would leave the marshaled reference, and with it the stub, outstanding.
+procedure ReleaseUnconsumedMarshalStream(var aStream: Pointer);
+var
+  lNewPosition: LargeUInt;
+  lStream: IStream;
+begin
+  if aStream = nil then
+  begin
+    Exit;
+  end;
+  Pointer(lStream) := aStream;
+  aStream := nil;
+  if Succeeded(lStream.Seek(0, STREAM_SEEK_SET, lNewPosition)) then
+  begin
+    CoReleaseMarshalData(lStream);
+  end;
+end;
+
+// Marshals aAccessible for another apartment and hands the stream reference to aStreamPtr before checking the result,
+// so the cleanup of the caller sees every packet that exists.
+function MarshalAccessibleToStream(const aAccessible: IAccessible; out aStreamPtr: Pointer): HRESULT;
+var
+  lStream: IStream;
+begin
+  aStreamPtr := nil;
+  Result := CoMarshalInterThreadInterfaceInStream(IID_IAccessible, aAccessible, lStream);
+  aStreamPtr := Pointer(lStream);
+  Pointer(lStream) := nil;
+end;
+
+type
+  // Holds a proxy to an MSAA wrapper on a multithreaded-apartment thread, as an out-of-process client would, until
+  // CallAfterRelease calls it once more and releases it.
+  TMtaAccessibleHolder = class
+  private
+    fCallResult: HRESULT;
+    fError: string;
+    fRelease: TEvent;
+    fStreamPtr: Pointer;
+    fUnmarshaled: TEvent;
+    fWorker: TThread;
+    procedure Run;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function CallAfterRelease(out aResult: HRESULT): Boolean;
+    function Hold(const aAccessible: IAccessible): HRESULT;
+    function WaitUntilHeld: Boolean;
+    property Error: string read fError;
+  end;
+
+const
+  cMtaHolderTimeoutMs = 10000;
+
+// Waits for aHandle while dispatching the messages that cross-apartment calls into this STA need.
+function PumpUntilSignaled(aHandle: THandle; aTimeoutMs: Cardinal): Boolean;
+var
+  lMsg: TMsg;
+  lStopwatch: TStopwatch;
+begin
+  lStopwatch := TStopwatch.StartNew;
+  repeat
+    if WaitForSingleObject(aHandle, 0) = WAIT_OBJECT_0 then
+    begin
+      Exit(True);
+    end;
+    while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+    begin
+      TranslateMessage(lMsg);
+      DispatchMessage(lMsg);
+    end;
+    MsgWaitForMultipleObjects(1, aHandle, False, 10, QS_ALLINPUT);
+  until lStopwatch.ElapsedMilliseconds >= aTimeoutMs;
+  Result := WaitForSingleObject(aHandle, 0) = WAIT_OBJECT_0;
+end;
+
+constructor TMtaAccessibleHolder.Create;
+begin
+  inherited Create;
+  fCallResult := S_OK;
+  fRelease := TEvent.Create(nil, True, False, '');
+  fUnmarshaled := TEvent.Create(nil, True, False, '');
+end;
+
+destructor TMtaAccessibleHolder.Destroy;
+begin
+  fRelease.SetEvent;
+  if fWorker <> nil then
+  begin
+    PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
+    fWorker.Free;
+  end;
+  // The worker has ended: a packet it did not unmarshal is released on this, the marshaling apartment.
+  ReleaseUnconsumedMarshalStream(fStreamPtr);
+  fUnmarshaled.Free;
+  fRelease.Free;
+  inherited Destroy;
+end;
+
+function TMtaAccessibleHolder.CallAfterRelease(out aResult: HRESULT): Boolean;
+begin
+  fRelease.SetEvent;
+  Result := (fWorker <> nil) and PumpUntilSignaled(fWorker.Handle, cMtaHolderTimeoutMs);
+  aResult := fCallResult;
+end;
+
+function TMtaAccessibleHolder.Hold(const aAccessible: IAccessible): HRESULT;
+begin
+  Result := MarshalAccessibleToStream(aAccessible, fStreamPtr);
+  if Succeeded(Result) then
+  begin
+    fWorker := TThread.CreateAnonymousThread(Run);
+    fWorker.FreeOnTerminate := False;
+    fWorker.Start;
+  end;
+end;
+
+procedure TMtaAccessibleHolder.Run;
+var
+  lChildCount: Integer;
+  lRemote: IAccessible;
+  lResult: HRESULT;
+begin
+  lResult := CoInitializeEx(nil, COINIT_MULTITHREADED);
+  if Failed(lResult) then
+  begin
+    fError := Format('CoInitializeEx failed: 0x%.8x', [Cardinal(lResult)]);
+    fUnmarshaled.SetEvent;
+    Exit;
+  end;
+  try
+    lResult := CoGetInterfaceAndReleaseStream(IStream(fStreamPtr), IID_IAccessible, lRemote);
+    fStreamPtr := nil;
+    if Failed(lResult) then
+    begin
+      fError := Format('Unmarshal failed: 0x%.8x', [Cardinal(lResult)]);
+    end;
+    fUnmarshaled.SetEvent;
+    fRelease.WaitFor(cMtaHolderTimeoutMs);
+    if lRemote <> nil then
+    begin
+      lChildCount := -1;
+      fCallResult := lRemote.Get_accChildCount(lChildCount);
+    end;
+    lRemote := nil;
+  finally
+    CoUninitialize;
+  end;
+end;
+
+function TMtaAccessibleHolder.WaitUntilHeld: Boolean;
+begin
+  Result := (fWorker <> nil) and PumpUntilSignaled(fUnmarshaled.Handle, cMtaHolderTimeoutMs);
+end;
+
 procedure TAccessibilityMsaaTests.ProviderDisconnectReleasesCrossApartmentMsaaStub;
 var
   lAccessible: IAccessible;
@@ -3681,8 +3839,6 @@ var
   lChildAccessible2: IAccessible;
   lChildDestroyed: Boolean;
   lChildNode: IAccessibilityProviderNode;
-  lChildStream: IStream;
-  lChildStream2: IStream;
   lChildStreamPtr: Pointer;
   lChildStreamPtr2: Pointer;
   lDeadline: UInt64;
@@ -3695,7 +3851,6 @@ var
   lReleaseRemote: TEvent;
   lRootDestroyed: Boolean;
   lRootNode: IAccessibilityProviderNode;
-  lRootStream: IStream;
   lRootStreamPtr: Pointer;
   lTempAccessible: IAccessible;
   lUnmarshaled: TEvent;
@@ -3727,17 +3882,9 @@ begin
     lChildAccessible2 := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
     lRawRoot := nil;
     lRawChild := nil;
-    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lAccessible, lRootStream));
-    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lChildAccessible,
-      lChildStream));
-    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lChildAccessible2,
-      lChildStream2));
-    lRootStreamPtr := Pointer(lRootStream);
-    Pointer(lRootStream) := nil;
-    lChildStreamPtr := Pointer(lChildStream);
-    Pointer(lChildStream) := nil;
-    lChildStreamPtr2 := Pointer(lChildStream2);
-    Pointer(lChildStream2) := nil;
+    Assert.AreEqual<HRESULT>(S_OK, MarshalAccessibleToStream(lAccessible, lRootStreamPtr));
+    Assert.AreEqual<HRESULT>(S_OK, MarshalAccessibleToStream(lChildAccessible, lChildStreamPtr));
+    Assert.AreEqual<HRESULT>(S_OK, MarshalAccessibleToStream(lChildAccessible2, lChildStreamPtr2));
     lChildNode := nil;
     lAccessible := nil;
     lChildAccessible := nil;
@@ -3861,18 +4008,10 @@ begin
       end;
       lWorker.Free;
     end;
-    if lRootStreamPtr <> nil then
-    begin
-      IStream(lRootStreamPtr)._Release;
-    end;
-    if lChildStreamPtr <> nil then
-    begin
-      IStream(lChildStreamPtr)._Release;
-    end;
-    if lChildStreamPtr2 <> nil then
-    begin
-      IStream(lChildStreamPtr2)._Release;
-    end;
+    // The worker has ended: packets it did not unmarshal are released here, on the apartment that marshaled them.
+    ReleaseUnconsumedMarshalStream(lRootStreamPtr);
+    ReleaseUnconsumedMarshalStream(lChildStreamPtr);
+    ReleaseUnconsumedMarshalStream(lChildStreamPtr2);
     lReleaseRemote.Free;
     lUnmarshaled.Free;
     while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
@@ -4098,6 +4237,146 @@ begin
   lRootNode.Disconnect;
   lRootNode := nil;
   Assert.IsTrue(lRootDestroyed);
+end;
+
+// Queries a pattern of aProvider. A helper keeps the compiler temporaries of the query out of the calling test, where
+// they would keep provider nodes alive until the test returns.
+function PatternOf(const aProvider: IRawElementProviderFragment; aPatternId: PATTERNID; const aIid: TGUID;
+  out aPattern): Boolean;
+var
+  lPattern: IUnknown;
+begin
+  Result := Succeeded(SimpleProvider(aProvider).GetPatternProvider(aPatternId, lPattern)) and
+    Supports(lPattern, aIid, aPattern);
+end;
+
+// Returns the single selected item of aSelection, or nil.
+function SelectedItemProvider(const aSelection: ISelectionProvider): IRawElementProviderSimple;
+var
+  lIndex: Integer;
+  lSelection: PSafeArray;
+  lUnknown: IUnknown;
+begin
+  Result := nil;
+  lSelection := nil;
+  Assert.AreEqual<HRESULT>(S_OK, aSelection.GetSelection(lSelection));
+  try
+    lIndex := 0;
+    if (lSelection <> nil) and Succeeded(SafeArrayGetElement(lSelection, lIndex, lUnknown)) then
+    begin
+      Supports(lUnknown, IRawElementProviderSimple, Result);
+    end;
+  finally
+    if lSelection <> nil then
+    begin
+      SafeArrayDestroy(lSelection);
+    end;
+  end;
+end;
+
+// Adapters drop grid cells and list items with RemoveChildNode(..., False). A client in another apartment that still
+// holds the MSAA wrapper of such an item must not keep the removed node alive, and its calls must fail as disconnected.
+// Each case creates exactly one item provider and removes exactly that one without creating another, so the live node
+// count drops by one exactly when the removed node is destroyed. (A [weak] reference would show the same, but the RTL
+// weak-reference table it grows is reported as a leak.)
+procedure TAccessibilityMsaaTests.AdapterRemovalWithoutDisconnectCutsCrossApartmentMsaaStub(aListItem: Boolean);
+const
+  cGridRows = 50;
+var
+  lAccessible: IAccessible;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lChildCount: Integer;
+  lControlFragment: IRawElementProviderFragment;
+  lForm: TForm;
+  lGrid: TStringGrid;
+  lGridProvider: IGridProvider;
+  lHolder: TMtaAccessibleHolder;
+  lItem: IRawElementProviderSimple;
+  lListBox: TListBox;
+  lNodesBeforeRemoval: Integer;
+  lProxyResult: HRESULT;
+  lRoot: IAccessibilityProviderNode;
+  lSelectionProvider: ISelectionProvider;
+begin
+  lGrid := nil;
+  lListBox := nil;
+  lHolder := TMtaAccessibleHolder.Create;
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(100, 100, 420, 300);
+    if aListItem then
+    begin
+      lListBox := TListBox.Create(lForm);
+      lListBox.Parent := lForm;
+      lListBox.SetBounds(16, 16, 240, 110);
+      for var i := 0 to 999 do
+      begin
+        lListBox.Items.Add(Format('Item %d', [i]));
+      end;
+    end else begin
+      lGrid := TStringGrid.Create(lForm);
+      lGrid.Parent := lForm;
+      lGrid.SetBounds(8, 8, 250, 115);
+      lGrid.ColCount := 4;
+      lGrid.RowCount := cGridRows;
+      lGrid.Cells[2, cGridRows - 1] := 'Removed cell';
+    end;
+    lForm.HandleNeeded;
+    for var i := 0 to Pred(lForm.ControlCount) do
+    begin
+      (lForm.Controls[i] as TWinControl).HandleNeeded;
+    end;
+    lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lControlFragment := FirstChild(FragmentFromProvider(lRoot));
+    if aListItem then
+    begin
+      // The selection query creates only the provider of the selected item.
+      Assert.IsTrue(PatternOf(lControlFragment, UIA_SelectionPatternId, ISelectionProvider, lSelectionProvider));
+      lListBox.ItemIndex := 0;
+      lItem := SelectedItemProvider(lSelectionProvider);
+    end else begin
+      // A cell outside the viewport is created on its own by GetItem.
+      Assert.IsTrue(PatternOf(lControlFragment, UIA_GridPatternId, IGridProvider, lGridProvider));
+      Assert.AreEqual<HRESULT>(S_OK, lGridProvider.GetItem(cGridRows - 1, 2, lItem));
+      lGridProvider := nil;
+    end;
+    Assert.IsNotNull(lItem);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    lItem := nil;
+    Assert.AreEqual<HRESULT>(S_OK, lHolder.Hold(lAccessible));
+    lAccessible := nil;
+    Assert.IsTrue(lHolder.WaitUntilHeld, 'The MTA thread must unmarshal the MSAA proxy in time.');
+    Assert.AreEqual('', lHolder.Error);
+
+    lNodesBeforeRemoval := TAccessibilityProviderCoreInternals.LiveNodeCount;
+    if aListItem then
+    begin
+      // Without a selected item and scrolled far away, the next selection query prunes the item provider without a
+      // UIA disconnect and creates none.
+      lListBox.ItemIndex := -1;
+      lListBox.TopIndex := 500;
+      Assert.IsNull(SelectedItemProvider(lSelectionProvider));
+    end else begin
+      // Dropping the last row removes the cell in the next refresh without a UIA disconnect.
+      lGrid.RowCount := cGridRows - 1;
+      Assert.IsTrue(Supports(SimpleProvider(lControlFragment), IAccessibilityProviderChildAccess, lChildAccess));
+      Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildCount(lChildCount));
+    end;
+    Assert.AreEqual(lNodesBeforeRemoval - 1, TAccessibilityProviderCoreInternals.LiveNodeCount,
+      'A node removed without disconnect must be destroyed although another apartment holds its MSAA wrapper.');
+
+    Assert.IsTrue(lHolder.CallAfterRelease(lProxyResult), 'The MTA thread must finish its call in time.');
+    Assert.IsTrue((lProxyResult = RPC_E_DISCONNECTED) or (lProxyResult = CO_E_OBJNOTCONNECTED),
+      Format('Expected RPC_E_DISCONNECTED or CO_E_OBJNOTCONNECTED from the removed item proxy, got 0x%.8x.',
+        [Cardinal(lProxyResult)]));
+  finally
+    lSelectionProvider := nil;
+    lChildAccess := nil;
+    lControlFragment := nil;
+    lRoot := nil;
+    lHolder.Free;
+    lForm.Free;
+  end;
 end;
 
 initialization

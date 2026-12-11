@@ -45,13 +45,14 @@ function UiaAddNotificationHandler(const aClient, aElement, aHandler: IUnknown):
 function UiaRemoveNotificationHandler(const aClient, aElement, aHandler: IUnknown): HRESULT;
 // Brings a fixture window to the foreground of an interactive desktop. A window that a background process shows stays
 // behind the foreground window, and MSAA then treats its application as inactive. Returns True when aWindow owns the
-// foreground, or when the desktop has no foreground window at all (a disconnected desktop).
+// foreground, or when the desktop has no foreground window at all (a disconnected desktop). Activation of a window on
+// another thread completes asynchronously, so the check waits, bounded, until that thread has processed it.
 function TakeForegroundForFixture(aWindow: HWND): Boolean;
 
 implementation
 
 uses
-  System.Win.ComObj,
+  System.Diagnostics, System.Win.ComObj,
   Winapi.Messages,
   DUnitX.CommandLine.Options, DUnitX.TestFramework,
   MaxLogic.Accessibility.Diagnostics;
@@ -636,9 +637,13 @@ begin
 end;
 
 function TakeForegroundForFixture(aWindow: HWND): Boolean;
+const
+  cActivationTimeoutMs = 3000;
 var
   lForeground: HWND;
   lForegroundThread: DWORD;
+  lMessageResult: DWORD_PTR;
+  lStopwatch: TStopwatch;
   lWindowThread: DWORD;
 begin
   lForeground := GetForegroundWindow;
@@ -663,7 +668,15 @@ begin
       end;
     end;
   end;
+  // Barrier: the thread of aWindow has processed the activation messages queued before WM_NULL.
+  SendMessageTimeout(aWindow, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, cActivationTimeoutMs, @lMessageResult);
+  lStopwatch := TStopwatch.StartNew;
   Result := GetForegroundWindow = aWindow;
+  while (not Result) and (lStopwatch.ElapsedMilliseconds < cActivationTimeoutMs) do
+  begin
+    MsgWaitForMultipleObjects(0, PHandle(nil)^, False, 10, QS_ALLINPUT);
+    Result := GetForegroundWindow = aWindow;
+  end;
 end;
 
 initialization

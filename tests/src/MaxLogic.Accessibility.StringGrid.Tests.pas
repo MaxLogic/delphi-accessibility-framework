@@ -252,8 +252,8 @@ type
 implementation
 
 uses
-  System.Classes, System.Generics.Collections, System.Hash, System.IOUtils, System.JSON, System.StrUtils,
-  System.SysUtils, System.Types, System.Variants,
+  System.Classes, System.Diagnostics, System.Generics.Collections, System.Hash, System.IOUtils, System.JSON,
+  System.StrUtils, System.SysUtils, System.Types, System.Variants,
   Winapi.ActiveX, Winapi.Messages, Winapi.OleAcc, Winapi.Windows,
   Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls,
   AdvCGrid, AdvGrid, AdvObj, DBAdvGrid, DUnitX.Assert,
@@ -1347,13 +1347,49 @@ begin
   end;
 end;
 
+procedure WaitForProviderNodesReleased(aBaselineNodes: Integer; aTimeoutMs: Int64 = 2000);
+var
+  lMsg: TMsg;
+  lRemaining: Int64;
+  lSw: TStopwatch;
+  lWaitMs: DWORD;
+begin
+  lSw := TStopwatch.StartNew;
+  while True do
+  begin
+    while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+    begin
+      TranslateMessage(lMsg);
+      DispatchMessage(lMsg);
+    end;
+    if TAccessibilityProviderCoreInternals.LiveNodeCount <= aBaselineNodes then
+    begin
+      Exit;
+    end;
+    lRemaining := aTimeoutMs - lSw.ElapsedMilliseconds;
+    if lRemaining <= 0 then
+    begin
+      Exit;
+    end;
+    if lRemaining > 20 then
+    begin
+      lWaitMs := 20;
+    end else begin
+      lWaitMs := DWORD(lRemaining);
+    end;
+    MsgWaitForMultipleObjects(0, PHandle(nil)^, False, lWaitMs, QS_ALLINPUT);
+  end;
+end;
+
 procedure TStringGridAccessibilityTests.UiaRawViewContainsTheGridWindowAndItsCells;
 var
+  lBaselineNodes: Integer;
   lForm: TForm;
   lFormWindow: HWND;
   lGrid: TStringGrid;
   lGridWindow: HWND;
 begin
+  lBaselineNodes := TAccessibilityProviderCoreInternals.LiveNodeCount;
   CreateGridFixture(lForm, lGrid);
   try
     ShowFocusedGrid(lForm, lGrid);
@@ -1367,7 +1403,10 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     lForm.Free;
+    WaitForProviderNodesReleased(lBaselineNodes);
   end;
+  Assert.AreEqual(lBaselineNodes, TAccessibilityProviderCoreInternals.LiveNodeCount,
+    'Provider nodes must be released after teardown and STA message pumping.');
 end;
 
 procedure RequireMsaaName(const aAccessible: IAccessible; const aExpected: string);
@@ -1449,6 +1488,7 @@ end;
 procedure TStringGridAccessibilityTests.NestedGridPreservesUiaIdentityAndMsaaParents(aUseTabSheet: Boolean);
 var
   lAccessible: IAccessible;
+  lBaselineNodes: Integer;
   lChild: OleVariant;
   lContainerWindow: HWND;
   lForm: TForm;
@@ -1460,6 +1500,7 @@ var
   lParent: IDispatch;
   lSheet: TTabSheet;
 begin
+  lBaselineNodes := TAccessibilityProviderCoreInternals.LiveNodeCount;
   CreateGridFixture(lForm, lGrid);
   try
     lForm.Caption := 'Nested grid form';
@@ -1509,10 +1550,15 @@ begin
     end;
     lAccessible := RequireMsaaParent(lAccessible, 'Nested grid form');
     Assert.AreEqual<HRESULT>(S_FALSE, lAccessible.Get_accParent(lParent));
+    lParent := nil;
+    lAccessible := nil;
   finally
     TAccessibilityManager.Uninstall;
     lForm.Free;
+    WaitForProviderNodesReleased(lBaselineNodes);
   end;
+  Assert.AreEqual(lBaselineNodes, TAccessibilityProviderCoreInternals.LiveNodeCount,
+    'Provider nodes must be released after teardown and STA message pumping.');
 end;
 
 const
@@ -1638,6 +1684,7 @@ const
   cKeepGeometry = SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE;
 var
   lAdvGrid: TAdvStringGrid;
+  lBaselineNodes: Integer;
   lEdit: TEdit;
   lEditWindow: HWND;
   lForm: TForm;
@@ -1645,6 +1692,7 @@ var
   lGrid: TStringGrid;
   lLabel: TLabel;
 begin
+  lBaselineNodes := TAccessibilityProviderCoreInternals.LiveNodeCount;
   lForm := TForm.Create(nil);
   try
     lForm.SetBounds(ScaleValue(100), ScaleValue(100), ScaleValue(440), ScaleValue(330));
@@ -1692,7 +1740,10 @@ begin
   finally
     TAccessibilityManager.Uninstall;
     lForm.Free;
+    WaitForProviderNodesReleased(lBaselineNodes);
   end;
+  Assert.AreEqual(lBaselineNodes, TAccessibilityProviderCoreInternals.LiveNodeCount,
+    'Provider nodes must be released after teardown and STA message pumping.');
 end;
 
 type

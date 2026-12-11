@@ -3,6 +3,7 @@
 ## 2026-12-11
 
 ### Fixed
+- MSAA and UI Automation elements of closed forms and removed subtrees are now disconnected and released on teardown instead of retaining the disconnected provider tree until apartment shutdown. Detached MSAA wrappers release their provider references and return `CO_E_OBJNOTCONNECTED` with cleared outputs on subsequent calls, and exposed UIA provider subtrees now complete `UiaDisconnectProvider` cleanly during teardown.
 - MSAA hit testing and locations in DPI-unaware or system-aware applications on a scaled display (for example 200%). The framework's `IAccessible` converts the physical screen points that oleacc passes to `accHitTest` into the application's logical coordinates, and reports `accLocation` rectangles in physical coordinates. The mapping comes from the client area of the element's top-level window (`LogicalToPhysicalPointForPerMonitorDPI`). The native child window under a point is found in the application's own coordinates and returned as its window object, so no converted point is passed to oleacc's standard proxy. Per-monitor-aware applications are unchanged.
 
 ## 2026-12-10

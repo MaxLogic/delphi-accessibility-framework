@@ -43,6 +43,7 @@ type
 
   TAccessibilityMsaaInternals = record
   public
+    class function LiveWrapperCount: Integer; static;
     // Replaces the logical-to-physical conversion, so tests can emulate display scaling. Nil restores the default.
     class procedure SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion); static;
   end;
@@ -188,6 +189,10 @@ var
 begin
   try
     aWindow := 0;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     lAccess := DirectAccess;
     if (lAccess = nil) or not lAccess.TryGetNativeWindowHandle(aWindow) then
     begin
@@ -385,7 +390,13 @@ type
   end;
 
 var
+  gLiveMsaaWrapperCount: Integer;
   gLogicalToPhysicalPoint: TAccessibilityMsaaPointConversion;
+
+class function TAccessibilityMsaaInternals.LiveWrapperCount: Integer;
+begin
+  Result := AtomicCmpExchange(gLiveMsaaWrapperCount, 0, 0);
+end;
 
 class procedure TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion);
 begin
@@ -636,6 +647,7 @@ var
   lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
 begin
   inherited Create;
+  AtomicIncrement(gLiveMsaaWrapperCount);
   fProvider := aProvider;
   Supports(fProvider, IAccessibilityProviderChildAccess, fChildAccess);
   Supports(fProvider, IAccessibilityProviderDirectAccess, fDirectAccess);
@@ -656,6 +668,7 @@ begin
     lDisconnect.UnregisterMsaaWrapper(Self);
   end;
   inherited Destroy;
+  AtomicDecrement(gLiveMsaaWrapperCount);
 end;
 
 procedure TAccessibilityMsaaProvider.DetachFromDisconnectedProvider;
@@ -975,6 +988,10 @@ var
 begin
   try
     ppdispParent := nil;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if Supports(fProvider, IAccessibilityProviderNodeInternal, lNode) and
       (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
     begin
@@ -1114,6 +1131,10 @@ var
 begin
   try
     pcountChildren := 0;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     lBar := ActionBar;
     if lBar <> nil then
     begin
@@ -1187,6 +1208,10 @@ var
 begin
   ppdispChild := nil;
   try
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not TryGetChildId(varChild, lChildId) or (lChildId = CHILDID_SELF) then
     begin
       Exit(E_INVALIDARG);
@@ -1295,6 +1320,10 @@ var
 begin
   try
     pszName := '';
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if SelfChild(varChild) then
     begin
       if Supports(fProvider, IAccessibilityOnDemandName, lOnDemand) and lOnDemand.TryGetOnDemandName(lName) then
@@ -1335,6 +1364,10 @@ var
 begin
   try
     pszValue := '';
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not SelfChild(varChild) then
     begin
       if ActionBarItem(varChild) <> nil then
@@ -1390,6 +1423,10 @@ var
 begin
   try
     pvarRole := Unassigned;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if SelfChild(varChild) then
     begin
       pvarRole := RoleForControlType(ProviderIntProperty(UIA_ControlTypePropertyId, UIA_CustomControlTypeId));
@@ -1532,6 +1569,10 @@ var
 begin
   try
     pvarState := Unassigned;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not SelfChild(varChild) then
     begin
       lItem := ActionBarItem(varChild);
@@ -1642,6 +1683,10 @@ function TAccessibilityMsaaProvider.Get_accHelp(varChild: OleVariant; out pszHel
 begin
   try
     pszHelp := '';
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not SelfChild(varChild) then
     begin
       if ActionBarItem(varChild) <> nil then
@@ -1671,6 +1716,10 @@ function TAccessibilityMsaaProvider.Get_accHelpTopic(out pszHelpFile: WideString
 begin
   pszHelpFile := '';
   pidTopic := 0;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := DISP_E_MEMBERNOTFOUND;
 end;
 
@@ -1681,7 +1730,11 @@ var
 begin
   pszKeyboardShortcut := '';
   try
-    if not SelfChild(varChild) or (fProvider = nil) then
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
+    if not SelfChild(varChild) then
     begin
       Exit(DISP_E_MEMBERNOTFOUND);
     end;
@@ -1729,6 +1782,10 @@ var
 begin
   try
     pvarChild := Unassigned;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if (fProvider <> nil) and Supports(fProvider, IAccessibilityFocusedItemProvider, lFocusedItems) and
       lFocusedItems.TryGetFocusedItem(lFocusProvider, lFocusName) and (lFocusProvider <> nil) then
     begin
@@ -1789,6 +1846,10 @@ end;
 function TAccessibilityMsaaProvider.Get_accSelection(out pvarChildren: OleVariant): HResult;
 begin
   pvarChildren := Unassigned;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := DISP_E_MEMBERNOTFOUND;
 end;
 
@@ -1803,6 +1864,10 @@ var
 begin
   try
     pszDefaultAction := '';
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     lItem := ActionBarDefaultItem(varChild);
     if lItem <> nil then
     begin
@@ -1862,6 +1927,10 @@ var
   lSelectionItemProvider: ISelectionItemProvider;
 begin
   try
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not SelfChild(varChild) then
     begin
       if ActionBarItem(varChild) <> nil then
@@ -1911,6 +1980,10 @@ begin
     pyTop := 0;
     pcxWidth := 0;
     pcyHeight := 0;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if not SelfChild(varChild) then
     begin
       lItem := ActionBarItem(varChild);
@@ -2107,6 +2180,10 @@ var
 begin
   pvarEndUpAt := Unassigned;
   try
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     if TryGetChildId(varStart, lChildId) and (lChildId < CHILDID_SELF) then
     begin
       // oleacc's window object navigates its siblings, spatial directions included, through the parent client with
@@ -2242,6 +2319,10 @@ var
 begin
   try
     pvarChild := Unassigned;
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     // MSAA passes physical screen coordinates; the hit tests below work in this thread's logical coordinates.
     lPoint := Point(xLeft, yTop);
     if TryGetScreenScaleWindow(lWindow) and TryGetScreenScale(lWindow, lScale) then
@@ -2300,6 +2381,10 @@ var
   lToggleProvider: IToggleProvider;
 begin
   try
+    if fProvider = nil then
+    begin
+      Exit(CO_E_OBJNOTCONNECTED);
+    end;
     lItem := ActionBarDefaultItem(varChild);
     if lItem <> nil then
     begin
@@ -2343,35 +2428,71 @@ end;
 
 function TAccessibilityMsaaProvider.Set_accName(varChild: OleVariant; const pszName: WideString): HResult;
 begin
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := DISP_E_MEMBERNOTFOUND;
 end;
 
 function TAccessibilityMsaaProvider.Set_accValue(varChild: OleVariant; const pszValue: WideString): HResult;
 begin
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := DISP_E_MEMBERNOTFOUND;
 end;
 
 function TAccessibilityMsaaProvider.GetIDsOfNames(const IID: TGUID; Names: Pointer; NameCount: Integer;
   LocaleID: Integer; DispIDs: Pointer): HRESULT;
 begin
+  if (DispIDs <> nil) and (NameCount > 0) then
+  begin
+    FillChar(DispIDs^, NameCount * SizeOf(TDispID), 0);
+  end;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := E_NOTIMPL;
 end;
 
 function TAccessibilityMsaaProvider.GetTypeInfo(Index: Integer; LocaleID: Integer; out TypeInfo): HRESULT;
 begin
   Pointer(TypeInfo) := nil;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := E_NOTIMPL;
 end;
 
 function TAccessibilityMsaaProvider.GetTypeInfoCount(out Count: Integer): HRESULT;
 begin
   Count := 0;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := S_OK;
 end;
 
 function TAccessibilityMsaaProvider.Invoke(DispID: Integer; const IID: TGUID; LocaleID: Integer; Flags: Word;
   var Params; VarResult: Pointer; ExcepInfo: Pointer; ArgErr: Pointer): HRESULT;
 begin
+  if VarResult <> nil then
+  begin
+    VariantInit(POleVariant(VarResult)^);
+  end;
+  if ArgErr <> nil then
+  begin
+    PUInt(ArgErr)^ := 0;
+  end;
+  if fProvider = nil then
+  begin
+    Exit(CO_E_OBJNOTCONNECTED);
+  end;
   Result := DISP_E_MEMBERNOTFOUND;
 end;
 

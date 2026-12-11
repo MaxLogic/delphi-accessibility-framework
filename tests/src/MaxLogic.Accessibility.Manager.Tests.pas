@@ -4897,7 +4897,7 @@ procedure AssertMsaaAccessibleDisconnected(const aAccessible: IAccessible);
 var
   lName: WideString;
 begin
-  Assert.AreEqual(S_FALSE, aAccessible.Get_accName(CHILDID_SELF, lName));
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accName(CHILDID_SELF, lName));
   Assert.AreEqual('', string(lName));
 end;
 
@@ -8042,7 +8042,7 @@ begin
     Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accRole(4, lRole));
 
     TAccessibilityManager.Uninstall;
-    Assert.AreEqual<HRESULT>(E_INVALIDARG, lAccessible.Get_accName(2, lName),
+    Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lAccessible.Get_accName(2, lName),
       'A retained MSAA object must lose access to the VCL items at uninstall.');
   finally
     lForm.Free;
@@ -10004,7 +10004,7 @@ begin
     TAccessibilityManager.Uninstall;
     Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lGridFragment.Get_FragmentRoot(lRoot));
     Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lItem.Get_FragmentRoot(lRoot));
-    Assert.AreEqual(E_FAIL, lOleWindow.GetWindow(lHwnd));
+    Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lOleWindow.GetWindow(lHwnd));
     Assert.AreEqual<HWND>(0, lHwnd);
   finally
     ResetManager;

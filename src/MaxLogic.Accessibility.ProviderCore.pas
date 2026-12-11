@@ -178,6 +178,7 @@ type
       const aRemovalFlags: TArray<Boolean>; aDisconnect: Boolean);
     function FragmentRootNode: TAccessibilityProviderNode;
     function FragmentRootNodeCachedOrComputed: TAccessibilityProviderNode;
+    function HasExposedUiaAncestor: Boolean;
     procedure MarkDisconnectedRecursive(aParentExposedToUia: Boolean = False);
     procedure NotifyDisconnectedRecursive(var aFirstException: TObject);
     procedure RegisterMsaaWrapper(aWrapper: TInterfacedObject);
@@ -329,6 +330,12 @@ type
       out aResult: LRESULT): Boolean; static;
   end;
 
+  TAccessibilityProviderCoreInternals = record
+  public
+    class function LiveNodeCount: Integer; static;
+    class procedure SetDefaultUiaApiOverride(const aApi: IAccessibilityUiaApi); static;
+  end;
+
 procedure LogProviderBoundaryException(const aProvider: IRawElementProviderSimple;
   const aBoundary: string; aError: TObject);
 
@@ -370,6 +377,8 @@ type
 
 var
   gDefaultUiaApi: IAccessibilityUiaApi;
+  gDefaultUiaApiOverride: IAccessibilityUiaApi;
+  gLiveProviderNodeCount: Integer;
 
 threadvar
   gEventBatchClientsAreListening: Boolean;
@@ -437,12 +446,27 @@ end;
 
 function DefaultUiaApi: IAccessibilityUiaApi;
 begin
+  if gDefaultUiaApiOverride <> nil then
+  begin
+    Exit(gDefaultUiaApiOverride);
+  end;
+
   if gDefaultUiaApi = nil then
   begin
     gDefaultUiaApi := TAccessibilityUiaApi.Create;
   end;
 
   Result := gDefaultUiaApi;
+end;
+
+class function TAccessibilityProviderCoreInternals.LiveNodeCount: Integer;
+begin
+  Result := AtomicCmpExchange(gLiveProviderNodeCount, 0, 0);
+end;
+
+class procedure TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(const aApi: IAccessibilityUiaApi);
+begin
+  gDefaultUiaApiOverride := aApi;
 end;
 
 function ResolveApi(const aApi: IAccessibilityUiaApi): IAccessibilityUiaApi;
@@ -659,6 +683,7 @@ constructor TAccessibilityProviderNode.CreateNode(const aRuntimeId: array of Int
   const aApi: IAccessibilityUiaApi; aOwner: TComponent);
 begin
   inherited Create;
+  AtomicIncrement(gLiveProviderNodeCount);
   if Length(aRuntimeId) = 0 then
   begin
     raise EArgumentException.Create('Runtime ID must not be empty.');
@@ -688,6 +713,7 @@ begin
   fProperties.Free;
   fChildren.Free;
   inherited Destroy;
+  AtomicDecrement(gLiveProviderNodeCount);
 end;
 
 function TAccessibilityProviderNode.DirectChildAt(aIndex: Integer; out aProvider: IRawElementProviderSimple):
@@ -1034,7 +1060,7 @@ begin
   end;
 
   lFirstException := nil;
-  MarkDisconnectedRecursive;
+  MarkDisconnectedRecursive(HasExposedUiaAncestor);
   try
     NotifyDisconnectedRecursive(lFirstException);
     RaiseCapturedException(lFirstException);
@@ -1678,6 +1704,22 @@ begin
   end;
 end;
 
+function TAccessibilityProviderNode.HasExposedUiaAncestor: Boolean;
+var
+  lAncestor: TAccessibilityProviderNode;
+begin
+  lAncestor := fParent;
+  while lAncestor <> nil do
+  begin
+    if lAncestor.fExposedToUia then
+    begin
+      Exit(True);
+    end;
+    lAncestor := lAncestor.fParent;
+  end;
+  Result := False;
+end;
+
 procedure TAccessibilityProviderNode.FinalizeRemovedChildren(
   aChildren: TList<IAccessibilityProviderNode>; const aRemovalFlags: TArray<Boolean>;
   aDisconnect: Boolean);
@@ -1685,14 +1727,16 @@ var
   i: Integer;
   lChild: IAccessibilityProviderNode;
   lFirstException: TObject;
+  lParentExposedToUia: Boolean;
 begin
   if aDisconnect then
   begin
+    lParentExposedToUia := fExposedToUia or HasExposedUiaAncestor;
     for i := 0 to Pred(aChildren.Count) do
     begin
       if aRemovalFlags[i] then
       begin
-        FromNode(aChildren[i]).MarkDisconnectedRecursive;
+        FromNode(aChildren[i]).MarkDisconnectedRecursive(lParentExposedToUia);
       end;
     end;
 
@@ -1916,6 +1960,10 @@ begin
     Exit;
   end;
 
+  if aDisconnect and (fExposedToUia or HasExposedUiaAncestor) then
+  begin
+    lChild.fExposedToUia := True;
+  end;
   fChildren.Delete(lIndex);
   fChildrenPreparedForNavigation := False;
   lChild.fParent := nil;

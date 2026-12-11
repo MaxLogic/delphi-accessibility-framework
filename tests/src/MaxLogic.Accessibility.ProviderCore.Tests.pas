@@ -59,6 +59,12 @@ type
     [Category('A11Y242')]
     procedure DisconnectAllowsUiaDisconnectQueriesThenReturnsUnavailable;
     [Test]
+    [Category('A11Y242')]
+    procedure DefaultApiDisconnectsExposedSubtreeNodesOnTeardown;
+    [Test]
+    [Category('A11Y242')]
+    procedure RemovingSubtreeFromExposedLiveAncestorDisconnectsDescendants;
+    [Test]
     [Category('ProviderThreading')]
     procedure PublishedHostProviderLookupDoesNotReenterWmGetObject;
     [Test]
@@ -772,11 +778,21 @@ end;
 type
   TDisconnectQueryProbeApi = class(TTestUiaApi, IAccessibilityUiaApi)
   public
-    OptionsHrDuringDisconnect: HRESULT;
-    RuntimeIdHrDuringDisconnect: HRESULT;
-    FragmentRootHrDuringDisconnect: HRESULT;
+    fOptionsHrDuringDisconnect: HRESULT;
+    fRuntimeIdHrDuringDisconnect: HRESULT;
+    fFragmentRootHrDuringDisconnect: HRESULT;
     function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT; reintroduce;
   end;
+
+  TDefaultApiSubtreeProbeRoot = class(TAccessibilityProviderRoot)
+  public
+    procedure RemoveChildWithDisconnect(const aChild: IAccessibilityProviderNode);
+  end;
+
+procedure TDefaultApiSubtreeProbeRoot.RemoveChildWithDisconnect(const aChild: IAccessibilityProviderNode);
+begin
+  RemoveChildNode(aChild, True);
+end;
 
 function TDisconnectQueryProbeApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
 var
@@ -785,16 +801,16 @@ var
   lRoot: IRawElementProviderFragmentRoot;
   lRuntimeId: PSafeArray;
 begin
-  OptionsHrDuringDisconnect := aProvider.Get_ProviderOptions(lOptions);
+  fOptionsHrDuringDisconnect := aProvider.Get_ProviderOptions(lOptions);
   if Supports(aProvider, IRawElementProviderFragment, lFragment) then
   begin
     lRuntimeId := nil;
-    RuntimeIdHrDuringDisconnect := lFragment.GetRuntimeId(lRuntimeId);
+    fRuntimeIdHrDuringDisconnect := lFragment.GetRuntimeId(lRuntimeId);
     if lRuntimeId <> nil then
     begin
       SafeArrayDestroy(lRuntimeId);
     end;
-    FragmentRootHrDuringDisconnect := lFragment.Get_FragmentRoot(lRoot);
+    fFragmentRootHrDuringDisconnect := lFragment.Get_FragmentRoot(lRoot);
     lRoot := nil;
   end;
   Result := inherited DisconnectProvider(aProvider);
@@ -815,11 +831,11 @@ begin
   lProvider := TAccessibilityProviderFactory.CreateRoot([777], 0, lApi, nil);
   lProvider.Disconnect;
 
-  Assert.AreEqual<HRESULT>(S_OK, lProbe.OptionsHrDuringDisconnect,
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.fOptionsHrDuringDisconnect,
     'Get_ProviderOptions must succeed while UIA disconnects the provider.');
-  Assert.AreEqual<HRESULT>(S_OK, lProbe.RuntimeIdHrDuringDisconnect,
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.fRuntimeIdHrDuringDisconnect,
     'GetRuntimeId must succeed while UIA disconnects the provider.');
-  Assert.AreEqual<HRESULT>(S_OK, lProbe.FragmentRootHrDuringDisconnect,
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.fFragmentRootHrDuringDisconnect,
     'Get_FragmentRoot must succeed while UIA disconnects the provider.');
 
   Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lProvider.RawElementProvider.Get_ProviderOptions(lOptions));
@@ -827,6 +843,101 @@ begin
   lRuntimeId := nil;
   Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lFragment.GetRuntimeId(lRuntimeId));
   Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lFragment.Get_FragmentRoot(lRoot));
+end;
+
+procedure TProviderCoreTests.DefaultApiDisconnectsExposedSubtreeNodesOnTeardown;
+var
+  lApi: ITestUiaApi;
+  lChild: IAccessibilityProviderNode;
+  lGrandchild: IAccessibilityProviderNode;
+  lGetObjectResult: LRESULT;
+  lRoot: IAccessibilityProviderNode;
+begin
+  lApi := TTestUiaApi.Create;
+  TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(lApi as IAccessibilityUiaApi);
+  try
+    // Unexposed fApi = nil subtree must skip DisconnectProvider calls.
+    lRoot := TDefaultApiSubtreeProbeRoot.CreateNode([780], HWND(42), nil, nil);
+    lChild := TAccessibilityProviderFactory.CreateFragment([781], nil, nil);
+    lGrandchild := TAccessibilityProviderFactory.CreateFragment([782], nil, nil);
+    lRoot.AddChild(lChild);
+    lChild.AddChild(lGrandchild);
+    lRoot.Disconnect;
+    Assert.AreEqual(0, lApi.DisconnectCalls,
+      'Unexposed default-API nodes must not invoke DisconnectProvider on teardown.');
+
+    // Exposed via WM_GETOBJECT (aApi = nil, fApi = nil) must disconnect every node in the subtree.
+    lRoot := TDefaultApiSubtreeProbeRoot.CreateNode([783], HWND(42), nil, nil);
+    lChild := TAccessibilityProviderFactory.CreateFragment([784], nil, nil);
+    lGrandchild := TAccessibilityProviderFactory.CreateFragment([785], nil, nil);
+    lRoot.AddChild(lChild);
+    lChild.AddChild(lGrandchild);
+    Assert.IsTrue(TAccessibilityProviderWindowMessages.TryHandleGetObject(HWND(42), 0, LPARAM(UiaRootObjectId),
+      lRoot.RawElementProvider, nil, lGetObjectResult));
+    lRoot.Disconnect;
+    Assert.AreEqual(3, lApi.DisconnectCalls,
+      'Default-API root exposed via WM_GETOBJECT must disconnect root, child, and grandchild.');
+
+    // Exposed via RaiseAutomationEvent (aApi = nil, fApi = nil) must disconnect every node in the subtree.
+    lApi.SetClientsAreListening(True);
+    lRoot := TDefaultApiSubtreeProbeRoot.CreateNode([786], HWND(42), nil, nil);
+    lChild := TAccessibilityProviderFactory.CreateFragment([787], nil, nil);
+    lRoot.AddChild(lChild);
+    Assert.IsTrue(TAccessibilityProviderEvents.RaiseAutomationEvent(lRoot.RawElementProvider,
+      UIA_Invoke_InvokedEventId, nil));
+    lRoot.Disconnect;
+    Assert.AreEqual(5, lApi.DisconnectCalls,
+      'Default-API root exposed via an event method must disconnect root and child.');
+  finally
+    TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(nil);
+  end;
+end;
+
+procedure TProviderCoreTests.RemovingSubtreeFromExposedLiveAncestorDisconnectsDescendants;
+var
+  lApi: ITestUiaApi;
+  lChild: IAccessibilityProviderNode;
+  lGrandchild: IAccessibilityProviderNode;
+  lGetObjectResult: LRESULT;
+  lRoot: IAccessibilityProviderNode;
+  lRootObject: TDefaultApiSubtreeProbeRoot;
+  lSibling: IAccessibilityProviderNode;
+begin
+  lApi := TTestUiaApi.Create;
+  TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(lApi as IAccessibilityUiaApi);
+  try
+    lRootObject := TDefaultApiSubtreeProbeRoot.CreateNode([790], HWND(42), nil, nil);
+    lRoot := lRootObject;
+    lChild := TAccessibilityProviderFactory.CreateFragment([791], nil, nil);
+    lGrandchild := TAccessibilityProviderFactory.CreateFragment([792], nil, nil);
+    lSibling := TAccessibilityProviderFactory.CreateFragment([793], nil, nil);
+    lRoot.AddChild(lChild);
+    lChild.AddChild(lGrandchild);
+    lRoot.AddChild(lSibling);
+
+    Assert.IsTrue(TAccessibilityProviderWindowMessages.TryHandleGetObject(HWND(42), 0, LPARAM(UiaRootObjectId),
+      lRoot.RawElementProvider, nil, lGetObjectResult));
+
+    lRootObject.RemoveChildWithDisconnect(lChild);
+    Assert.AreEqual(2, lApi.DisconnectCalls,
+      'Removing a subtree with aDisconnect=True from a live exposed ancestor must disconnect child and grandchild.');
+    Assert.IsTrue(lChild.IsDisconnected);
+    Assert.IsTrue(lGrandchild.IsDisconnected);
+    Assert.IsFalse(lRoot.IsDisconnected);
+
+    lSibling.Disconnect;
+    Assert.AreEqual(3, lApi.DisconnectCalls,
+      'Directly disconnecting a child attached to a live exposed ancestor must disconnect it.');
+    Assert.IsTrue(lSibling.IsDisconnected);
+    Assert.IsFalse(lRoot.IsDisconnected);
+
+    lRoot.Disconnect;
+    Assert.AreEqual(4, lApi.DisconnectCalls,
+      'Disconnecting the live root afterward must disconnect the root itself.');
+    Assert.IsTrue(lRoot.IsDisconnected);
+  finally
+    TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(nil);
+  end;
 end;
 
 procedure TProviderCoreTests.DisconnectedProvidersReturnElementUnavailable;

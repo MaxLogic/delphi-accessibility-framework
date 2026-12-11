@@ -1221,7 +1221,12 @@ begin
     Assert.AreEqual(S_OK, lResult);
     Assert.AreEqual(0, lProbe.ClickCount, 'A target that becomes unavailable must receive no queued click.');
     Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lInvoke.Invoke);
-    Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    if aChange = 'disable' then
+    begin
+      Assert.AreEqual(DISP_E_MEMBERNOTFOUND, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    end else begin
+      Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lAccessible.accDoDefaultAction(CHILDID_SELF));
+    end;
     if (aChange = 'disable') and (lButton <> nil) then
     begin
       lButton.Enabled := True;
@@ -2537,6 +2542,7 @@ var
   lManager: TActionManager;
   lMenu: TActionClientItem;
   lMenuAccessible: IAccessible;
+  lFocus: OleVariant;
   lPopup: TMsaaFocusPopup;
   lPopupAccessible: IAccessible;
 begin
@@ -2630,8 +2636,14 @@ begin
     CheckMsaaFocus(lPopupAccessible, lPopup.Handle, 'Action popup after deselection');
 
     TAccessibilityManager.Uninstall;
-    CheckMsaaFocus(lPopupAccessible, 0, 'Disconnected retained action popup');
-    CheckMsaaFocus(lMenuAccessible, 0, 'Disconnected retained action main menu');
+    lFocus := 1;
+    Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lPopupAccessible.Get_accFocus(lFocus),
+      'Disconnected retained action popup must return CO_E_OBJNOTCONNECTED.');
+    Assert.IsTrue(VarIsEmpty(lFocus));
+    lFocus := 1;
+    Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lMenuAccessible.Get_accFocus(lFocus),
+      'Disconnected retained action main menu must return CO_E_OBJNOTCONNECTED.');
+    Assert.IsTrue(VarIsEmpty(lFocus));
   finally
     TAccessibilityManager.Uninstall;
     if lBar <> nil then
@@ -2706,6 +2718,7 @@ procedure CheckStandaloneMsaaFocus(const aProvider: IAccessibilityProviderNode; 
   const aContext: string);
 var
   lAccessible: IAccessible;
+  lFocus: OleVariant;
 begin
   lAccessible := TAccessibilityMsaaBridge.CreateAccessible(aProvider.RawElementProvider);
   CheckMsaaFocus(lAccessible, aWindow, aContext + ' before logical focus');
@@ -2714,7 +2727,10 @@ begin
   aProvider.SetProperty(UIA_HasKeyboardFocusPropertyId, False);
   CheckMsaaFocus(lAccessible, aWindow, aContext + ' after logical focus');
   aProvider.Disconnect;
-  CheckMsaaFocus(lAccessible, 0, aContext + ' after disconnect');
+  lFocus := 1;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lAccessible.Get_accFocus(lFocus),
+    aContext + ' after disconnect must return CO_E_OBJNOTCONNECTED.');
+  Assert.IsTrue(VarIsEmpty(lFocus), aContext + ' after disconnect must clear focus output.');
 end;
 
 procedure TAccessibilityMsaaTests.MsaaFocusAgreesWithStateAcrossFrameworkObjects(const aScenario: string);
@@ -3867,41 +3883,188 @@ begin
   end;
 end;
 
+type
+  TMsaaHostedDisconnectProbeNode = class(TAccessibilityHostedFragmentRoot)
+  public
+    class function CreateProbe(aHwnd: HWND): IAccessibilityProviderNode; static;
+    function ElementProviderFromPoint(aX: Double; aY: Double; out aRetVal: IRawElementProviderFragment):
+      HResult; override; stdcall;
+    function GetFocus(out aRetVal: IRawElementProviderFragment): HResult; override; stdcall;
+  end;
+
+class function TMsaaHostedDisconnectProbeNode.CreateProbe(aHwnd: HWND): IAccessibilityProviderNode;
+begin
+  Result := TMsaaHostedDisconnectProbeNode.CreateNode([9991], aHwnd, nil, nil);
+end;
+
+function TMsaaHostedDisconnectProbeNode.ElementProviderFromPoint(aX: Double; aY: Double;
+  out aRetVal: IRawElementProviderFragment): HResult;
+begin
+  aRetVal := nil;
+  Result := S_OK;
+end;
+
+function TMsaaHostedDisconnectProbeNode.GetFocus(out aRetVal: IRawElementProviderFragment): HResult;
+begin
+  aRetVal := nil;
+  Result := S_OK;
+end;
+
+procedure AssertDetachedMsaaWrapperReturnsNotConnected(const aAccessible: IAccessible);
+var
+  lChildCount: Integer;
+  lDispatch: IDispatch;
+  lDispId: TDispID;
+  lDispParams: TDispParams;
+  lHeight: Integer;
+  lLeft: Integer;
+  lName: WideString;
+  lOleWindow: IOleWindow;
+  lRole: OleVariant;
+  lState: OleVariant;
+  lTop: Integer;
+  lTopicId: Integer;
+  lTypeInfo: ITypeInfo;
+  lTypeInfoCount: Integer;
+  lVarResult: OleVariant;
+  lWidth: Integer;
+  lWindow: HWND;
+begin
+  lDispatch := aAccessible as IDispatch;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accParent(lDispatch));
+  Assert.IsNull(lDispatch);
+  lChildCount := 99;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accChildCount(lChildCount));
+  Assert.AreEqual(0, lChildCount);
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accChild(1, lDispatch));
+  Assert.IsNull(lDispatch);
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accName(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accValue(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accDescription(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  lRole := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accRole(CHILDID_SELF, lRole));
+  Assert.IsTrue(VarIsEmpty(lRole));
+  lState := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accState(CHILDID_SELF, lState));
+  Assert.IsTrue(VarIsEmpty(lState));
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accHelp(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  lName := 'stale';
+  lTopicId := 7;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accHelpTopic(lName, CHILDID_SELF, lTopicId));
+  Assert.AreEqual('', string(lName));
+  Assert.AreEqual(0, lTopicId);
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accKeyboardShortcut(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  lRole := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accFocus(lRole));
+  Assert.IsTrue(VarIsEmpty(lRole));
+  lRole := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accSelection(lRole));
+  Assert.IsTrue(VarIsEmpty(lRole));
+  lName := 'stale';
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Get_accDefaultAction(CHILDID_SELF, lName));
+  Assert.AreEqual('', string(lName));
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.accSelect(SELFLAG_TAKEFOCUS, CHILDID_SELF));
+  lLeft := 1;
+  lTop := 2;
+  lWidth := 3;
+  lHeight := 4;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.accLocation(lLeft, lTop, lWidth, lHeight, CHILDID_SELF));
+  Assert.AreEqual(0, lLeft);
+  Assert.AreEqual(0, lTop);
+  Assert.AreEqual(0, lWidth);
+  Assert.AreEqual(0, lHeight);
+  lRole := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.accNavigate(NAVDIR_FIRSTCHILD, CHILDID_SELF, lRole));
+  Assert.IsTrue(VarIsEmpty(lRole));
+  lRole := 42;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.accHitTest(10, 10, lRole));
+  Assert.IsTrue(VarIsEmpty(lRole));
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.accDoDefaultAction(CHILDID_SELF));
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Set_accName(CHILDID_SELF, 'x'));
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.Set_accValue(CHILDID_SELF, 'x'));
+
+  lDispId := 99;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.GetIDsOfNames(GUID_NULL, nil, 1, 0, @lDispId));
+  Assert.AreEqual(0, lDispId);
+  lTypeInfo := nil;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.GetTypeInfo(0, 0, lTypeInfo));
+  Assert.IsNull(lTypeInfo);
+  lTypeInfoCount := 99;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, aAccessible.GetTypeInfoCount(lTypeInfoCount));
+  Assert.AreEqual(0, lTypeInfoCount);
+  lDispParams := Default(TDispParams);
+  lVarResult := 99;
+  Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED,
+    aAccessible.Invoke(0, GUID_NULL, 0, DISPATCH_METHOD, lDispParams, @lVarResult, nil, nil));
+  Assert.IsTrue(VarIsEmpty(lVarResult));
+
+  if Supports(aAccessible, IOleWindow, lOleWindow) then
+  begin
+    lWindow := HWND(1234);
+    Assert.AreEqual<HRESULT>(CO_E_OBJNOTCONNECTED, lOleWindow.GetWindow(lWindow));
+    Assert.AreEqual<HWND>(0, lWindow);
+  end;
+end;
+
 procedure TAccessibilityMsaaTests.ProviderDisconnectDetachesInApartmentMsaaWrapper;
 var
   lChildAccessible: IAccessible;
-  lChildCount: Integer;
   lChildDestroyed: Boolean;
   lChildNode: IAccessibilityProviderNode;
+  lHostedAccessible: IAccessible;
+  lHostedNode: IAccessibilityProviderNode;
+  lOleWindow: IOleWindow;
   lRawChild: IRawElementProviderSimple;
+  lRawHosted: IRawElementProviderSimple;
   lRawRoot: IRawElementProviderSimple;
   lRootAccessible: IAccessible;
   lRootDestroyed: Boolean;
   lRootNode: IAccessibilityProviderNode;
+  lWindow: HWND;
 begin
   lRootDestroyed := False;
   lChildDestroyed := False;
   lRootNode := TMsaaDisconnectProbeNode.CreateProbe(@lRootDestroyed);
   lChildNode := TMsaaDisconnectProbeNode.CreateProbe(@lChildDestroyed);
   lRootNode.AddChild(lChildNode);
+  lHostedNode := TMsaaHostedDisconnectProbeNode.CreateProbe(HWND(12345));
   lRawRoot := lRootNode.RawElementProvider;
   lRawChild := lChildNode.RawElementProvider;
+  lRawHosted := lHostedNode.RawElementProvider;
   lRootAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawRoot);
   lChildAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
+  lHostedAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawHosted);
+  Assert.IsTrue(Supports(lHostedAccessible, IOleWindow, lOleWindow));
+  Assert.AreEqual<HRESULT>(S_OK, lOleWindow.GetWindow(lWindow));
+  Assert.AreEqual<HWND>(HWND(12345), lWindow);
+  lOleWindow := nil;
   lRawRoot := nil;
   lRawChild := nil;
+  lRawHosted := nil;
   lChildNode := nil;
 
   lRootNode.Disconnect;
   lRootNode := nil;
+  lHostedNode.Disconnect;
+  lHostedNode := nil;
   Assert.IsTrue(lRootDestroyed,
     'Disconnecting a root must detach its in-apartment MSAA wrapper and release the root node.');
   Assert.IsTrue(lChildDestroyed,
     'Disconnecting a root must detach descendant in-apartment MSAA wrappers and release child nodes.');
-  Assert.AreEqual<HRESULT>(S_OK, lRootAccessible.Get_accChildCount(lChildCount));
-  Assert.AreEqual(0, lChildCount);
-  Assert.AreEqual<HRESULT>(S_OK, lChildAccessible.Get_accChildCount(lChildCount));
-  Assert.AreEqual(0, lChildCount);
+  AssertDetachedMsaaWrapperReturnsNotConnected(lRootAccessible);
+  AssertDetachedMsaaWrapperReturnsNotConnected(lChildAccessible);
+  AssertDetachedMsaaWrapperReturnsNotConnected(lHostedAccessible);
+  lHostedAccessible := nil;
   lChildAccessible := nil;
   lRootAccessible := nil;
 end;
@@ -3909,7 +4072,6 @@ end;
 procedure TAccessibilityMsaaTests.DetachFromParentWithoutDisconnectDetachesMsaaWrapper;
 var
   lChildAccessible: IAccessible;
-  lChildCount: Integer;
   lChildDestroyed: Boolean;
   lChildNode: IAccessibilityProviderNode;
   lRawChild: IRawElementProviderSimple;
@@ -3931,8 +4093,7 @@ begin
   lChildNode := nil;
   Assert.IsTrue(lChildDestroyed,
     'Removing a child without UIA disconnect must still detach its MSAA wrapper and release the node.');
-  Assert.AreEqual<HRESULT>(S_OK, lChildAccessible.Get_accChildCount(lChildCount));
-  Assert.AreEqual(0, lChildCount);
+  AssertDetachedMsaaWrapperReturnsNotConnected(lChildAccessible);
   lChildAccessible := nil;
   lRootNode.Disconnect;
   lRootNode := nil;

@@ -215,7 +215,7 @@ begin
 
     lRoot := nil;
     lGrid.Free;
-    Check((lAccessible.Get_accValue(CHILDID_SELF, lText) = S_FALSE) and (lText = ''),
+    Check((lAccessible.Get_accValue(CHILDID_SELF, lText) = CO_E_OBJNOTCONNECTED) and (lText = ''),
       'Reading retained MSAA Value touched the destroyed grid.');
   finally
     lRoot := nil;

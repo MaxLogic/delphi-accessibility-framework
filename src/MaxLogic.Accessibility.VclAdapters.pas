@@ -248,7 +248,7 @@ implementation
 uses
   System.Actions, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils,
   System.TypInfo, System.Variants,
-  Winapi.CommCtrl, Winapi.Messages,
+  Winapi.CommCtrl, Winapi.Messages, Winapi.RichEdit,
   Vcl.ActnList, Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.Text;
 
@@ -264,6 +264,7 @@ type
   TAccessibilityVclControlAccess = class(TControl);
   TAccessibilityVclLabelAccess = class(TCustomLabel);
   TAccessibilityVclStaticTextAccess = class(TCustomStaticText);
+  TAccessibilityVclWinControlAccess = class(TWinControl);
   TAccessibilityListBoxAccess = class(TCustomListBox);
   TAccessibilityDrawGridAccess = class(TDrawGrid);
 
@@ -1503,10 +1504,64 @@ begin
   Result := TAccessibilityText.Clean(lLineBuffer);
 end;
 
+function MemoHostsRichEdit(aMemo: TCustomMemo): Boolean;
+const
+  cRichEditClassNames: array[0..4] of string = (RICHEDIT_CLASS10A, RICHEDIT_CLASSA, RICHEDIT_CLASSW, MSFTEDIT_CLASS,
+    'RichEdit60W');
+  cSystemEditClassName = 'Edit';
+var
+  lClassBuffer: array[0..63] of Char;
+  lClassInfo: TWndClass;
+  lClassLength: UINT;
+  lClassName: string;
+  lDefWndProc: Pointer;
+  lRichEditClassName: string;
+begin
+  if aMemo is TCustomRichEdit then
+  begin
+    Exit(True);
+  end;
+  if (aMemo = nil) or not aMemo.HandleAllocated then
+  begin
+    Exit(False);
+  end;
+
+  // A window created from a rich edit class reports that class. A VCL memo over the system edit reports Edit.
+  lClassLength := RealGetWindowClass(aMemo.Handle, lClassBuffer, Length(lClassBuffer));
+  SetString(lClassName, lClassBuffer, lClassLength);
+  if SameText(lClassName, cSystemEditClassName) then
+  begin
+    Exit(False);
+  end;
+  for lRichEditClassName in cRichEditClassNames do
+  begin
+    if SameText(lClassName, lRichEditClassName) then
+    begin
+      Exit(True);
+    end;
+  end;
+
+  // VCL registers its own class name over the subclassed one (CreateSubClass) and keeps that class's window
+  // procedure as DefWndProc, so a rich edit base class shows as the procedure of a registered rich edit class.
+  lDefWndProc := TAccessibilityVclWinControlAccess(aMemo).DefWndProc;
+  if lDefWndProc <> nil then
+  begin
+    for lRichEditClassName in cRichEditClassNames do
+    begin
+      if GetClassInfo(HInstance, PChar(lRichEditClassName), lClassInfo) and (lClassInfo.lpfnWndProc = lDefWndProc) then
+      begin
+        Exit(True);
+      end;
+    end;
+  end;
+  Result := False;
+end;
+
 function MemoLineIndexAtPoint(aMemo: TCustomMemo; const aClientPoint: TPoint): Integer;
 var
   lCharIndex: LRESULT;
   lCharIndexParam: WPARAM;
+  lPoint: TPointL;
   lRawCharIndex: Int64;
   lSignedCharIndex: Int64;
 begin
@@ -1516,16 +1571,31 @@ begin
     Exit;
   end;
 
-  lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, MakeLong(aClientPoint.X, aClientPoint.Y));
-  if lCharIndex < 0 then
+  if MemoHostsRichEdit(aMemo) then
   begin
-    Exit;
-  end;
+    // Rich edit reads lParam as a POINTL pointer and returns the whole character index, which
+    // EM_EXLINEFROMCHAR takes in lParam (EM_LINEFROMCHAR stops at 64K characters on rich edit).
+    lPoint.x := aClientPoint.X;
+    lPoint.y := aClientPoint.Y;
+    lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, LPARAM(@lPoint));
+    if lCharIndex < 0 then
+    begin
+      Exit;
+    end;
 
-  lSignedCharIndex := Int64(lCharIndex); //PALOFF WARN63 explicit WPARAM sign normalization
-  lRawCharIndex := lSignedCharIndex and $00000000FFFFFFFF;
-  lCharIndexParam := WPARAM(lRawCharIndex and $FFFF); //PALOFF explicit reviewed Win32 word packing
-  Result := aMemo.Perform(EM_LINEFROMCHAR, lCharIndexParam, 0);
+    Result := aMemo.Perform(EM_EXLINEFROMCHAR, 0, lCharIndex);
+  end else begin
+    lCharIndex := aMemo.Perform(EM_CHARFROMPOS, 0, MakeLong(aClientPoint.X, aClientPoint.Y));
+    if lCharIndex < 0 then
+    begin
+      Exit;
+    end;
+
+    lSignedCharIndex := Int64(lCharIndex); //PALOFF WARN63 explicit WPARAM sign normalization
+    lRawCharIndex := lSignedCharIndex and $00000000FFFFFFFF;
+    lCharIndexParam := WPARAM(lRawCharIndex and $FFFF); //PALOFF explicit reviewed Win32 word packing
+    Result := aMemo.Perform(EM_LINEFROMCHAR, lCharIndexParam, 0);
+  end;
   if Result < 0 then
   begin
     Result := -1;
@@ -1536,6 +1606,7 @@ function MemoLineBounds(aMemo: TCustomMemo; aLine: Integer; out aRect: TRect): B
 var
   lCharIndex: LRESULT;
   lLinePoint: TPoint;
+  lRichEditPoint: TPointL;
 begin
   aRect := TRect.Empty;
   Result := False;
@@ -1550,7 +1621,15 @@ begin
     Exit;
   end;
 
-  lLinePoint := PointFromMessageResult(aMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
+  if MemoHostsRichEdit(aMemo) then
+  begin
+    // Rich edit writes the position into the POINTL that wParam points to.
+    lRichEditPoint := Default(TPointL);
+    aMemo.Perform(EM_POSFROMCHAR, WPARAM(@lRichEditPoint), lCharIndex);
+    lLinePoint := Point(lRichEditPoint.x, lRichEditPoint.y);
+  end else begin
+    lLinePoint := PointFromMessageResult(aMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
+  end;
   aRect := Rect(0, lLinePoint.Y, aMemo.ClientWidth, lLinePoint.Y + TextLineHeight(aMemo));
   Result := (aRect.Width > 0) and (aRect.Height > 0);
 end;
@@ -5262,7 +5341,7 @@ begin
     Exit;
   end;
 
-  lFirstVisibleLineResult := SendMessage(fMemo.Handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+  lFirstVisibleLineResult := fMemo.Perform(EM_GETFIRSTVISIBLELINE, 0, 0);
   Result := (fPreparedHandle = fMemo.Handle) and (fPreparedClientWidth = fMemo.ClientWidth) and
     (fPreparedClientHeight = fMemo.ClientHeight) and
     (fPreparedLineCount = MemoLineCount(fMemo)) and
@@ -5498,7 +5577,7 @@ begin
 
   lLastLine := Pred(aLineCount);
   lLineHeight := TextLineHeight(fMemo);
-  lFirstVisibleLineResult := SendMessage(fMemo.Handle, EM_GETFIRSTVISIBLELINE, 0, 0);
+  lFirstVisibleLineResult := fMemo.Perform(EM_GETFIRSTVISIBLELINE, 0, 0);
   if lFirstVisibleLineResult > 0 then
   begin
     aFirstVisibleLine := Integer(lFirstVisibleLineResult);

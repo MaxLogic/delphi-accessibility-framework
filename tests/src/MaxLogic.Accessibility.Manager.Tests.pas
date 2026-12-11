@@ -453,6 +453,10 @@ type
     [TestCase('MSAA', 'True')]
     [Category('AccessibilityManager,A11Y196,LazyHitTest')]
     procedure HitTestPreservesUncreatedChildWindows(aMsaa: Boolean);
+    [Category('AccessibilityManager,A11Y196,LazyHitTest,Msaa,A11Y240')]
+    [TestCase('UiaRootObjectId', 'True')]
+    [TestCase('OBJID_CLIENT', 'False')]
+    procedure MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,A11Y196')]
     procedure WindowlessEmptyMemoAndListBoxStayOutOfTree;
@@ -898,6 +902,10 @@ type
     [TestCase('UIA', '-25')]
     [TestCase('MSAA', '-4')]
     procedure FormInstallLeavesPageControlNativeGetObject(aObjectId: Integer);
+    [Category('AccessibilityManager,ManagerFocusRouting,Msaa,A11Y203')]
+    [TestCase('UiaRootObjectId', 'True')]
+    [TestCase('OBJID_CLIENT', 'False')]
+    procedure NativeWindowObjectNavigationReachesSiblingWindows(aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,ManagerFocusRouting')]
     [TestCase('Page control', 'false')]
@@ -7995,6 +8003,7 @@ begin
   lForm := TForm.Create(nil);
   try
     lPopup := CreateActionPopup(lForm, ['&Open', '&Save', 'E&xit'], False, True);
+    Assert.IsTrue(TakeForegroundForFixture(lForm.Handle), 'The popup owner must own the foreground.');
     Winapi.Windows.SetFocus(lForm.Handle);
     Assert.AreEqual<HWND>(lForm.Handle, GetActiveWindow, 'The popup owner must be active on this thread.');
     Assert.IsTrue(lPopup.Visible and lPopup.InMenuLoop, 'The popup must be open.');
@@ -9229,6 +9238,205 @@ begin
     Assert.AreEqual(lBefore, AllocatedFixtureWindowCount([lForm, lTarget, lPages, lActivePage, lInactive,
       lInactiveChild, lHidden, lChild]), 'Unchanged fixture HWND count after hit test.');
   finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+{$IFDEF WIN64}
+// oleacc's own client proxy of the window, without the framework. A comctl32 5 tree view in a 64-bit process cannot
+// hit-test its items (E_FAIL), so the descent there can only reach the items this proxy resolves.
+function NativeProxyResolvesItems(aWindow: HWND; const aPoint: TPoint): Boolean;
+var
+  lHit: OleVariant;
+  lNative: IAccessible;
+  lNativePointer: Pointer;
+begin
+  lNativePointer := nil;
+  Assert.AreEqual<HRESULT>(S_OK, CreateStdAccessibleObject(aWindow, Longint(OBJID_CLIENT), IAccessible,
+    lNativePointer));
+  Pointer(lNative) := lNativePointer;
+  lHit := Unassigned;
+  Result := lNative.accHitTest(aPoint.X, aPoint.Y, lHit) = S_OK;
+end;
+{$ENDIF}
+
+// The form client's hit test returns the object of the native child window aExpectedWindow.
+function HitTestNativeChildWindowObject(const aClient: IAccessible; const aPoint: TPoint;
+  aExpectedWindow: HWND): IAccessible;
+var
+  lHit: OleVariant;
+  lWindow: THandle;
+begin
+  lHit := Unassigned;
+  Assert.AreEqual<HRESULT>(S_OK, aClient.accHitTest(aPoint.X, aPoint.Y, lHit));
+  Assert.AreEqual(varDispatch, VarType(lHit), 'the form client should return the native child window object');
+  Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, Result));
+  lWindow := 0;
+  Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(Result, lWindow));
+  Assert.AreEqual<THandle>(aExpectedWindow, lWindow);
+end;
+
+// Descends like NVDA mouse tracking: accHitTest on each returned object until a simple child, whose name it returns.
+function HitTestDescendantName(const aStart: IAccessible; const aPoint: TPoint): string;
+var
+  lCurrent: IAccessible;
+  lDepth: Integer;
+  lHit: OleVariant;
+  lName: WideString;
+  lNext: IAccessible;
+begin
+  lCurrent := aStart;
+  for lDepth := 1 to 6 do
+  begin
+    lHit := Unassigned;
+    Assert.AreEqual<HRESULT>(S_OK, lCurrent.accHitTest(aPoint.X, aPoint.Y, lHit),
+      Format('hit test at depth %d (%d,%d) role %d', [lDepth, aPoint.X, aPoint.Y, AccessibleRole(lCurrent)]));
+    if VarType(lHit) = varDispatch then
+    begin
+      Assert.IsTrue(Supports(IDispatch(TVarData(lHit).VDispatch), IAccessible, lNext));
+      lCurrent := lNext;
+      Continue;
+    end;
+    Assert.AreEqual(varInteger, VarType(lHit));
+    lName := '';
+    Assert.AreEqual<HRESULT>(S_OK, lCurrent.Get_accName(lHit, lName),
+      Format('name of child %d at depth %d (%d,%d) role %d', [Integer(lHit), lDepth, aPoint.X, aPoint.Y,
+      AccessibleRole(lCurrent)]));
+    Exit(string(lName));
+  end;
+  Result := '';
+  Assert.Fail('the hit test did not reach a simple child');
+end;
+
+// The form client's hit test keeps a point on the form surface on the form object itself.
+procedure AssertHitTestReturnsFormSelf(const aClient: IAccessible; const aPoint: TPoint; const aMessage: string);
+var
+  lHit: OleVariant;
+begin
+  lHit := Unassigned;
+  Assert.AreEqual<HRESULT>(S_OK, aClient.accHitTest(aPoint.X, aPoint.Y, lHit), aMessage);
+  Assert.AreEqual(varInteger, VarType(lHit), aMessage);
+  Assert.AreEqual(CHILDID_SELF, Integer(lHit), aMessage);
+end;
+
+procedure TAccessibilityManagerTests.MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
+var
+  lActivePage: TTabSheet;
+  lApi: IManagerTestUiaApi;
+  lBefore: Integer;
+  lButton: TButton;
+  lClient: IAccessible;
+  lFixture: TArray<TWinControl>;
+  lForm: TForm;
+  lHidden: TPanel;
+  lHiddenEdit: TEdit;
+  lInactive: TTabSheet;
+  lInactiveEdit: TEdit;
+  lLabelRect: TRect;
+  lListItem: TListItem;
+  lListView: TListView;
+  lNode: TTreeNode;
+  lPages: TPageControl;
+  lPoint: TPoint;
+  lTreeItemPoint: TPoint;
+  lTreeItemsResolve: Boolean;
+  lTreeObject: IAccessible;
+  lTreeSubItemPoint: TPoint;
+  lTreeView: TTreeView;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(100, 100, 520, 360);
+    lButton := TButton.Create(lForm);
+    lButton.Parent := lForm;
+    lButton.Caption := 'Framework button';
+    lTreeView := TTreeView.Create(lForm);
+    lTreeView.Parent := lForm;
+    lTreeView.SetBounds(8, 40, 200, 120);
+    lNode := lTreeView.Items.Add(nil, 'Logistics');
+    lTreeView.Items.AddChild(lNode, 'Warehouse A');
+    lNode.Expand(False);
+    lListView := TListView.Create(lForm);
+    lListView.Parent := lForm;
+    lListView.SetBounds(220, 40, 280, 120);
+    lListView.ViewStyle := vsReport;
+    lListView.Columns.Add.Caption := 'Invoice';
+    lListView.Columns[0].Width := 160;
+    lListView.Items.Add.Caption := 'INV-2026-01';
+    lListView.Items.Add.Caption := 'INV-2026-02';
+    lPages := TPageControl.Create(lForm);
+    lPages.Parent := lForm;
+    lPages.SetBounds(8, 180, 200, 100);
+    lActivePage := TTabSheet.Create(lForm);
+    lActivePage.PageControl := lPages;
+    lInactive := TTabSheet.Create(lForm);
+    lInactive.PageControl := lPages;
+    lPages.ActivePage := lActivePage;
+    lInactiveEdit := TEdit.Create(lForm);
+    lInactiveEdit.Parent := lInactive;
+    lHidden := TPanel.Create(lForm);
+    lHidden.Visible := False;
+    lHidden.Parent := lForm;
+    lHidden.SetBounds(260, 200, 200, 80);
+    lHiddenEdit := TEdit.Create(lForm);
+    lHiddenEdit.Parent := lHidden;
+    lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle),
+      'This test requires the interactive desktop: oleacc skips the child windows of an invisible form');
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, DWORD(OBJID_CLIENT), IID_IAccessible,
+      lClient));
+    Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    Assert.IsFalse(lHidden.HandleAllocated);
+    Assert.IsFalse(lHiddenEdit.HandleAllocated);
+    lFixture := [lForm, lButton, lTreeView, lListView, lPages, lActivePage, lInactive, lInactiveEdit, lHidden,
+      lHiddenEdit];
+    lBefore := AllocatedFixtureWindowCount(lFixture);
+
+    Assert.AreEqual(lButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+      lButton.ClientToScreen(Point(4, 4)))), 'framework-owned controls keep their framework hit result');
+    AssertHitTestReturnsFormSelf(lClient, lForm.ClientToScreen(Point(lForm.ClientWidth - 8, 20)),
+      'an empty point on the form surface');
+    AssertHitTestReturnsFormSelf(lClient, lForm.ClientToScreen(lHidden.BoundsRect.CenterPoint),
+      'a point over a hidden control');
+
+    lTreeItemPoint := lTreeView.ClientToScreen(lNode.DisplayRect(True).CenterPoint);
+    lTreeSubItemPoint := lTreeView.ClientToScreen(lNode.getFirstChild.DisplayRect(True).CenterPoint);
+    lTreeObject := HitTestNativeChildWindowObject(lClient, lTreeItemPoint, lTreeView.Handle);
+    {$IFDEF WIN64}
+    // Native limit, also without the framework: see NativeProxyResolvesItems. The window object is asserted above.
+    lTreeItemsResolve := NativeProxyResolvesItems(lTreeView.Handle, lTreeItemPoint);
+    {$ELSE}
+    lTreeItemsResolve := True;
+    {$ENDIF}
+    if lTreeItemsResolve then
+    begin
+      Assert.AreEqual('Logistics', HitTestDescendantName(lTreeObject, lTreeItemPoint));
+      Assert.AreEqual('Warehouse A', HitTestDescendantName(HitTestNativeChildWindowObject(lClient,
+        lTreeSubItemPoint, lTreeView.Handle), lTreeSubItemPoint));
+    end;
+    lListItem := lListView.Items[0];
+    // Report view hit tests only the item text, so aim at its start rather than the column center.
+    lLabelRect := lListItem.DisplayRect(drLabel);
+    lPoint := lListView.ClientToScreen(Point(lLabelRect.Left + 4, lLabelRect.CenterPoint.Y));
+    Assert.AreEqual('INV-2026-01', HitTestDescendantName(HitTestNativeChildWindowObject(lClient, lPoint,
+      lListView.Handle), lPoint));
+
+    Assert.AreEqual(lBefore, AllocatedFixtureWindowCount(lFixture), 'Unchanged fixture HWND count after hit test.');
+    Assert.IsFalse(lInactiveEdit.HandleAllocated);
+    Assert.IsFalse(lHiddenEdit.HandleAllocated);
+  finally
+    lTreeObject := nil;
+    lClient := nil;
     lForm.Free;
     ResetManager;
   end;
@@ -16761,6 +16969,86 @@ begin
 
     Assert.AreEqual<LRESULT>(64201, lPageControl.Perform(WM_GETOBJECT, 0, LPARAM(aObjectId)));
     Assert.AreEqual(0, lApi.ReturnCalls);
+  finally
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+// NVDA climbs to the OBJID_WINDOW object and navigates there; oleacc then asks the parent's OBJID_CLIENT object,
+// the framework form client, with an HWND-encoded child id. aExpected = 0 expects no window in that direction.
+procedure AssertNativeWindowObjectMove(aStart: HWND; aDirection: Integer; aExpected: HWND);
+var
+  lEnd: OleVariant;
+  lEndAccessible: IAccessible;
+  lEndWindow: THandle;
+  lResult: HResult;
+  lStart: IAccessible;
+begin
+  Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(aStart, DWORD(OBJID_WINDOW), IID_IAccessible, lStart));
+  lEnd := Unassigned;
+  lResult := lStart.accNavigate(aDirection, CHILDID_SELF, lEnd);
+  if aExpected = 0 then
+  begin
+    Assert.AreEqual<HRESULT>(S_FALSE, lResult, Format('direction %d from window %d', [aDirection, aStart]));
+    Exit;
+  end;
+  Assert.AreEqual<HRESULT>(S_OK, lResult, Format('direction %d from window %d', [aDirection, aStart]));
+  Assert.AreEqual(varDispatch, VarType(lEnd));
+  Assert.IsTrue(Supports(IDispatch(TVarData(lEnd).VDispatch), IAccessible, lEndAccessible));
+  lEndWindow := 0;
+  Assert.AreEqual<HRESULT>(S_OK, WindowFromAccessibleObject(lEndAccessible, lEndWindow));
+  Assert.AreEqual<THandle>(aExpected, lEndWindow, Format('direction %d from window %d', [aDirection, aStart]));
+end;
+
+procedure TAccessibilityManagerTests.NativeWindowObjectNavigationReachesSiblingWindows(aUiaRootFirst: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lFirst: TButton;
+  lFirstWindow: HWND;
+  lForm: TForm;
+  lSecond: TButton;
+  lSecondWindow: HWND;
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(100, 100, 320, 180);
+    lFirst := TButton.Create(lForm);
+    lFirst.Parent := lForm;
+    lFirst.Caption := 'First native';
+    lFirst.Top := 8;
+    lSecond := TButton.Create(lForm);
+    lSecond.Parent := lForm;
+    lSecond.Caption := 'Second native';
+    lSecond.Top := 48;
+    lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle),
+      'This test requires the interactive desktop: oleacc skips the child windows of an invisible form');
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+      Assert.AreEqual(1, lApi.ReturnCalls);
+    end;
+
+    // Sibling order of the native windows; the form has no other child windows.
+    lFirstWindow := GetWindow(lForm.Handle, GW_CHILD);
+    lSecondWindow := GetWindow(lFirstWindow, GW_HWNDNEXT);
+    Assert.IsTrue(((lFirstWindow = lFirst.Handle) and (lSecondWindow = lSecond.Handle)) or
+      ((lFirstWindow = lSecond.Handle) and (lSecondWindow = lFirst.Handle)), 'two sibling button windows');
+    Assert.AreEqual<HWND>(0, GetWindow(lSecondWindow, GW_HWNDNEXT));
+
+    AssertNativeWindowObjectMove(lFirstWindow, NAVDIR_NEXT, lSecondWindow);
+    AssertNativeWindowObjectMove(lSecondWindow, NAVDIR_PREVIOUS, lFirstWindow);
+    AssertNativeWindowObjectMove(lSecondWindow, NAVDIR_NEXT, 0);
+    // Spatial directions follow the screen layout: the second button lies below the first.
+    AssertNativeWindowObjectMove(lFirst.Handle, NAVDIR_DOWN, lSecond.Handle);
+    AssertNativeWindowObjectMove(lSecond.Handle, NAVDIR_UP, lFirst.Handle);
+    AssertNativeWindowObjectMove(lFirst.Handle, NAVDIR_UP, 0);
   finally
     lForm.Free;
     ResetManager;

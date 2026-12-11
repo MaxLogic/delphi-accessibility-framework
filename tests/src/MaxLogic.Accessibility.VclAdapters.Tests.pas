@@ -94,6 +94,10 @@ type
     procedure MemoHitTestingPrunesScrolledProviders;
     [Test]
     procedure MemoProviderHitTestingReturnsLineUnderPointer;
+    [Category('VclAdapters,Memo')]
+    [TestCase('TRichEdit', 'False')]
+    [TestCase('MemoOverRichEditClass', 'True')]
+    procedure RichEditProviderHitTestingReturnsLineUnderPointer(aMemoOverRichEditClass: Boolean);
     [Test]
     [Category('VclAdapters,ListBox')]
     procedure ListBoxProviderCacheRemainsBoundedAcrossScrollHistory;
@@ -164,8 +168,8 @@ type
 implementation
 
 uses
-  System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants,
-  Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
+  System.Classes, System.Diagnostics, System.IOUtils, System.Math, System.SysUtils, System.Types, System.Variants,
+  Winapi.ActiveX, Winapi.Messages, Winapi.RichEdit, Winapi.Windows,
   Vcl.Buttons, Vcl.Controls, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, DUnitX.Assert,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
   MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
@@ -249,6 +253,14 @@ type
       const aProvider: IRawElementProviderSimple): LRESULT;
   end;
 
+  // A memo over the rich edit window class that does not descend from TCustomRichEdit.
+  TRichEditClassMemo = class(TCustomMemo)
+  protected
+    procedure CreateParams(var aParams: TCreateParams); override;
+  public
+    constructor Create(aOwner: TComponent); override;
+  end;
+
 procedure TCaptionGraphicControl.Paint;
 begin
 end; //PALOFF WARN27 intentional no-op paint for caption-only test control
@@ -290,6 +302,42 @@ begin
       Inc(fBulkSelectionMessageCount);
   end;
   inherited WndProc(aMessage);
+end;
+
+constructor TRichEditClassMemo.Create(aOwner: TComponent);
+begin
+  inherited Create(aOwner);
+  ScrollBars := ssNone;
+  WordWrap := False;
+end;
+
+procedure TRichEditClassMemo.CreateParams(var aParams: TCreateParams);
+const
+  cRichEditModule = 'msftedit.dll';
+begin
+  // MSFTEDIT.DLL registers the class; it stays loaded for the process, as for TCustomRichEdit.
+  if (GetModuleHandle(cRichEditModule) = 0) and (LoadLibrary(cRichEditModule) = 0) then
+  begin
+    RaiseLastOSError;
+  end;
+  inherited CreateParams(aParams);
+  CreateSubClass(aParams, MSFTEDIT_CLASS);
+end;
+
+function CreateRichEditHitTestMemo(aOwner: TForm; aMemoOverRichEditClass: Boolean): TCustomMemo;
+var
+  lRichEdit: TRichEdit;
+begin
+  if aMemoOverRichEditClass then
+  begin
+    Result := TRichEditClassMemo.Create(aOwner);
+  end else begin
+    lRichEdit := TRichEdit.Create(aOwner);
+    lRichEdit.ScrollBars := ssNone;
+    lRichEdit.WordWrap := False;
+    Result := lRichEdit;
+  end;
+  Result.Parent := aOwner;
 end;
 
 procedure FillListBox(aListBox: TCustomListBox; aCount: Integer);
@@ -1742,6 +1790,69 @@ begin
     lResult := lRoot.GetFocus(lFocus);
     Assert.IsTrue(lResult = S_OK, 'Memo focus query failed.');
     Assert.IsNull(lFocus, 'memo framework focus should stay out of native caret-line speech');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityVclAdaptersTests.RichEditProviderHitTestingReturnsLineUnderPointer(
+  aMemoOverRichEditClass: Boolean);
+var
+  lBoundaryFailures: NativeUInt;
+  lCharIndex: LRESULT;
+  lForm: TForm;
+  lHit: IRawElementProviderFragment;
+  lLinePoint: TPointL;
+  lLineRect: UiaRect;
+  lPoint: TPoint;
+  lProvider: IAccessibilityProviderNode;
+  lResult: HResult;
+  lRichEdit: TCustomMemo;
+  lRoot: IRawElementProviderFragmentRoot;
+begin
+  lForm := TForm.Create(nil);
+  try
+    lForm.SetBounds(100, 100, 420, 220);
+
+    lRichEdit := CreateRichEditHitTestMemo(lForm, aMemoOverRichEditClass);
+    lRichEdit.SetBounds(16, 16, 260, 100);
+    lRichEdit.Lines.Text := 'First rich line' + sLineBreak + 'Second rich line' + sLineBreak + 'Third rich line';
+
+    lForm.HandleNeeded;
+    lRichEdit.HandleNeeded;
+    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
+    lRoot := FragmentRoot(lProvider);
+    lCharIndex := lRichEdit.Perform(EM_LINEINDEX, 1, 0);
+    lLinePoint := Default(TPointL);
+    // Rich edit 2.0+ writes the position into the POINTL that wParam points to.
+    lRichEdit.Perform(EM_POSFROMCHAR, WPARAM(@lLinePoint), lCharIndex);
+    lBoundaryFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+
+    lPoint := lRichEdit.ClientToScreen(Point(2, 0));
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, Format('Rich edit hit testing at the client origin failed: $%.8x.', [lResult]));
+    Assert.IsNotNull(lHit, 'the client origin should hit the first rich edit line');
+    Assert.AreEqual('First rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+
+    lPoint := lRichEdit.ClientToScreen(Point(lLinePoint.x + 4, lLinePoint.y + 2));
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, Format('Rich edit hit testing inside a line failed: $%.8x.', [lResult]));
+    Assert.IsNotNull(lHit, 'the point should hit the second rich edit line');
+    Assert.AreEqual('Second rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+    Assert.AreEqual(UIA_TextControlTypeId, ProviderIntProperty(lHit, UIA_ControlTypePropertyId));
+
+    lResult := lHit.Get_BoundingRectangle(lLineRect);
+    Assert.IsTrue(lResult = S_OK, 'Rich edit line bounds failed.');
+    Assert.IsTrue((lPoint.Y >= lLineRect.top) and (lPoint.Y < lLineRect.top + lLineRect.height),
+      Format('the second line bounds should contain the hit point: point y=%d, top=%g, height=%g',
+      [lPoint.Y, lLineRect.top, lLineRect.height]));
+
+    // A repeated hit test reuses the prepared children and queries the control again.
+    lResult := lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit);
+    Assert.IsTrue(lResult = S_OK, 'A repeated rich edit hit test failed.');
+    Assert.AreEqual('Second rich line', ProviderStringProperty(lHit, UIA_NamePropertyId));
+    Assert.AreEqual<NativeUInt>(lBoundaryFailures, TAccessibilityDiagnostics.BoundaryFailureCount,
+      'rich edit hit testing must not fault at a provider boundary');
   finally
     lForm.Free;
   end;
@@ -3789,14 +3900,16 @@ var
 begin
   lForm := TForm.Create(nil);
   try
-    lForm.SetBounds(100, 100, 900, 900);
+    // Windows limits a window to the maximum tracking size of the desktop (788 pixels high on 1024x768). Keep the
+    // form below that limit so the last label, the hit point, stays inside the client area.
+    lForm.SetBounds(100, 100, 900, 650);
 
     for i := 1 to cControlCount do
     begin
       lLabel := TLabel.Create(lForm);
       lLabel.Caption := Format('Hit node %d', [i]);
       lLabel.Parent := lForm;
-      lLabel.SetBounds(8 + ((i - 1) mod 20) * 40, 8 + ((i - 1) div 20) * 22, 36, 18);
+      lLabel.SetBounds(8 + ((i - 1) mod 20) * 40, 8 + ((i - 1) div 20) * 16, 36, 14);
     end;
 
     lForm.HandleNeeded;

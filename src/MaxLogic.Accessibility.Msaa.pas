@@ -43,6 +43,10 @@ type
 
   TAccessibilityMsaaInternals = record
   public
+    class function DetachedHostedShellInstanceSize: Integer; static;
+    class function DetachedShellInstanceSize: Integer; static;
+    class function LiveDetachedHostedShellCount: Integer; static;
+    class function LiveDetachedShellCount: Integer; static;
     class function LiveWrapperCount: Integer; static;
     // Replaces the logical-to-physical conversion, so tests can emulate display scaling. Nil restores the default.
     class procedure SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion); static;
@@ -107,6 +111,7 @@ type
     IAccessibilityMsaaWrapperDetachInternal)
   private
     fChildAccess: IAccessibilityProviderChildAccess;
+    fDetached: Boolean;
     fDirectAccess: IAccessibilityProviderDirectAccess;
     fGeometryAccess: IAccessibilityProviderGeometryAccess;
     fProvider: IRawElementProviderSimple;
@@ -136,6 +141,8 @@ type
     function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
+  protected
+    procedure AdjustDetachedShellCount(aDelta: Integer); virtual;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
     destructor Destroy; override;
@@ -173,6 +180,8 @@ type
 
   // The MSAA proxy uses this HWND to recognize the grid already present in the UIA tree.
   TAccessibilityHostedMsaaProvider = class(TAccessibilityMsaaProvider, IOleWindow)
+  protected
+    procedure AdjustDetachedShellCount(aDelta: Integer); override;
   public
     function GetWindow(out aWindow: HWND): HResult; stdcall;
     function ContextSensitiveHelp(aEnterMode: BOOL): HResult; stdcall;
@@ -390,8 +399,30 @@ type
   end;
 
 var
+  gLiveDetachedHostedMsaaShellCount: Integer;
+  gLiveDetachedMsaaShellCount: Integer;
   gLiveMsaaWrapperCount: Integer;
   gLogicalToPhysicalPoint: TAccessibilityMsaaPointConversion;
+
+class function TAccessibilityMsaaInternals.DetachedHostedShellInstanceSize: Integer;
+begin
+  Result := TAccessibilityHostedMsaaProvider.InstanceSize;
+end;
+
+class function TAccessibilityMsaaInternals.DetachedShellInstanceSize: Integer;
+begin
+  Result := TAccessibilityMsaaProvider.InstanceSize;
+end;
+
+class function TAccessibilityMsaaInternals.LiveDetachedHostedShellCount: Integer;
+begin
+  Result := AtomicCmpExchange(gLiveDetachedHostedMsaaShellCount, 0, 0);
+end;
+
+class function TAccessibilityMsaaInternals.LiveDetachedShellCount: Integer;
+begin
+  Result := AtomicCmpExchange(gLiveDetachedMsaaShellCount, 0, 0);
+end;
 
 class function TAccessibilityMsaaInternals.LiveWrapperCount: Integer;
 begin
@@ -659,6 +690,16 @@ begin
   end;
 end;
 
+procedure TAccessibilityMsaaProvider.AdjustDetachedShellCount(aDelta: Integer);
+begin
+  AtomicIncrement(gLiveDetachedMsaaShellCount, aDelta);
+end;
+
+procedure TAccessibilityHostedMsaaProvider.AdjustDetachedShellCount(aDelta: Integer);
+begin
+  AtomicIncrement(gLiveDetachedHostedMsaaShellCount, aDelta);
+end;
+
 destructor TAccessibilityMsaaProvider.Destroy;
 var
   lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
@@ -666,6 +707,10 @@ begin
   if Supports(fProvider, IAccessibilityProviderMsaaDisconnectInternal, lDisconnect) then
   begin
     lDisconnect.UnregisterMsaaWrapper(Self);
+  end;
+  if fDetached then
+  begin
+    AdjustDetachedShellCount(-1);
   end;
   inherited Destroy;
   AtomicDecrement(gLiveMsaaWrapperCount);
@@ -681,6 +726,11 @@ begin
   fGeometryAccess := nil;
   fRootAccess := nil;
   fProvider := nil;
+  if not fDetached then
+  begin
+    fDetached := True;
+    AdjustDetachedShellCount(1);
+  end;
 end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;

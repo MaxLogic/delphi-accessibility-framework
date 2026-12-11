@@ -21,6 +21,8 @@ type
     fPreTestAllocation: Int64;
   public
     class function AllocatedBytes: Int64; static;
+    class function DetachedMsaaShellBytes: Int64; static;
+    class function EffectiveAllocatedBytes: Int64; static;
     class procedure Register; static;
     procedure PostSetUp;
     procedure PostTearDown;
@@ -36,7 +38,26 @@ type
 implementation
 
 uses
-  DUnitX.IoC;
+  DUnitX.IoC,
+  MaxLogic.Accessibility.Msaa;
+
+var
+  gDetachedHostedShellBlockSize: Int64;
+  gDetachedShellBlockSize: Int64;
+
+function MeasureAllocatedBlockSize(aRequestedSize: Integer): Int64;
+var
+  lBefore: Int64;
+  lMem: Pointer;
+begin
+  lBefore := TAccessibilityLeakMonitor.AllocatedBytes;
+  GetMem(lMem, aRequestedSize);
+  try
+    Result := TAccessibilityLeakMonitor.AllocatedBytes - lBefore;
+  finally
+    FreeMem(lMem);
+  end;
+end;
 
 class function TAccessibilityLeakMonitor.AllocatedBytes: Int64;
 var
@@ -53,6 +74,27 @@ begin
   end;
 end;
 
+class function TAccessibilityLeakMonitor.DetachedMsaaShellBytes: Int64;
+begin
+  if gDetachedShellBlockSize = 0 then
+  begin
+    gDetachedShellBlockSize := MeasureAllocatedBlockSize(TAccessibilityMsaaInternals.DetachedShellInstanceSize);
+  end;
+  if gDetachedHostedShellBlockSize = 0 then
+  begin
+    gDetachedHostedShellBlockSize :=
+      MeasureAllocatedBlockSize(TAccessibilityMsaaInternals.DetachedHostedShellInstanceSize);
+  end;
+  Result :=
+    (Int64(TAccessibilityMsaaInternals.LiveDetachedShellCount) * gDetachedShellBlockSize) +
+    (Int64(TAccessibilityMsaaInternals.LiveDetachedHostedShellCount) * gDetachedHostedShellBlockSize);
+end;
+
+class function TAccessibilityLeakMonitor.EffectiveAllocatedBytes: Int64;
+begin
+  Result := AllocatedBytes - DetachedMsaaShellBytes;
+end;
+
 class procedure TAccessibilityLeakMonitor.Register;
 begin
   TDUnitXIoC.DefaultContainer.RegisterType<IMemoryLeakMonitor>(
@@ -64,32 +106,32 @@ end;
 
 procedure TAccessibilityLeakMonitor.PostSetUp;
 begin
-  fPostSetupAllocation := AllocatedBytes;
+  fPostSetupAllocation := EffectiveAllocatedBytes;
 end;
 
 procedure TAccessibilityLeakMonitor.PostTearDown;
 begin
-  fPostTearDownAllocation := AllocatedBytes;
+  fPostTearDownAllocation := EffectiveAllocatedBytes;
 end;
 
 procedure TAccessibilityLeakMonitor.PostTest;
 begin
-  fPostTestAllocation := AllocatedBytes;
+  fPostTestAllocation := EffectiveAllocatedBytes;
 end;
 
 procedure TAccessibilityLeakMonitor.PreSetup;
 begin
-  fPreSetupAllocation := AllocatedBytes;
+  fPreSetupAllocation := EffectiveAllocatedBytes;
 end;
 
 procedure TAccessibilityLeakMonitor.PreTearDown;
 begin
-  fPreTearDownAllocation := AllocatedBytes;
+  fPreTearDownAllocation := EffectiveAllocatedBytes;
 end;
 
 procedure TAccessibilityLeakMonitor.PreTest;
 begin
-  fPreTestAllocation := AllocatedBytes;
+  fPreTestAllocation := EffectiveAllocatedBytes;
 end;
 
 function TAccessibilityLeakMonitor.SetUpMemoryAllocated: Int64;

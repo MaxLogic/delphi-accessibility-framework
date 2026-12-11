@@ -27,7 +27,7 @@ uses
   Winapi.Windows,
   Xml.Win.msxmldom,
   Vcl.Controls, Vcl.DBGrids, Vcl.ExtCtrls, Vcl.Forms, Vcl.Graphics, Vcl.Menus, Vcl.Themes, Vcl.VirtualImageList,
-  AdvCustomControl, AdvGrid, AdvPDFViewer, AdvTreeView,
+  AdvCustomControl, AdvGrid, AdvPDFViewer, AdvTreeView, DUnitX.Assert,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.AgentBridge.PipeServer,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints,
   MaxLogic.Accessibility.Manager, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
@@ -454,6 +454,31 @@ begin
   end;
 end;
 
+procedure FilterWorkerThreadAssertCounter;
+var
+  lOriginalOnAssert: TProc;
+begin
+  // DUnitX.TestFramework.TDUnitX.Create registers an Assert.OnAssert callback that inserts every calling thread's
+  // ThreadID into a process-wide TDictionary<TThreadID, Cardinal> (FAssertCounters) and never removes dead threads.
+  // TDUnitXTestRunner only reads GetAssertCount for the test runner's thread (MainThreadID) to enforce FailsOnNoAsserts.
+  // Without filtering out ephemeral worker threads (such as UIA client threads), FAssertCounters grows by 384 B
+  // (32 -> 64 buckets of 12-byte TPair<Cardinal, Cardinal>) on the 24th worker thread and is misreported as a test leak.
+  lOriginalOnAssert := Assert.OnAssert;
+  if Assigned(lOriginalOnAssert) then
+  begin
+    Assert.OnAssert :=
+      procedure
+      begin
+        if TThread.CurrentThread.ThreadID = MainThreadID then
+        begin
+          lOriginalOnAssert;
+        end;
+      end;
+  end;
+  // Seed the main thread's entry before monitored tests start.
+  Assert.IsTrue(True);
+end;
+
 class procedure TAccessibilityTestProcessState.ReleaseCaches;
 begin
   TAccessibilityAgentBridgeInternals.ResetProcessState;
@@ -469,6 +494,7 @@ end;
 
 class procedure TAccessibilityTestProcessState.WarmUp;
 begin
+  FilterWorkerThreadAssertCounter;
   DisableComponentFieldAddressCache;
   LoadResourceStringCache;
   LoadRttiPool;

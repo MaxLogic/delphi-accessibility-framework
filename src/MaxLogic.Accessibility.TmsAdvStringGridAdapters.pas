@@ -650,6 +650,7 @@ begin
   end;
 
   aRetVal := fGridProvider.RawElementProvider;
+  TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
   Result := S_OK;
 end;
 
@@ -1501,6 +1502,7 @@ begin
   end;
 
   try
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     PPointer(lData)^ := Pointer(lUnknown);
     lUnknown._AddRef;
   finally
@@ -1707,6 +1709,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -1811,6 +1814,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -1839,6 +1843,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.RawElementProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;

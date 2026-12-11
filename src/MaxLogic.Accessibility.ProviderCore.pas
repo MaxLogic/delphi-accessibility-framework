@@ -178,8 +178,7 @@ type
       const aRemovalFlags: TArray<Boolean>; aDisconnect: Boolean);
     function FragmentRootNode: TAccessibilityProviderNode;
     function FragmentRootNodeCachedOrComputed: TAccessibilityProviderNode;
-    function HasExposedUiaAncestor: Boolean;
-    procedure MarkDisconnectedRecursive(aParentExposedToUia: Boolean = False);
+    procedure MarkDisconnectedRecursive;
     procedure NotifyDisconnectedRecursive(var aFirstException: TObject);
     procedure RegisterMsaaWrapper(aWrapper: TInterfacedObject);
     procedure UnregisterMsaaWrapper(aWrapper: TInterfacedObject);
@@ -333,6 +332,8 @@ type
   TAccessibilityProviderCoreInternals = record
   public
     class function LiveNodeCount: Integer; static;
+    class procedure MarkProviderExposedToUia(const aProvider: IUnknown); static;
+    class procedure MarkVariantProviderExposedToUia(const aValue: OleVariant); static;
     class procedure SetDefaultUiaApiOverride(const aApi: IAccessibilityUiaApi); static;
   end;
 
@@ -462,6 +463,28 @@ end;
 class function TAccessibilityProviderCoreInternals.LiveNodeCount: Integer;
 begin
   Result := AtomicCmpExchange(gLiveProviderNodeCount, 0, 0);
+end;
+
+class procedure TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(const aProvider: IUnknown);
+var
+  lInternal: IAccessibilityProviderNodeInternal;
+begin
+  if (aProvider <> nil) and Supports(aProvider, IAccessibilityProviderNodeInternal, lInternal) and
+    (lInternal.ProviderObject is TAccessibilityProviderNode) then
+  begin
+    TAccessibilityProviderNode(lInternal.ProviderObject).fExposedToUia := True;
+  end;
+end;
+
+class procedure TAccessibilityProviderCoreInternals.MarkVariantProviderExposedToUia(const aValue: OleVariant);
+var
+  lUnknown: IUnknown;
+begin
+  if (TVarData(aValue).VType = varUnknown) and (TVarData(aValue).VUnknown <> nil) then
+  begin
+    lUnknown := IUnknown(TVarData(aValue).VUnknown);
+    MarkProviderExposedToUia(lUnknown);
+  end;
 end;
 
 class procedure TAccessibilityProviderCoreInternals.SetDefaultUiaApiOverride(const aApi: IAccessibilityUiaApi);
@@ -1060,7 +1083,7 @@ begin
   end;
 
   lFirstException := nil;
-  MarkDisconnectedRecursive(HasExposedUiaAncestor);
+  MarkDisconnectedRecursive;
   try
     NotifyDisconnectedRecursive(lFirstException);
     RaiseCapturedException(lFirstException);
@@ -1273,6 +1296,10 @@ begin
       end;
       if (lRootNode <> nil) and Supports(lRootNode, IRawElementProviderFragmentRoot, aRetVal) then
       begin
+        if not fDisconnectingUiaProvider then
+        begin
+          TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+        end;
         Result := S_OK;
       end else begin
         Result := S_FALSE;
@@ -1312,6 +1339,10 @@ begin
       if fHostProviderCacheValid then
       begin
         aRetVal := fHostRawElementProvider;
+        if (fHostProviderCacheResult = S_OK) and (aRetVal <> nil) and not fDisconnectingUiaProvider then
+        begin
+          TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+        end;
         Exit(fHostProviderCacheResult);
       end;
 
@@ -1322,6 +1353,10 @@ begin
         fHostProviderCacheResult := Result;
         fHostRawElementProvider := aRetVal;
         fHostProviderCacheValid := True;
+        if (Result = S_OK) and (aRetVal <> nil) and not fDisconnectingUiaProvider then
+        begin
+          TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+        end;
       finally
         gHostProviderBypassHwnd := lPreviousBypassHwnd;
       end;
@@ -1437,6 +1472,7 @@ begin
       if TryGetPropertyValueDirect(aPropertyId, lValue) then
       begin
         aRetVal := lValue;
+        TAccessibilityProviderCoreInternals.MarkVariantProviderExposedToUia(aRetVal);
       end;
 
       Result := S_OK;
@@ -1594,6 +1630,11 @@ begin
         Exit;
       end;
 
+      if aRetVal <> nil then
+      begin
+        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+      end;
+
       Result := S_OK;
     finally
       FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, lMetricsEnabled);
@@ -1704,22 +1745,6 @@ begin
   end;
 end;
 
-function TAccessibilityProviderNode.HasExposedUiaAncestor: Boolean;
-var
-  lAncestor: TAccessibilityProviderNode;
-begin
-  lAncestor := fParent;
-  while lAncestor <> nil do
-  begin
-    if lAncestor.fExposedToUia then
-    begin
-      Exit(True);
-    end;
-    lAncestor := lAncestor.fParent;
-  end;
-  Result := False;
-end;
-
 procedure TAccessibilityProviderNode.FinalizeRemovedChildren(
   aChildren: TList<IAccessibilityProviderNode>; const aRemovalFlags: TArray<Boolean>;
   aDisconnect: Boolean);
@@ -1727,16 +1752,14 @@ var
   i: Integer;
   lChild: IAccessibilityProviderNode;
   lFirstException: TObject;
-  lParentExposedToUia: Boolean;
 begin
   if aDisconnect then
   begin
-    lParentExposedToUia := fExposedToUia or HasExposedUiaAncestor;
     for i := 0 to Pred(aChildren.Count) do
     begin
       if aRemovalFlags[i] then
       begin
-        FromNode(aChildren[i]).MarkDisconnectedRecursive(lParentExposedToUia);
+        FromNode(aChildren[i]).MarkDisconnectedRecursive;
       end;
     end;
 
@@ -1766,20 +1789,18 @@ begin
   end;
 end;
 
-procedure TAccessibilityProviderNode.MarkDisconnectedRecursive(aParentExposedToUia: Boolean);
+procedure TAccessibilityProviderNode.MarkDisconnectedRecursive;
 var
   lChild: IAccessibilityProviderNode;
-  lExposedToUia: Boolean;
 begin
   if fDisconnected then
   begin
     Exit;
   end;
 
-  lExposedToUia := fExposedToUia or aParentExposedToUia;
   fDisconnected := True;
   fNativeWindowOwner := nil;
-  fDisconnectNotificationPending := (fApi <> nil) or lExposedToUia;
+  fDisconnectNotificationPending := (fApi <> nil) or fExposedToUia;
   fFragmentRootNode := nil;
   fChildrenPreparedForNavigation := False;
   if not fDisconnectNotificationPending then
@@ -1790,7 +1811,7 @@ begin
   begin
     for lChild in fChildren do
     begin
-      FromNode(lChild).MarkDisconnectedRecursive(lExposedToUia);
+      FromNode(lChild).MarkDisconnectedRecursive;
     end;
   end;
 end;
@@ -1960,10 +1981,6 @@ begin
     Exit;
   end;
 
-  if aDisconnect and (fExposedToUia or HasExposedUiaAncestor) then
-  begin
-    lChild.fExposedToUia := True;
-  end;
   fChildren.Delete(lIndex);
   fChildrenPreparedForNavigation := False;
   lChild.fParent := nil;
@@ -2578,6 +2595,10 @@ begin
       end;
 
       Result := DoElementProviderFromPoint(aX, aY, aRetVal);
+      if (Result = S_OK) and (aRetVal <> nil) then
+      begin
+        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+      end;
       if TAccessibilityDiagnostics.Enabled then
       begin
         TAccessibilityDiagnostics.Log(Format(
@@ -2610,6 +2631,10 @@ begin
       end;
 
       Result := DoGetFocus(aRetVal);
+      if (Result = S_OK) and (aRetVal <> nil) then
+      begin
+        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+      end;
     finally
       FinishProviderBoundaryTiming(pbcRootGetFocus, lStopwatch, lMetricsEnabled);
     end;
@@ -2681,17 +2706,6 @@ begin
   end;
 end;
 
-procedure MarkProviderExposedToUia(const aProvider: IRawElementProviderSimple; const aApi: IAccessibilityUiaApi);
-var
-  lInternal: IAccessibilityProviderNodeInternal;
-begin
-  if (aApi = nil) and Supports(aProvider, IAccessibilityProviderNodeInternal, lInternal) and
-    (lInternal.ProviderObject is TAccessibilityProviderNode) then
-  begin
-    TAccessibilityProviderNode(lInternal.ProviderObject).fExposedToUia := True;
-  end;
-end;
-
 class function TAccessibilityProviderEvents.RaiseAutomationEvent(const aProvider: IRawElementProviderSimple;
   aEventId: EVENTID; const aApi: IAccessibilityUiaApi): Boolean;
 var
@@ -2711,7 +2725,7 @@ begin
   Result := lApi.RaiseAutomationEvent(aProvider, aEventId) = S_OK;
   if Result then
   begin
-    MarkProviderExposedToUia(aProvider, aApi);
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     TAccessibilityDiagnostics.RecordSupplementalUiaAutomationEvent(aEventId);
   end;
 end;
@@ -2736,7 +2750,9 @@ begin
   Result := lApi.RaiseAutomationPropertyChanged(aProvider, aPropertyId, aOldValue, aNewValue) = S_OK;
   if Result then
   begin
-    MarkProviderExposedToUia(aProvider, aApi);
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
+    TAccessibilityProviderCoreInternals.MarkVariantProviderExposedToUia(aOldValue);
+    TAccessibilityProviderCoreInternals.MarkVariantProviderExposedToUia(aNewValue);
     TAccessibilityDiagnostics.RecordSupplementalUiaPropertyChangedEvent(aPropertyId);
   end;
 end;
@@ -2784,7 +2800,7 @@ begin
   end;
   if Result = S_OK then
   begin
-    MarkProviderExposedToUia(aProvider, aApi);
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     TAccessibilityDiagnostics.RecordSupplementalUiaNotificationEvent;
   end;
 end;
@@ -2809,7 +2825,7 @@ begin
   Result := lApi.RaiseStructureChanged(aProvider, aStructureChangeType, CopyRuntimeId(aRuntimeId)) = S_OK;
   if Result then
   begin
-    MarkProviderExposedToUia(aProvider, aApi);
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     TAccessibilityDiagnostics.RecordSupplementalUiaStructureChangedEvent;
   end;
 end;
@@ -2866,7 +2882,7 @@ begin
     Exit;
   end;
 
-  MarkProviderExposedToUia(aProvider, aApi);
+  TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
   Result := True;
 end;
 

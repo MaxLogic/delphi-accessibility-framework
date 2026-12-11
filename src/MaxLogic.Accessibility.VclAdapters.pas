@@ -882,6 +882,7 @@ begin
         lElement := PPointer(lData);
         for lHeader in aHeaders do
         begin
+          TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(lHeader);
           lHeader._AddRef;
           lElement^ := Pointer(lHeader);
           Inc(lElement);
@@ -4683,6 +4684,7 @@ begin
     end;
 
     aRetVal := ParentRawElementProvider;
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
@@ -5405,6 +5407,7 @@ begin
     if lLineProvider <> nil then
     begin
       aRetVal := lLineProvider.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -5928,6 +5931,7 @@ begin
     end;
 
     aRetVal := fOwner.RawElementProvider;
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
@@ -6195,6 +6199,7 @@ begin
         lItem := EnsureItemProvider(aSelectedIndexes[i]);
         if lItem <> nil then
         begin
+          TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(lItem);
           lUnknown := lItem.RawElementProvider as IUnknown;
           lUnknown._AddRef;
           PPointer(NativeUInt(lData) + NativeUInt(aProviderCount) * SizeOf(Pointer))^ := Pointer(lUnknown);
@@ -6255,6 +6260,7 @@ begin
   end;
 
   try
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     lUnknown := aProvider as IUnknown;
     PPointer(lData)^ := Pointer(lUnknown);
     lUnknown._AddRef;
@@ -6344,6 +6350,7 @@ begin
     if lItem <> nil then
     begin
       aRetVal := lItem.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -6470,6 +6477,7 @@ begin
       if lItem <> nil then
       begin
         aRetVal := lItem.FragmentProvider;
+        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
       end;
     end;
     Result := S_OK;
@@ -7260,6 +7268,7 @@ begin
   end;
 
   aRetVal := fGridProvider.RawElementProvider;
+  TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
   Result := S_OK;
 end;
 
@@ -7570,6 +7579,7 @@ begin
   end;
 
   aRetVal := fGridProvider.RawElementProvider;
+  TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
   Result := S_OK;
 end;
 
@@ -8602,6 +8612,7 @@ begin
   end;
 
   try
+    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
     PPointer(lData)^ := Pointer(lUnknown);
     lUnknown._AddRef;
   finally
@@ -8744,6 +8755,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -8779,6 +8791,7 @@ begin
       if lRow <> nil then
       begin
         aRetVal := lRow.FragmentProvider;
+        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
       end;
       Exit(S_OK);
     end;
@@ -8787,6 +8800,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.FragmentProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;
@@ -8815,6 +8829,7 @@ begin
     if lCell <> nil then
     begin
       aRetVal := lCell.RawElementProvider;
+      TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
     end;
 
     Result := S_OK;

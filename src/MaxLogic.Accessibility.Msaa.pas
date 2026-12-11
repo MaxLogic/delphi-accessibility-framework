@@ -673,6 +673,9 @@ end;
 
 procedure TAccessibilityMsaaProvider.DetachFromDisconnectedProvider;
 begin
+  // Release provider references immediately so oleacc.dll!AccWrap's direct in-apartment hold
+  // cannot pin the disconnected provider tree; only the small empty wrapper shell (~44 B Win32 /
+  // ~88 B Win64) can remain until CoUninitialize while a UIA client is active (Windows limit).
   fChildAccess := nil;
   fDirectAccess := nil;
   fGeometryAccess := nil;

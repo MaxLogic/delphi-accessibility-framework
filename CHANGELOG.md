@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-11
+
+### Fixed
+- MSAA hit testing and locations in DPI-unaware or system-aware applications on a scaled display (for example 200%). The framework's `IAccessible` converts the physical screen points that oleacc passes to `accHitTest` into the application's logical coordinates, and reports `accLocation` rectangles in physical coordinates, through the element's window (`LogicalToPhysicalPointForPerMonitorDPI`). Per-monitor-aware applications are unchanged.
+
 ## 2026-12-10
 
 ### Fixed

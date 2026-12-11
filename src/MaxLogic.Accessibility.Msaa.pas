@@ -51,7 +51,7 @@ implementation
 
 uses
   System.Classes, System.Math, System.SysUtils, System.Types, System.Variants, System.Win.ComObj,
-  Winapi.ActiveX,
+  Winapi.ActiveX, Winapi.MultiMon,
   Vcl.ActnList, Vcl.ActnMan, Vcl.ActnMenus, Vcl.CheckLst, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Text,
   MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
@@ -398,22 +398,20 @@ begin
   Result := LogicalToPhysicalPointForPerMonitorDPI(aWindow, aPoint);
 end;
 
-// LogicalToPhysicalPointForPerMonitorDPI fails for points outside aWindow, and rectangles of scrolled or clipped
-// elements can lie outside it. Two inner corners of the window define the linear mapping for every point instead.
-function TryGetScreenScale(aWindow: HWND; out aScale: TMsaaScreenScale): Boolean;
+// Converts two inner corners of aRect, which lies in aWindow, to define the linear mapping for every point.
+function TryGetScreenScaleFromRect(aWindow: HWND; const aRect: TRect; out aScale: TMsaaScreenScale): Boolean;
 var
   lFarCorner: TPoint;
   lNearCorner: TPoint;
-  lRect: TRect;
 begin
   aScale := Default(TMsaaScreenScale);
-  if (aWindow = 0) or not GetWindowRect(aWindow, lRect) or (lRect.Width < 2) or (lRect.Height < 2) then
+  if (aRect.Width < 2) or (aRect.Height < 2) then
   begin
     Exit(False);
   end;
 
-  lNearCorner := lRect.TopLeft;
-  lFarCorner := Point(lRect.Right - 1, lRect.Bottom - 1);
+  lNearCorner := aRect.TopLeft;
+  lFarCorner := Point(aRect.Right - 1, aRect.Bottom - 1);
   aScale.LogicalOrigin := lNearCorner;
   aScale.LogicalSpan := lFarCorner - lNearCorner;
   if not LogicalToPhysicalWindowPoint(aWindow, lNearCorner) or
@@ -424,6 +422,49 @@ begin
   aScale.PhysicalOrigin := lNearCorner;
   aScale.PhysicalSpan := lFarCorner - lNearCorner;
   Result := (aScale.PhysicalSpan.X > 0) and (aScale.PhysicalSpan.Y > 0);
+end;
+
+// LogicalToPhysicalPointForPerMonitorDPI fails for points outside the given window, and rectangles of scrolled or
+// clipped elements can lie outside it, so the mapping comes from a region that is certainly convertible. The scale
+// belongs to the top-level window: its client area on its monitor first, because the corners of a window rect can
+// lie past the monitor edge (the frame of a maximized form, a partly off-screen form). Then the whole client area and
+// the window rect. If none converts, the caller keeps coordinates unchanged, as for a per-monitor-aware window.
+function TryGetScreenScale(aWindow: HWND; out aScale: TMsaaScreenScale): Boolean;
+var
+  lClient: TRect;
+  lMonitorInfo: TMonitorInfo;
+  lOnMonitor: TRect;
+  lRoot: HWND;
+  lWindowRect: TRect;
+begin
+  aScale := Default(TMsaaScreenScale);
+  if aWindow = 0 then
+  begin
+    Exit(False);
+  end;
+  lRoot := GetAncestor(aWindow, GA_ROOT);
+  if lRoot = 0 then
+  begin
+    lRoot := aWindow;
+  end;
+
+  if GetClientRect(lRoot, lClient) then
+  begin
+    MapWindowPoints(lRoot, 0, lClient, 2);
+    lMonitorInfo := Default(TMonitorInfo);
+    lMonitorInfo.cbSize := SizeOf(lMonitorInfo);
+    if GetMonitorInfo(MonitorFromWindow(lRoot, MONITOR_DEFAULTTONEAREST), @lMonitorInfo) and
+      IntersectRect(lOnMonitor, lClient, lMonitorInfo.rcMonitor) and
+      TryGetScreenScaleFromRect(lRoot, lOnMonitor, aScale) then
+    begin
+      Exit(True);
+    end;
+    if TryGetScreenScaleFromRect(lRoot, lClient, aScale) then
+    begin
+      Exit(True);
+    end;
+  end;
+  Result := GetWindowRect(lRoot, lWindowRect) and TryGetScreenScaleFromRect(lRoot, lWindowRect, aScale);
 end;
 
 function TMsaaScreenScale.IsIdentity: Boolean;
@@ -1980,34 +2021,44 @@ begin
   aEndUpAt := lDispatch;
 end;
 
+// x and y are logical screen coordinates of this thread.
 function TAccessibilityMsaaProvider.HitTestNativeChildWindow(x: Integer; y: Integer): OleVariant;
 var
-  lClient: IAccessible;
+  lChild: HWND;
+  lDirectAccess: IAccessibilityProviderDirectAccess;
   lDispatch: IDispatch;
-  lHit: OleVariant;
+  lPoint: TPoint;
+  lWindow: HWND;
 begin
   // Points without a framework element stay on this object unless a native child window lies there.
   Result := CHILDID_SELF;
-  if not TryGetStandardClient(lClient) then
+  lDirectAccess := DirectAccess;
+  if (lDirectAccess = nil) or not lDirectAccess.TryGetNativeWindowHandle(lWindow) or (lWindow = 0) or
+    not IsWindow(lWindow) then
   begin
     Exit;
   end;
 
-  lHit := Unassigned;
-  if lClient.accHitTest(x, y, lHit) <> S_OK then
+  // The same window oleacc's standard client proxy picks: the visible direct child under the point, disabled and
+  // transparent children included. It is found in this thread's coordinate space, so no point reaches oleacc, whose
+  // coordinate space for a DPI-unaware host is not established. The caller continues the descent on the returned
+  // window object with its own physical point, which is oleacc's documented contract.
+  lPoint := Point(x, y);
+  if not ScreenToClient(lWindow, lPoint) then
   begin
     Exit;
   end;
-  if VarType(lHit) = varDispatch then
+  lChild := ChildWindowFromPointEx(lWindow, lPoint, CWP_SKIPINVISIBLE);
+  if (lChild = 0) or (lChild = lWindow) then
   begin
-    Result := lHit;
-  end else if (VarType(lHit) = varInteger) and (Integer(lHit) <> CHILDID_SELF) then
+    Exit;
+  end;
+
+  // The window object the proxy returns for a child window.
+  lDispatch := nil;
+  if Succeeded(AccessibleObjectFromWindow(lChild, OBJID_WINDOW, IDispatch, lDispatch)) and (lDispatch <> nil) then
   begin
-    lDispatch := nil;
-    if (lClient.Get_accChild(lHit, lDispatch) = S_OK) and (lDispatch <> nil) then
-    begin
-      Result := lDispatch;
-    end;
+    Result := lDispatch;
   end;
 end;
 

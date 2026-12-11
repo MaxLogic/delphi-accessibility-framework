@@ -317,6 +317,7 @@ type
     function RawElementProviderReturns: Integer;
     function PropertyChangedCalls(aPropertyId: PROPERTYID): Integer;
     procedure SetHelpTextChanged(const aCallback: TProc);
+    procedure SetNotificationTickFloor(aMinimumTicks: Int64);
   end;
 
   TListBoxPerformanceTestUiaApi = class(TInterfacedObject, IListBoxPerformanceTestUiaApi)
@@ -327,6 +328,7 @@ type
     fRawElementProviderReturns: Integer;
     fPropertyChangedCalls: TDictionary<PROPERTYID, Integer>;
     fOnHelpTextChanged: TProc;
+    fNotificationTickFloor: Int64;
     fToggleChangeTarget: Pointer;
     fToggleNewState: Integer;
     fToggleOldState: Integer;
@@ -341,6 +343,7 @@ type
     function RawElementProviderReturns: Integer;
     function PropertyChangedCalls(aPropertyId: PROPERTYID): Integer;
     procedure SetHelpTextChanged(const aCallback: TProc);
+    procedure SetNotificationTickFloor(aMinimumTicks: Int64);
     function RaiseAutomationEvent(const aProvider: IRawElementProviderSimple; aEventId: EVENTID): HRESULT;
     function RaiseAutomationPropertyChanged(const aProvider: IRawElementProviderSimple; aPropertyId: PROPERTYID;
       const aOldValue: OleVariant; const aNewValue: OleVariant): HRESULT;
@@ -591,6 +594,7 @@ begin
   TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
   TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
@@ -1473,12 +1477,27 @@ begin
   fOnHelpTextChanged := aCallback;
 end;
 
+procedure TListBoxPerformanceTestUiaApi.SetNotificationTickFloor(aMinimumTicks: Int64);
+begin
+  fNotificationTickFloor := aMinimumTicks;
+end;
+
 function TListBoxPerformanceTestUiaApi.RaiseNotification(const aProvider: IRawElementProviderSimple;
   aNotificationKind: NotificationKind; aNotificationProcessing: NotificationProcessing; const aDisplayString: WideString;
   const aActivityId: WideString): HRESULT;
+var
+  lStartTicks: Int64;
 begin
   fLastNotificationProcessing := aNotificationProcessing;
   fLastNotificationText := aDisplayString;
+  if fNotificationTickFloor > 0 then
+  begin
+    lStartTicks := TStopwatch.GetTimeStamp;
+    while (TStopwatch.GetTimeStamp - lStartTicks) < fNotificationTickFloor do
+    begin
+      // Ensure the mock dispatch spans at least the requested QPC ticks on fast CPUs.
+    end;
+  end;
   Result := S_OK;
 end;
 
@@ -2151,6 +2170,7 @@ begin
   TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
   TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
@@ -2175,9 +2195,9 @@ begin
     Assert.IsTrue(JsonIntValue(lJson, 'providerFocusAnnouncementTextTotalElapsedTicks') > 0,
       'Focus announcement total timing should accumulate speech text construction cost.');
     Assert.AreEqual(Int64(2), JsonIntValue(lJson, 'providerNotificationCount'));
-    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationLastElapsedTicks') > 0,
+    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationLastElapsedTicks') >= 2,
       'Notification timing should identify whether UIA event dispatch is slow.');
-    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationTotalElapsedTicks') > 0,
+    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationTotalElapsedTicks') >= 4,
       'Notification total timing should accumulate UIA event dispatch cost.');
   finally
     lForm.Free;
@@ -3910,6 +3930,7 @@ begin
   TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
   lCoInit := CoInitialize(nil);
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lOtherForm := nil;
   lForm := TForm.Create(nil);
@@ -4152,6 +4173,7 @@ var
 begin
   ResetManager;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
@@ -4389,6 +4411,7 @@ var
 begin
   ResetManager;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   lUnrelatedWindow := 0;
@@ -4483,6 +4506,7 @@ begin
   ResetManager;
   lPreviousIdle := Application.OnIdle;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lCallbacks := TListMaintenanceCallbacks.Create;
   lForm := TForm.Create(nil);
@@ -4597,6 +4621,7 @@ begin
   ResetManager;
   lPreviousIdle := Application.OnIdle;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
@@ -4639,6 +4664,7 @@ var
 begin
   ResetManager;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try
@@ -4769,6 +4795,7 @@ var
 begin
   ResetManager;
   lApi := TListBoxPerformanceTestUiaApi.Create;
+  lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
   lForm := TForm.Create(nil);
   try

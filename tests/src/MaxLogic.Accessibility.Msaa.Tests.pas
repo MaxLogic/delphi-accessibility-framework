@@ -3649,13 +3649,19 @@ end;
 procedure TAccessibilityMsaaTests.ProviderDisconnectReleasesCrossApartmentMsaaStub;
 var
   lAccessible: IAccessible;
+  lChildAccessible: IAccessible;
+  lChildAccessible2: IAccessible;
   lChildDestroyed: Boolean;
   lChildNode: IAccessibilityProviderNode;
-  lChildAccessible: IAccessible;
   lChildStream: IStream;
+  lChildStream2: IStream;
   lChildStreamPtr: Pointer;
+  lChildStreamPtr2: Pointer;
   lDeadline: UInt64;
   lMsg: TMsg;
+  lPostDisconnectChildHr: HRESULT;
+  lPostDisconnectChildHr2: HRESULT;
+  lPostDisconnectRootHr: HRESULT;
   lRawChild: IRawElementProviderSimple;
   lRawRoot: IRawElementProviderSimple;
   lReleaseRemote: TEvent;
@@ -3663,6 +3669,7 @@ var
   lRootNode: IAccessibilityProviderNode;
   lRootStream: IStream;
   lRootStreamPtr: Pointer;
+  lTempAccessible: IAccessible;
   lUnmarshaled: TEvent;
   lWorker: TThread;
   lWorkerError: string;
@@ -3671,6 +3678,10 @@ begin
   lChildDestroyed := False;
   lRootStreamPtr := nil;
   lChildStreamPtr := nil;
+  lChildStreamPtr2 := nil;
+  lPostDisconnectRootHr := S_OK;
+  lPostDisconnectChildHr := S_OK;
+  lPostDisconnectChildHr2 := S_OK;
   lWorkerError := '';
   lUnmarshaled := TEvent.Create(nil, True, False, '');
   lReleaseRemote := TEvent.Create(nil, True, False, '');
@@ -3682,24 +3693,34 @@ begin
     lRawRoot := lRootNode.RawElementProvider;
     lRawChild := lChildNode.RawElementProvider;
     lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawRoot);
+    lTempAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
     lChildAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
+    lTempAccessible := nil;
+    lChildAccessible2 := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
     lRawRoot := nil;
     lRawChild := nil;
     Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lAccessible, lRootStream));
     Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lChildAccessible,
       lChildStream));
+    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lChildAccessible2,
+      lChildStream2));
     lRootStreamPtr := Pointer(lRootStream);
     Pointer(lRootStream) := nil;
     lChildStreamPtr := Pointer(lChildStream);
     Pointer(lChildStream) := nil;
+    lChildStreamPtr2 := Pointer(lChildStream2);
+    Pointer(lChildStream2) := nil;
     lChildNode := nil;
     lAccessible := nil;
     lChildAccessible := nil;
+    lChildAccessible2 := nil;
 
     lWorker := TThread.CreateAnonymousThread(
       procedure
       var
+        lChildCount: Integer;
         lRemoteChild: IAccessible;
+        lRemoteChild2: IAccessible;
         lRemoteRoot: IAccessible;
         lResult: HRESULT;
       begin
@@ -3722,10 +3743,33 @@ begin
             if Failed(lResult) then
             begin
               lWorkerError := Format('Unmarshal child failed: 0x%.8x', [Cardinal(lResult)]);
+            end else begin
+              lResult := CoGetInterfaceAndReleaseStream(IStream(lChildStreamPtr2), IID_IAccessible, lRemoteChild2);
+              lChildStreamPtr2 := nil;
+              if Failed(lResult) then
+              begin
+                lWorkerError := Format('Unmarshal second child failed: 0x%.8x', [Cardinal(lResult)]);
+              end;
             end;
           end;
           lUnmarshaled.SetEvent;
           lReleaseRemote.WaitFor(5000);
+          if lRemoteRoot <> nil then
+          begin
+            lChildCount := -1;
+            lPostDisconnectRootHr := lRemoteRoot.Get_accChildCount(lChildCount);
+          end;
+          if lRemoteChild <> nil then
+          begin
+            lChildCount := -1;
+            lPostDisconnectChildHr := lRemoteChild.Get_accChildCount(lChildCount);
+          end;
+          if lRemoteChild2 <> nil then
+          begin
+            lChildCount := -1;
+            lPostDisconnectChildHr2 := lRemoteChild2.Get_accChildCount(lChildCount);
+          end;
+          lRemoteChild2 := nil;
           lRemoteChild := nil;
           lRemoteRoot := nil;
         finally
@@ -3752,6 +3796,28 @@ begin
 
     Assert.IsTrue(lChildDestroyed, 'Disconnect must release cross-apartment COM stubs on child MSAA wrappers.');
     Assert.IsTrue(lRootDestroyed, 'Disconnect must release cross-apartment COM stubs on root MSAA wrappers.');
+
+    lReleaseRemote.SetEvent;
+    lDeadline := GetTickCount64 + 5000;
+    while (WaitForSingleObject(lWorker.Handle, 10) = WAIT_TIMEOUT) and (GetTickCount64 < lDeadline) do
+    begin
+      while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+      begin
+        TranslateMessage(lMsg);
+        DispatchMessage(lMsg);
+      end;
+    end;
+    Assert.AreEqual<DWORD>(WAIT_OBJECT_0, WaitForSingleObject(lWorker.Handle, 0),
+      'Worker thread timed out calling disconnected MSAA proxies.');
+    Assert.IsTrue((lPostDisconnectRootHr = RPC_E_DISCONNECTED) or (lPostDisconnectRootHr = CO_E_OBJNOTCONNECTED),
+      Format('Expected RPC_E_DISCONNECTED or CO_E_OBJNOTCONNECTED for root proxy after disconnect, got 0x%.8x.',
+        [Cardinal(lPostDisconnectRootHr)]));
+    Assert.IsTrue((lPostDisconnectChildHr = RPC_E_DISCONNECTED) or (lPostDisconnectChildHr = CO_E_OBJNOTCONNECTED),
+      Format('Expected RPC_E_DISCONNECTED or CO_E_OBJNOTCONNECTED for child proxy after disconnect, got 0x%.8x.',
+        [Cardinal(lPostDisconnectChildHr)]));
+    Assert.IsTrue((lPostDisconnectChildHr2 = RPC_E_DISCONNECTED) or (lPostDisconnectChildHr2 = CO_E_OBJNOTCONNECTED),
+      Format('Expected RPC_E_DISCONNECTED or CO_E_OBJNOTCONNECTED for second child proxy after disconnect, got 0x%.8x.',
+        [Cardinal(lPostDisconnectChildHr2)]));
   finally
     lReleaseRemote.SetEvent;
     if lWorker <> nil then
@@ -3774,6 +3840,10 @@ begin
     if lChildStreamPtr <> nil then
     begin
       IStream(lChildStreamPtr)._Release;
+    end;
+    if lChildStreamPtr2 <> nil then
+    begin
+      IStream(lChildStreamPtr2)._Release;
     end;
     lReleaseRemote.Free;
     lUnmarshaled.Free;

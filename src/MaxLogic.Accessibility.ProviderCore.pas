@@ -139,6 +139,7 @@ type
     fItemStatusProperty: string;
     fItemTypeProperty: string;
     fMsaaChildrenAreVirtual: Boolean;
+    fMsaaWrapper: TInterfacedObject;
     fMsaaWrappers: TList<TInterfacedObject>;
     fNameProperty: string;
     fNativeWindowOwner: TComponent;
@@ -674,6 +675,7 @@ destructor TAccessibilityProviderNode.Destroy;
 begin
   ClearHostProviderCache;
   DetachChildrenFromParentDestruction;
+  fMsaaWrapper := nil;
   fMsaaWrappers.Free;
   fOwnerLink.Free;
   fProperties.Free;
@@ -1739,18 +1741,40 @@ end;
 procedure TAccessibilityProviderNode.DisconnectMsaaWrappers;
 var
   i: Integer;
+  lCount: Integer;
+  lIndex: Integer;
+  lSingleWrapper: IUnknown;
   lWrappers: TArray<IUnknown>;
 begin
   if (fMsaaWrappers = nil) or (fMsaaWrappers.Count = 0) then
   begin
     FreeAndNil(fMsaaWrappers);
+    lSingleWrapper := fMsaaWrapper;
+    fMsaaWrapper := nil;
+    if lSingleWrapper <> nil then
+    begin
+      CoDisconnectObject(lSingleWrapper, 0);
+    end;
     Exit;
   end;
 
-  SetLength(lWrappers, fMsaaWrappers.Count);
+  lCount := fMsaaWrappers.Count;
+  if fMsaaWrapper <> nil then
+  begin
+    Inc(lCount);
+  end;
+  SetLength(lWrappers, lCount);
+  lIndex := 0;
+  if fMsaaWrapper <> nil then
+  begin
+    lWrappers[lIndex] := fMsaaWrapper;
+    Inc(lIndex);
+    fMsaaWrapper := nil;
+  end;
   for i := 0 to Pred(fMsaaWrappers.Count) do
   begin
-    lWrappers[i] := fMsaaWrappers[i];
+    lWrappers[lIndex] := fMsaaWrappers[i];
+    Inc(lIndex);
   end;
   FreeAndNil(fMsaaWrappers);
 
@@ -1799,26 +1823,32 @@ begin
   begin
     Exit;
   end;
+  if fMsaaWrapper = nil then
+  begin
+    fMsaaWrapper := aWrapper;
+    Exit;
+  end;
   if fMsaaWrappers = nil then
   begin
     fMsaaWrappers := TList<TInterfacedObject>.Create;
   end;
-  if fMsaaWrappers.IndexOf(aWrapper) < 0 then
-  begin
-    fMsaaWrappers.Add(aWrapper);
-  end;
+  fMsaaWrappers.Add(aWrapper);
 end;
 
 procedure TAccessibilityProviderNode.UnregisterMsaaWrapper(aWrapper: TInterfacedObject);
 begin
-  if (aWrapper = nil) or (fMsaaWrappers = nil) then
+  if aWrapper = nil then
   begin
     Exit;
   end;
-  fMsaaWrappers.Remove(aWrapper);
-  if fMsaaWrappers.Count = 0 then
+  if fMsaaWrapper = aWrapper then
   begin
-    FreeAndNil(fMsaaWrappers);
+    fMsaaWrapper := nil;
+    Exit;
+  end;
+  if fMsaaWrappers <> nil then
+  begin
+    fMsaaWrappers.Remove(aWrapper);
   end;
 end;
 

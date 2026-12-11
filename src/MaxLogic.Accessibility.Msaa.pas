@@ -37,6 +37,16 @@ type
       overload; static;
   end;
 
+  // Converts a point of aWindow from this thread's logical screen coordinates to physical screen coordinates, with
+  // the contract of LogicalToPhysicalPointForPerMonitorDPI.
+  TAccessibilityMsaaPointConversion = function(aWindow: HWND; var aPoint: TPoint): BOOL; stdcall;
+
+  TAccessibilityMsaaInternals = record
+  public
+    // Replaces the logical-to-physical conversion, so tests can emulate display scaling. Nil restores the default.
+    class procedure SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion); static;
+  end;
+
 implementation
 
 uses
@@ -119,6 +129,7 @@ type
     function SelectionItemProvider(out aProvider: ISelectionItemProvider): Boolean;
     function SelfChild(const aChild: OleVariant): Boolean;
     function ToggleProvider(out aProvider: IToggleProvider): Boolean;
+    function TryGetScreenScaleWindow(out aWindow: HWND): Boolean;
     function TryGetStandardClient(out aClient: IAccessible): Boolean;
     function TryGetLogicalFocus(out aChildId: Integer; out aAllowNativeFocus: Boolean): Boolean;
     function TryGetSelectionItemSelected(out aSelected: Boolean): Boolean;
@@ -354,6 +365,90 @@ begin
   end;
   lProperty := PROPID_ACC_STATE;
   Result := lServices.ClearHwndProps(aHwnd, DWORD(OBJID_CLIENT), CHILDID_SELF, @lProperty, 1);
+end;
+
+type
+  // Maps between this thread's logical screen coordinates and physical screen coordinates within one window. MSAA
+  // passes physical points to accHitTest and expects physical rectangles from accLocation; a DPI-unaware or
+  // system-aware window works in logical coordinates. For a per-monitor-aware window both are the same.
+  TMsaaScreenScale = record
+    LogicalOrigin: TPoint;
+    LogicalSpan: TPoint;
+    PhysicalOrigin: TPoint;
+    PhysicalSpan: TPoint;
+    function IsIdentity: Boolean;
+    function ToLogical(const aPoint: TPoint): TPoint;
+    function ToPhysical(const aPoint: TPoint): TPoint;
+  end;
+
+var
+  gLogicalToPhysicalPoint: TAccessibilityMsaaPointConversion;
+
+class procedure TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion);
+begin
+  gLogicalToPhysicalPoint := aConversion;
+end;
+
+function LogicalToPhysicalWindowPoint(aWindow: HWND; var aPoint: TPoint): Boolean;
+begin
+  if Assigned(gLogicalToPhysicalPoint) then
+  begin
+    Exit(gLogicalToPhysicalPoint(aWindow, aPoint));
+  end;
+  Result := LogicalToPhysicalPointForPerMonitorDPI(aWindow, aPoint);
+end;
+
+// LogicalToPhysicalPointForPerMonitorDPI fails for points outside aWindow, and rectangles of scrolled or clipped
+// elements can lie outside it. Two inner corners of the window define the linear mapping for every point instead.
+function TryGetScreenScale(aWindow: HWND; out aScale: TMsaaScreenScale): Boolean;
+var
+  lFarCorner: TPoint;
+  lNearCorner: TPoint;
+  lRect: TRect;
+begin
+  aScale := Default(TMsaaScreenScale);
+  if (aWindow = 0) or not GetWindowRect(aWindow, lRect) or (lRect.Width < 2) or (lRect.Height < 2) then
+  begin
+    Exit(False);
+  end;
+
+  lNearCorner := lRect.TopLeft;
+  lFarCorner := Point(lRect.Right - 1, lRect.Bottom - 1);
+  aScale.LogicalOrigin := lNearCorner;
+  aScale.LogicalSpan := lFarCorner - lNearCorner;
+  if not LogicalToPhysicalWindowPoint(aWindow, lNearCorner) or
+    not LogicalToPhysicalWindowPoint(aWindow, lFarCorner) then
+  begin
+    Exit(False);
+  end;
+  aScale.PhysicalOrigin := lNearCorner;
+  aScale.PhysicalSpan := lFarCorner - lNearCorner;
+  Result := (aScale.PhysicalSpan.X > 0) and (aScale.PhysicalSpan.Y > 0);
+end;
+
+function TMsaaScreenScale.IsIdentity: Boolean;
+begin
+  Result := (LogicalOrigin = PhysicalOrigin) and (LogicalSpan = PhysicalSpan);
+end;
+
+function TMsaaScreenScale.ToLogical(const aPoint: TPoint): TPoint;
+begin
+  if IsIdentity then
+  begin
+    Exit(aPoint);
+  end;
+  Result.X := LogicalOrigin.X + MulDiv(aPoint.X - PhysicalOrigin.X, LogicalSpan.X, PhysicalSpan.X);
+  Result.Y := LogicalOrigin.Y + MulDiv(aPoint.Y - PhysicalOrigin.Y, LogicalSpan.Y, PhysicalSpan.Y);
+end;
+
+function TMsaaScreenScale.ToPhysical(const aPoint: TPoint): TPoint;
+begin
+  if IsIdentity then
+  begin
+    Exit(aPoint);
+  end;
+  Result.X := PhysicalOrigin.X + MulDiv(aPoint.X - LogicalOrigin.X, PhysicalSpan.X, LogicalSpan.X);
+  Result.Y := PhysicalOrigin.Y + MulDiv(aPoint.Y - LogicalOrigin.Y, PhysicalSpan.Y, LogicalSpan.Y);
 end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;
@@ -1736,8 +1831,10 @@ var
   lFragment: IRawElementProviderFragment;
   lGeometryAccess: IAccessibilityProviderGeometryAccess;
   lItem: TCustomActionControl;
-  lOrigin: TPoint;
   lPreviousFailures: NativeUInt;
+  lRect: TRect;
+  lScale: TMsaaScreenScale;
+  lWindow: HWND;
 begin
   try
     pxLeft := 0;
@@ -1756,36 +1853,37 @@ begin
         Exit(S_FALSE);
       end;
 
-      lOrigin := lItem.ClientToScreen(Point(0, 0));
-      pxLeft := lOrigin.X;
-      pyTop := lOrigin.Y;
-      pcxWidth := lItem.Width;
-      pcyHeight := lItem.Height;
-      Exit(S_OK);
-    end;
+      lRect := TRect.Create(lItem.ClientToScreen(Point(0, 0)), lItem.Width, lItem.Height);
+    end else begin
+      lGeometryAccess := GeometryAccess;
+      if (lGeometryAccess = nil) or not lGeometryAccess.TryGetBoundingRectangle(lBounds) then
+      begin
+        lFragment := Fragment;
+        lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
+        if (lFragment = nil) or not
+          TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Get_BoundingRectangle(lBounds),
+            lPreviousFailures, 'MSAA Get_BoundingRectangle', True) then
+        begin
+          Exit(S_FALSE);
+        end;
+      end;
 
-    lGeometryAccess := GeometryAccess;
-    if (lGeometryAccess = nil) or not lGeometryAccess.TryGetBoundingRectangle(lBounds) then
-    begin
-      lFragment := Fragment;
-      lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
-      if (lFragment = nil) or not
-        TAccessibilityDiagnostics.ProviderCallSucceeded(lFragment.Get_BoundingRectangle(lBounds),
-          lPreviousFailures, 'MSAA Get_BoundingRectangle', True) then
+      if (lBounds.Width <= 0) or (lBounds.Height <= 0) then
       begin
         Exit(S_FALSE);
       end;
+      lRect := TRect.Create(Point(Round(lBounds.Left), Round(lBounds.Top)), Round(lBounds.Width),
+        Round(lBounds.Height));
     end;
 
-    if (lBounds.Width <= 0) or (lBounds.Height <= 0) then
+    if TryGetScreenScaleWindow(lWindow) and TryGetScreenScale(lWindow, lScale) then
     begin
-      Exit(S_FALSE);
+      lRect := TRect.Create(lScale.ToPhysical(lRect.TopLeft), lScale.ToPhysical(lRect.BottomRight));
     end;
-
-    pxLeft := Round(lBounds.Left);
-    pyTop := Round(lBounds.Top);
-    pcxWidth := Round(lBounds.Width);
-    pcyHeight := Round(lBounds.Height);
+    pxLeft := lRect.Left;
+    pyTop := lRect.Top;
+    pcxWidth := lRect.Width;
+    pcyHeight := lRect.Height;
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
@@ -1796,6 +1894,31 @@ begin
     pcyHeight := 0;
     Result := E_UNEXPECTED;
   end;
+end;
+
+// The window whose scale applies to this element: its own window, otherwise the window of its fragment root.
+function TAccessibilityMsaaProvider.TryGetScreenScaleWindow(out aWindow: HWND): Boolean;
+var
+  lFragment: IRawElementProviderFragment;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRootAccess: IAccessibilityProviderDirectAccess;
+begin
+  aWindow := 0;
+  if (fDirectAccess <> nil) and fDirectAccess.TryGetNativeWindowHandle(aWindow) and (aWindow <> 0) then
+  begin
+    Exit(True);
+  end;
+
+  lFragment := Fragment;
+  lRoot := nil;
+  if (lFragment = nil) or Failed(lFragment.Get_FragmentRoot(lRoot)) or (lRoot = nil) or
+    not Supports(lRoot, IAccessibilityProviderDirectAccess, lRootAccess) or
+    not lRootAccess.TryGetNativeWindowHandle(aWindow) then
+  begin
+    aWindow := 0;
+    Exit(False);
+  end;
+  Result := aWindow <> 0;
 end;
 
 function TAccessibilityMsaaProvider.TryGetStandardClient(out aClient: IAccessible): Boolean;
@@ -2032,16 +2155,25 @@ var
   lHitResult: HResult;
   lRoot: IRawElementProviderFragmentRoot;
   lRootAccess: IAccessibilityProviderRootAccess;
+  lPoint: TPoint;
   lPreviousFailures: NativeUInt;
+  lScale: TMsaaScreenScale;
+  lWindow: HWND;
 begin
   try
     pvarChild := Unassigned;
+    // MSAA passes physical screen coordinates; the hit tests below work in this thread's logical coordinates.
+    lPoint := Point(xLeft, yTop);
+    if TryGetScreenScaleWindow(lWindow) and TryGetScreenScale(lWindow, lScale) then
+    begin
+      lPoint := lScale.ToLogical(lPoint);
+    end;
     lRootAccess := RootAccess;
     if lRootAccess <> nil then
     begin
       lHitProvider := nil;
       lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
-      lHitResult := lRootAccess.DirectElementProviderFromPoint(xLeft, yTop, lHitProvider);
+      lHitResult := lRootAccess.DirectElementProviderFromPoint(lPoint.X, lPoint.Y, lHitProvider);
       if lHitResult = E_UNEXPECTED then
       begin
         TAccessibilityDiagnostics.CheckProviderFailure(lHitResult, lPreviousFailures, 'MSAA DirectElementProviderFromPoint');
@@ -2056,21 +2188,21 @@ begin
         end;
 
         // Native controls without a framework provider, such as tree and list views, keep their own objects.
-        pvarChild := HitTestNativeChildWindow(xLeft, yTop);
+        pvarChild := HitTestNativeChildWindow(lPoint.X, lPoint.Y);
         Exit(S_OK);
       end;
     end;
 
     lPreviousFailures := TAccessibilityDiagnostics.BoundaryFailureCount;
     if (fProvider <> nil) and Supports(fProvider, IRawElementProviderFragmentRoot, lRoot) and
-      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.ElementProviderFromPoint(xLeft, yTop, lHit),
+      TAccessibilityDiagnostics.ProviderCallSucceeded(lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit),
         lPreviousFailures, 'MSAA ElementProviderFromPoint', True) and (lHit <> nil) then
     begin
       pvarChild := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lHit as IRawElementProviderSimple));
       Exit(S_OK);
     end;
 
-    pvarChild := HitTestNativeChildWindow(xLeft, yTop);
+    pvarChild := HitTestNativeChildWindow(lPoint.X, lPoint.Y);
     Result := S_OK;
   except
     // Translate Delphi exceptions before they cross the COM boundary.

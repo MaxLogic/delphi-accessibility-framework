@@ -3713,12 +3713,13 @@ type
   TMtaAccessibleHolder = class
   private
     fCallResult: HRESULT;
+    // Written only by the worker, before it signals fUnmarshaled; read it only after WaitUntilHeld succeeded.
     fError: string;
     fRelease: TEvent;
     fStreamPtr: Pointer;
     fUnmarshaled: TEvent;
     fWorker: TThread;
-    function EndWorker: Boolean;
+    function EndWorker(out aError: string): Boolean;
     procedure Run;
   public
     constructor Create;
@@ -3740,10 +3741,15 @@ const
 function CoCancelCall(dwThreadId: DWORD; ulTimeout: ULONG): HRESULT; stdcall; external 'ole32.dll';
 function CoEnableCallCancellation(pReserved: Pointer): HRESULT; stdcall; external 'ole32.dll';
 
-// Waits for aHandle while dispatching the messages that cross-apartment calls into this STA need.
+// Waits for aHandle while dispatching the messages that cross-apartment calls into this STA need. The deadline is
+// checked before every message and each pass dispatches a bounded number, so a queue that never drains cannot hold
+// the wait past it.
 function PumpUntilSignaled(aHandle: THandle; aTimeoutMs: Cardinal): Boolean;
+const
+  cMaxMessagesPerPass = 100;
 var
   lMsg: TMsg;
+  lPumped: Integer;
   lStopwatch: TStopwatch;
 begin
   lStopwatch := TStopwatch.StartNew;
@@ -3752,10 +3758,13 @@ begin
     begin
       Exit(True);
     end;
-    while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+    lPumped := 0;
+    while (lPumped < cMaxMessagesPerPass) and (lStopwatch.ElapsedMilliseconds < aTimeoutMs) and
+      PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
     begin
       TranslateMessage(lMsg);
       DispatchMessage(lMsg);
+      Inc(lPumped);
     end;
     MsgWaitForMultipleObjects(1, aHandle, False, 10, QS_ALLINPUT);
   until lStopwatch.ElapsedMilliseconds >= aTimeoutMs;
@@ -3781,6 +3790,7 @@ end;
 
 class procedure TMtaAccessibleHolder.Dispose(var aHolder: TMtaAccessibleHolder);
 var
+  lError: string;
   lHolder: TMtaAccessibleHolder;
 begin
   lHolder := aHolder;
@@ -3789,20 +3799,22 @@ begin
   begin
     Exit;
   end;
-  if lHolder.EndWorker then
+  if lHolder.EndWorker(lError) then
   begin
     lHolder.Free;
   end else begin
-    System.WriteLn(ErrOutput, 'TMtaAccessibleHolder: ' + lHolder.Error +
+    // lError is local: the abandoned worker may still write the holder's fields.
+    System.WriteLn(ErrOutput, 'TMtaAccessibleHolder: ' + lError +
       ' The worker thread and its holder are abandoned, not freed.');
   end;
 end;
 
 // Lets the worker make its last call and waits for it to end while pumping this STA, which the call may need. A
 // worker still blocked after that, such as in a call this STA cannot answer, has its outgoing call cancelled and gets
-// one more bounded wait.
-function TMtaAccessibleHolder.EndWorker: Boolean;
+// one more bounded wait. On a timeout the reason goes to aError only, never to a field the worker also writes.
+function TMtaAccessibleHolder.EndWorker(out aError: string): Boolean;
 begin
+  aError := '';
   fRelease.SetEvent;
   if fWorker = nil then
   begin
@@ -3816,7 +3828,7 @@ begin
   end;
   if not Result then
   begin
-    fError := Format('The MTA worker thread %d did not end within %d ms, even after its call was cancelled.',
+    aError := Format('The MTA worker thread %d did not end within %d ms, even after its call was cancelled.',
       [fWorker.ThreadID, 2 * cMtaHolderTimeoutMs]);
     Exit;
   end;
@@ -3824,9 +3836,19 @@ begin
 end;
 
 function TMtaAccessibleHolder.CallAfterRelease(out aResult: HRESULT): Boolean;
+var
+  lError: string;
 begin
-  Result := (fWorker <> nil) and EndWorker;
-  aResult := fCallResult;
+  aResult := E_FAIL;
+  Result := (fWorker <> nil) and EndWorker(lError);
+  if Result then
+  begin
+    // The worker has ended, so its call result is final.
+    aResult := fCallResult;
+  end else if lError <> '' then
+  begin
+    System.WriteLn(ErrOutput, 'TMtaAccessibleHolder: ' + lError);
+  end;
 end;
 
 function TMtaAccessibleHolder.Hold(const aAccessible: IAccessible): HRESULT;

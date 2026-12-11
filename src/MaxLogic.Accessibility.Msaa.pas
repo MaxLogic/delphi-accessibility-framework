@@ -41,6 +41,10 @@ type
   // the contract of LogicalToPhysicalPointForPerMonitorDPI.
   TAccessibilityMsaaPointConversion = function(aWindow: HWND; var aPoint: TPoint): BOOL; stdcall;
 
+  // Reports the DPI aWindow is drawn at and the effective DPI of its monitor, with the contract of GetDpiForWindow
+  // and GetDpiForMonitor(MDT_EFFECTIVE_DPI).
+  TAccessibilityMsaaWindowDpiQuery = function(aWindow: HWND; out aLogicalDpi, aPhysicalDpi: UINT): BOOL; stdcall;
+
   TAccessibilityMsaaInternals = record
   public
     class function DetachedHostedShellInstanceSize: Integer; static;
@@ -50,6 +54,8 @@ type
     class function LiveWrapperCount: Integer; static;
     // Replaces the logical-to-physical conversion, so tests can emulate display scaling. Nil restores the default.
     class procedure SetLogicalToPhysicalPoint(aConversion: TAccessibilityMsaaPointConversion); static;
+    // Replaces the window and monitor DPI query, so tests can emulate display scaling. Nil restores the default.
+    class procedure SetWindowDpiQuery(aQuery: TAccessibilityMsaaWindowDpiQuery); static;
   end;
 
 implementation
@@ -385,35 +391,48 @@ begin
 end;
 
 type
-  // Maps between this thread's logical screen coordinates and physical screen coordinates within one window. MSAA
-  // passes physical points to accHitTest and expects physical rectangles from accLocation; a DPI-unaware or
-  // system-aware window works in logical coordinates. For a per-monitor-aware window both are the same.
+  // Maps between this thread's logical screen coordinates and physical screen coordinates for one top-level window.
+  // MSAA passes physical points to accHitTest and expects physical rectangles from accLocation. A DPI-unaware or
+  // system-aware window works in logical coordinates, and DWM scales the whole window by the ratio of the monitor's
+  // effective DPI to the DPI the window is drawn at. For a per-monitor-aware window, and at 100 %, both DPIs are
+  // equal and the coordinates stay unchanged.
   //
-  // Windows converts each logical point to one rounded physical pixel, so a logical edge E lies at physical
-  // Convert(E) and logical pixel X covers the physical pixels from Convert(X) up to Convert(X + 1). Where the
-  // conversion succeeds (points inside the window) the mapping uses it directly; elsewhere, such as rectangles of
-  // scrolled or clipped elements, it uses the linear map with the exact scale ratio (LogicalSpan : PhysicalSpan in
-  // lowest terms) and rounds outward. The ratio is never the quotient of two converted corners: their rounding would
-  // put boundary pixels of fractional scales into the neighbouring element.
+  // The ratio comes from the two DPI values, never from converted points: each converted point is rounded, so a ratio
+  // or an edge measured from them misplaces boundary pixels at fractional scales and in small windows. The only
+  // converted point is the window's own top-left, which always lies inside the window. Logical pixel X covers the
+  // physical pixels p with floor((p - PhysicalOrigin) * LogicalDpi / PhysicalDpi) = X - LogicalOrigin.
   TMsaaScreenScale = record
-    Window: HWND;
+    LogicalDpi: Integer;
     LogicalOrigin: TPoint;
-    LogicalSpan: TPoint;
+    PhysicalDpi: Integer;
     PhysicalOrigin: TPoint;
-    PhysicalSpan: TPoint;
-    function IsIdentity: Boolean;
     // The logical point whose logical pixel holds the physical pixel aPoint.
     function ToLogical(const aPoint: TPoint): TPoint;
-    // Converts the edges; where a corner cannot be converted it floors the near and rounds up the exclusive far
-    // corner, so the physical rectangle covers the element.
+    // Floors the near and rounds up the exclusive far edges, so the physical rectangle covers the element and grows
+    // by less than one physical pixel on each side.
     function ToPhysicalRect(const aRect: TRect): TRect;
   end;
+
+  TGetDpiForWindowFunction = function(aWindow: HWND): UINT; stdcall;
+  TGetDpiForMonitorFunction = function(aMonitor: HMONITOR; aDpiType: Integer; out aDpiX, aDpiY: UINT): HResult;
+    stdcall;
+  TSetThreadDpiAwarenessContextFunction = function(aContext: DPI_AWARENESS_CONTEXT): DPI_AWARENESS_CONTEXT; stdcall;
+
+const
+  cMdtEffectiveDpi = 0;
 
 var
   gLiveDetachedHostedMsaaShellCount: Integer;
   gLiveDetachedMsaaShellCount: Integer;
   gLiveMsaaWrapperCount: Integer;
   gLogicalToPhysicalPoint: TAccessibilityMsaaPointConversion;
+  gWindowDpiQuery: TAccessibilityMsaaWindowDpiQuery;
+  // Resolved once by LoadDpiFunctions. Concurrent first calls store the same addresses, and gDpiFunctionsLoaded is set
+  // after them.
+  gDpiFunctionsLoaded: Boolean;
+  gGetDpiForMonitor: TGetDpiForMonitorFunction;
+  gGetDpiForWindow: TGetDpiForWindowFunction;
+  gSetThreadDpiAwarenessContext: TSetThreadDpiAwarenessContextFunction;
 
 class function TAccessibilityMsaaInternals.DetachedHostedShellInstanceSize: Integer;
 begin
@@ -445,6 +464,11 @@ begin
   gLogicalToPhysicalPoint := aConversion;
 end;
 
+class procedure TAccessibilityMsaaInternals.SetWindowDpiQuery(aQuery: TAccessibilityMsaaWindowDpiQuery);
+begin
+  gWindowDpiQuery := aQuery;
+end;
+
 function LogicalToPhysicalWindowPoint(aWindow: HWND; var aPoint: TPoint): Boolean;
 begin
   if Assigned(gLogicalToPhysicalPoint) then
@@ -454,88 +478,79 @@ begin
   Result := LogicalToPhysicalPointForPerMonitorDPI(aWindow, aPoint);
 end;
 
-// The fraction with the smallest denominator in the closed range [aLowNum / aLowDen, aHighNum / aHighDen], for
-// 0 < low <= high and positive denominators (continued-fraction descent of the Stern-Brocot tree).
-procedure SimplestFractionInRange(aLowNum, aLowDen, aHighNum, aHighDen: Int64; out aNum, aDen: Int64);
+// GetDpiForWindow and SetThreadDpiAwarenessContext need Windows 10 1607, GetDpiForMonitor Windows 8.1; without them
+// the scale is unknown and coordinates stay unchanged.
+procedure LoadDpiFunctions;
 var
-  lDen: Int64;
-  lNum: Int64;
-  lWhole: Int64;
+  lShcore: HMODULE;
+  lUser32: HMODULE;
 begin
-  lWhole := (aLowNum + aLowDen - 1) div aLowDen;
-  if lWhole * aHighDen <= aHighNum then
+  if gDpiFunctionsLoaded then
   begin
-    aNum := lWhole;
-    aDen := 1;
     Exit;
   end;
-  // low is not a whole number and both bounds lie between lWhole - 1 and lWhole: recurse on the reciprocals of their
-  // fractional parts.
-  Dec(lWhole);
-  SimplestFractionInRange(aHighDen, aHighNum - lWhole * aHighDen, aLowDen, aLowNum - lWhole * aLowDen, lNum, lDen);
-  aNum := lWhole * lNum + lDen;
-  aDen := lNum;
+  lUser32 := GetModuleHandle(user32);
+  if lUser32 <> 0 then
+  begin
+    @gGetDpiForWindow := GetProcAddress(lUser32, 'GetDpiForWindow');
+    @gSetThreadDpiAwarenessContext := GetProcAddress(lUser32, 'SetThreadDpiAwarenessContext');
+  end;
+  // shcore.dll stays loaded for the process lifetime once loaded.
+  lShcore := LoadLibrary('shcore.dll');
+  if lShcore <> 0 then
+  begin
+    @gGetDpiForMonitor := GetProcAddress(lShcore, 'GetDpiForMonitor');
+  end;
+  gDpiFunctionsLoaded := True;
 end;
 
-// The exact scale ratio of one axis, from a logical span and its converted physical span. Each converted corner is
-// rounded by at most half a pixel, so the true ratio lies within (aPhysical +- 1) / aLogical. Windows scales are
-// ratios of DPI values (such as 144 : 96 = 3 : 2 at 150 %), which have small terms, so the simplest fraction in that
-// range is the exact ratio once the span exceeds a few dozen pixels.
-procedure ExactScaleRatio(aLogical, aPhysical: Integer; out aLogicalTerm, aPhysicalTerm: Integer);
+// The DPI aWindow is drawn at (96 when DPI-unaware, the system DPI when system-aware, the monitor DPI when
+// per-monitor-aware) and the effective DPI of the monitor it is on.
+function DefaultWindowDpi(aWindow: HWND; out aLogicalDpi, aPhysicalDpi: UINT): BOOL; stdcall;
 var
-  lDen: Int64;
-  lNum: Int64;
+  lDpiY: UINT;
+  lMonitor: HMONITOR;
+  lPrevious: DPI_AWARENESS_CONTEXT;
 begin
-  SimplestFractionInRange(Max(aPhysical - 1, 1), aLogical, aPhysical + 1, aLogical, lNum, lDen);
-  aPhysicalTerm := Integer(lNum);
-  aLogicalTerm := Integer(lDen);
+  Result := False;
+  aLogicalDpi := 0;
+  aPhysicalDpi := 0;
+  LoadDpiFunctions;
+  if not Assigned(gGetDpiForWindow) or not Assigned(gGetDpiForMonitor) or
+    not Assigned(gSetThreadDpiAwarenessContext) then
+  begin
+    Exit;
+  end;
+  aLogicalDpi := gGetDpiForWindow(aWindow);
+  lMonitor := MonitorFromWindow(aWindow, MONITOR_DEFAULTTONEAREST);
+  if (aLogicalDpi = 0) or (lMonitor = 0) then
+  begin
+    Exit;
+  end;
+  // GetDpiForMonitor virtualizes the result for a DPI-unaware or system-aware calling thread (96 or the system DPI),
+  // so the query runs as a per-monitor-aware thread.
+  lPrevious := gSetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if lPrevious = nil then
+  begin
+    lPrevious := gSetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+    if lPrevious = nil then
+    begin
+      Exit;
+    end;
+  end;
+  try
+    Result := Succeeded(gGetDpiForMonitor(lMonitor, cMdtEffectiveDpi, aPhysicalDpi, lDpiY)) and (aPhysicalDpi <> 0);
+  finally
+    gSetThreadDpiAwarenessContext(lPrevious);
+  end;
 end;
 
-// Converts two inner corners of aRect, which lies in aWindow, to define the linear mapping for every point.
-function TryGetScreenScaleFromRect(aWindow: HWND; const aRect: TRect; out aScale: TMsaaScreenScale): Boolean;
-var
-  lFarCorner: TPoint;
-  lLogicalSpan: TPoint;
-  lNearCorner: TPoint;
-  lPhysicalSpan: TPoint;
-begin
-  aScale := Default(TMsaaScreenScale);
-  if (aRect.Width < 2) or (aRect.Height < 2) then
-  begin
-    Exit(False);
-  end;
-
-  lNearCorner := aRect.TopLeft;
-  lFarCorner := Point(aRect.Right - 1, aRect.Bottom - 1);
-  aScale.Window := aWindow;
-  aScale.LogicalOrigin := lNearCorner;
-  lLogicalSpan := lFarCorner - lNearCorner;
-  if not LogicalToPhysicalWindowPoint(aWindow, lNearCorner) or
-    not LogicalToPhysicalWindowPoint(aWindow, lFarCorner) then
-  begin
-    Exit(False);
-  end;
-  aScale.PhysicalOrigin := lNearCorner;
-  lPhysicalSpan := lFarCorner - lNearCorner;
-  if (lPhysicalSpan.X <= 0) or (lPhysicalSpan.Y <= 0) then
-  begin
-    Exit(False);
-  end;
-  ExactScaleRatio(lLogicalSpan.X, lPhysicalSpan.X, aScale.LogicalSpan.X, aScale.PhysicalSpan.X);
-  ExactScaleRatio(lLogicalSpan.Y, lPhysicalSpan.Y, aScale.LogicalSpan.Y, aScale.PhysicalSpan.Y);
-  Result := True;
-end;
-
-// LogicalToPhysicalPointForPerMonitorDPI fails for points outside the given window, and rectangles of scrolled or
-// clipped elements can lie outside it, so the mapping comes from a region that is certainly convertible. The scale
-// belongs to the top-level window: its client area on its monitor first, because the corners of a window rect can
-// lie past the monitor edge (the frame of a maximized form, a partly off-screen form). Then the whole client area and
-// the window rect. If none converts, the caller keeps coordinates unchanged, as for a per-monitor-aware window.
+// The scale of aWindow's top-level window. False when both DPIs are equal (per-monitor-aware, or 100 %) or when the
+// DPIs or the window origin cannot be determined; the caller then keeps coordinates unchanged.
 function TryGetScreenScale(aWindow: HWND; out aScale: TMsaaScreenScale): Boolean;
 var
-  lClient: TRect;
-  lMonitorInfo: TMonitorInfo;
-  lOnMonitor: TRect;
+  lLogicalDpi: UINT;
+  lPhysicalDpi: UINT;
   lRoot: HWND;
   lWindowRect: TRect;
 begin
@@ -550,32 +565,26 @@ begin
     lRoot := aWindow;
   end;
 
-  if GetClientRect(lRoot, lClient) then
+  if Assigned(gWindowDpiQuery) then
   begin
-    MapWindowPoints(lRoot, 0, lClient, 2);
-    lMonitorInfo := Default(TMonitorInfo);
-    lMonitorInfo.cbSize := SizeOf(lMonitorInfo);
-    if GetMonitorInfo(MonitorFromWindow(lRoot, MONITOR_DEFAULTTONEAREST), @lMonitorInfo) and
-      IntersectRect(lOnMonitor, lClient, lMonitorInfo.rcMonitor) and
-      TryGetScreenScaleFromRect(lRoot, lOnMonitor, aScale) then
-    begin
-      Exit(True);
-    end;
-    if TryGetScreenScaleFromRect(lRoot, lClient, aScale) then
-    begin
-      Exit(True);
-    end;
+    Result := gWindowDpiQuery(lRoot, lLogicalDpi, lPhysicalDpi);
+  end else begin
+    Result := DefaultWindowDpi(lRoot, lLogicalDpi, lPhysicalDpi);
   end;
-  Result := GetWindowRect(lRoot, lWindowRect) and TryGetScreenScaleFromRect(lRoot, lWindowRect, aScale);
-end;
-
-function TMsaaScreenScale.IsIdentity: Boolean;
-begin
-  Result := (LogicalOrigin = PhysicalOrigin) and (LogicalSpan = PhysicalSpan);
+  if not Result or (lLogicalDpi = 0) or (lPhysicalDpi = 0) or (lLogicalDpi = lPhysicalDpi) or
+    (lLogicalDpi > UINT(MaxInt)) or (lPhysicalDpi > UINT(MaxInt)) or not GetWindowRect(lRoot, lWindowRect) then
+  begin
+    Exit(False);
+  end;
+  aScale.LogicalDpi := Integer(lLogicalDpi);
+  aScale.PhysicalDpi := Integer(lPhysicalDpi);
+  aScale.LogicalOrigin := lWindowRect.TopLeft;
+  aScale.PhysicalOrigin := lWindowRect.TopLeft;
+  Result := LogicalToPhysicalWindowPoint(lRoot, aScale.PhysicalOrigin);
 end;
 
 // Floor and ceiling of aNumerator / aDenominator for aDenominator > 0, also for negative numerators: points left of
-// or above the origin, such as on a monitor left of or above the primary one.
+// or above the window origin, such as hit points outside a partly off-screen window.
 function FloorDiv(aNumerator: Int64; aDenominator: Integer): Integer;
 begin
   if aNumerator >= 0 then
@@ -590,80 +599,18 @@ begin
   Result := -FloorDiv(-aNumerator, aDenominator);
 end;
 
-// The linear estimate floors and is off by at most one pixel (the origin carries the rounding of one converted
-// corner). Where the conversion succeeds the estimate is corrected to the logical pixel X with
-// Convert(X) <= aPoint < Convert(X + 1); a few steps always suffice.
 function TMsaaScreenScale.ToLogical(const aPoint: TPoint): TPoint;
-const
-  cMaxCorrections = 4;
-var
-  lChanged: Boolean;
-  lFar: TPoint;
-  lNear: TPoint;
-  lStep: Integer;
 begin
-  if IsIdentity then
-  begin
-    Exit(aPoint);
-  end;
-  Result.X := LogicalOrigin.X + FloorDiv(Int64(aPoint.X - PhysicalOrigin.X) * LogicalSpan.X, PhysicalSpan.X);
-  Result.Y := LogicalOrigin.Y + FloorDiv(Int64(aPoint.Y - PhysicalOrigin.Y) * LogicalSpan.Y, PhysicalSpan.Y);
-  for lStep := 1 to cMaxCorrections do
-  begin
-    lNear := Result;
-    lFar := Point(Result.X + 1, Result.Y + 1);
-    if not LogicalToPhysicalWindowPoint(Window, lNear) or not LogicalToPhysicalWindowPoint(Window, lFar) then
-    begin
-      Exit;
-    end;
-    lChanged := True;
-    if lNear.X > aPoint.X then
-    begin
-      Dec(Result.X);
-    end else if lFar.X <= aPoint.X then
-    begin
-      Inc(Result.X);
-    end else begin
-      lChanged := False;
-    end;
-    if lNear.Y > aPoint.Y then
-    begin
-      Dec(Result.Y);
-      lChanged := True;
-    end else if lFar.Y <= aPoint.Y then
-    begin
-      Inc(Result.Y);
-      lChanged := True;
-    end;
-    if not lChanged then
-    begin
-      Exit;
-    end;
-  end;
+  Result.X := LogicalOrigin.X + FloorDiv(Int64(aPoint.X - PhysicalOrigin.X) * LogicalDpi, PhysicalDpi);
+  Result.Y := LogicalOrigin.Y + FloorDiv(Int64(aPoint.Y - PhysicalOrigin.Y) * LogicalDpi, PhysicalDpi);
 end;
 
 function TMsaaScreenScale.ToPhysicalRect(const aRect: TRect): TRect;
-var
-  lFar: TPoint;
-  lNear: TPoint;
 begin
-  if IsIdentity then
-  begin
-    Exit(aRect);
-  end;
-  lNear := aRect.TopLeft;
-  if not LogicalToPhysicalWindowPoint(Window, lNear) then
-  begin
-    lNear.X := PhysicalOrigin.X + FloorDiv(Int64(aRect.Left - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
-    lNear.Y := PhysicalOrigin.Y + FloorDiv(Int64(aRect.Top - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
-  end;
-  lFar := aRect.BottomRight;
-  if not LogicalToPhysicalWindowPoint(Window, lFar) then
-  begin
-    lFar.X := PhysicalOrigin.X + CeilDiv(Int64(aRect.Right - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
-    lFar.Y := PhysicalOrigin.Y + CeilDiv(Int64(aRect.Bottom - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
-  end;
-  Result := TRect.Create(lNear, lFar);
+  Result.Left := PhysicalOrigin.X + FloorDiv(Int64(aRect.Left - LogicalOrigin.X) * PhysicalDpi, LogicalDpi);
+  Result.Top := PhysicalOrigin.Y + FloorDiv(Int64(aRect.Top - LogicalOrigin.Y) * PhysicalDpi, LogicalDpi);
+  Result.Right := PhysicalOrigin.X + CeilDiv(Int64(aRect.Right - LogicalOrigin.X) * PhysicalDpi, LogicalDpi);
+  Result.Bottom := PhysicalOrigin.Y + CeilDiv(Int64(aRect.Bottom - LogicalOrigin.Y) * PhysicalDpi, LogicalDpi);
 end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;

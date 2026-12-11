@@ -237,6 +237,9 @@ type
 
   TAccessibilityVclAdaptersInternals = record
   public
+    class function BuildFormFromTree(aForm: TCustomForm; const aTree: IAccessibilityScanTree;
+      const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi):
+      IAccessibilityProviderNode; static;
     // Queues aAction on the invoke dispatcher that provider Invoke and MSAA default actions use.
     class function QueueTestInvoke(const aAction: TThreadProcedure): HResult; static;
     class procedure ReleaseIdleInvokeDispatch; static;
@@ -341,6 +344,8 @@ type
     IAccessibilityVclHoverGeometryPartition)
   private
     fForm: TCustomForm;
+    fHasCustomProviders: Boolean;
+    fHasPageControls: Boolean;
     fHitTestRoots: TList<IRawElementProviderFragmentRoot>;
     fMaterializedTabSheets: THashSet<Pointer>;
     fNextRuntimeId: Integer;
@@ -2886,6 +2891,7 @@ function HasUsefulExplicitText(aControl: TControl): Boolean;
 var
   lAction: TObject;
   lHelpText: string;
+  lHint: string;
   lHintName: string;
 begin
   Result := False;
@@ -2894,19 +2900,22 @@ begin
     Exit;
   end;
 
-  if HasUsefulTextProperty(aControl, 'AccessibleName') or HasUsefulTextProperty(aControl, 'Caption') or
-    HasUsefulTextProperty(aControl, 'Text') then
+  if HasUsefulTextProperty(aControl, 'Caption') or HasUsefulTextProperty(aControl, 'Text') then
   begin
     Exit(True);
   end;
 
-  TAccessibilityText.SplitHint(ReadStringProperty(aControl, 'Hint'), lHintName, lHelpText);
-  if (lHintName <> '') or (lHelpText <> '') then
+  lHint := aControl.Hint;
+  if lHint <> '' then
   begin
-    Exit(True);
+    TAccessibilityText.SplitHint(TAccessibilityText.Clean(lHint), lHintName, lHelpText);
+    if (lHintName <> '') or (lHelpText <> '') then
+    begin
+      Exit(True);
+    end;
   end;
 
-  lAction := ReadObjectProperty(aControl, 'Action');
+  lAction := TAccessibilityVclControlAccess(aControl).Action;
   if lAction is TContainedAction then
   begin
     if (TAccessibilityText.Clean(TContainedAction(lAction).Caption) <> '') or //PALOFF STWA5 guarded by is TContainedAction
@@ -2915,6 +2924,8 @@ begin
       Exit(True);
     end;
   end;
+
+  Result := HasUsefulTextProperty(aControl, 'AccessibleName');
 end;
 
 function FallbackHasUsefulExplicitText(aControl: TControl; const aFallback: TAccessibilityTextInfo): Boolean;
@@ -3796,13 +3807,25 @@ procedure TAccessibilityVclFormProviderRoot.RegisterControlProvider(aControl: TC
   const aProvider: IRawElementProviderFragment);
 var
   lNode: IAccessibilityProviderNode;
+  lNodeInternal: IAccessibilityProviderNodeInternal;
 begin
   if (aControl <> nil) and (aProvider <> nil) then
   begin
+    if (aControl is TPageControl) or (aControl is TTabSheet) then
+    begin
+      fHasPageControls := True;
+    end;
     fProvidersByControl.AddOrSetValue(Pointer(aControl), aProvider);
     if Supports(aProvider, IAccessibilityProviderNode, lNode) then
     begin
       fProviderNodesByControl.AddOrSetValue(Pointer(aControl), lNode);
+      if not Supports(lNode, IAccessibilityProviderNodeInternal, lNodeInternal) or
+        not (lNodeInternal.ProviderObject is TAccessibilityVclControlProvider) then
+      begin
+        fHasCustomProviders := True;
+      end;
+    end else begin
+      fHasCustomProviders := True;
     end;
   end;
 end;
@@ -3811,7 +3834,6 @@ procedure TAccessibilityVclFormProviderRoot.ReconcileLabeledByRelationships(
   const aTree: IAccessibilityScanTree);
 var
   lControl: TControl;
-  lControlKey: Pointer;
   lControlProvider: TAccessibilityVclControlProvider;
   lLabelControl: TControl;
   lLabelNode: IAccessibilityProviderNode;
@@ -3821,6 +3843,7 @@ var
   lNodeInternal: IAccessibilityProviderNodeInternal;
   lOldProvider: IRawElementProviderSimple;
   lOldValue: OleVariant;
+  lPair: TPair<Pointer, IAccessibilityProviderNode>;
   lRelationship: IAccessibilityScanNodeLabelRelationship;
   lScanNode: IAccessibilityScanNode;
 begin
@@ -3829,11 +3852,11 @@ begin
     Exit;
   end;
 
-  for lControlKey in fProviderNodesByControl.Keys do
+  for lPair in fProviderNodesByControl do
   begin
-    lControl := TControl(lControlKey);
-    if not fProviderNodesByControl.TryGetValue(lControlKey, lNode) or
-      not Supports(lNode, IAccessibilityProviderNodeInternal, lNodeInternal) or
+    lControl := TControl(lPair.Key);
+    lNode := lPair.Value;
+    if not Supports(lNode, IAccessibilityProviderNodeInternal, lNodeInternal) or
       not (lNodeInternal.ProviderObject is TAccessibilityVclControlProvider) then
     begin
       Continue;
@@ -3845,7 +3868,10 @@ begin
     begin
       Continue;
     end;
-    lControlProvider.UpdateScannerName(lScanNode.Name);
+    if (lScanNode.Name <> lControlProvider.fName) or lControlProvider.fCheckStoredName then
+    begin
+      lControlProvider.UpdateScannerName(lScanNode.Name);
+    end;
     lLabelProvider := nil;
     if Supports(lScanNode, IAccessibilityScanNodeLabelRelationship, lRelationship) then
     begin
@@ -3958,35 +3984,51 @@ end;
 function VclChildFromPoint(aParent: TWinControl; const aClientPoint: TPoint): TControl;
 var
   i: Integer;
+  lBounds: TRect;
   lChild: TControl;
+  lHasScreenPoint: Boolean;
   lPoint: TPoint;
+  lScreenPoint: TPoint;
   lWindow: TWinControl;
 begin
+  lHasScreenPoint := False;
+  lScreenPoint := Point(0, 0);
   // Controls lists graphic children first, then windowed children, in VCL z-order.
   for i := Pred(aParent.ControlCount) downto 0 do
   begin
     lChild := aParent.Controls[i];
-    if not lChild.Visible or ((lChild is TWinControl) and not TWinControl(lChild).HandleAllocated) then
+    if not lChild.Visible then
     begin
-      // A hit test must not allocate a child window to read its ClientRect.
+      Continue;
+    end;
+    // Pure integer BoundsRect pre-rejection avoids Win32 ClientToScreen/ScreenToClient/GetClientRect on non-hit siblings.
+    lBounds := lChild.BoundsRect;
+    if (aClientPoint.X < lBounds.Left) or (aClientPoint.X >= lBounds.Right) or
+      (aClientPoint.Y < lBounds.Top) or (aClientPoint.Y >= lBounds.Bottom) then
+    begin
       Continue;
     end;
 
     if lChild is TWinControl then
     begin
-      lPoint := lChild.ScreenToClient(aParent.ClientToScreen(aClientPoint));
-    end else begin
-      lPoint := Point(aClientPoint.X - lChild.Left, aClientPoint.Y - lChild.Top);
-    end;
-    if not lChild.ClientRect.Contains(lPoint) then
-    begin
-      Continue;
-    end;
-    if lChild is TWinControl then
-    begin
       lWindow := TWinControl(lChild);
+      if not lWindow.HandleAllocated then
+      begin
+        // A hit test must not allocate a child window to read its ClientRect.
+        Continue;
+      end;
       if (lWindow is TTabSheet) and (TTabSheet(lWindow).PageControl <> nil) and
         (TTabSheet(lWindow).PageControl.ActivePage <> lWindow) then
+      begin
+        Continue;
+      end;
+      if not lHasScreenPoint then
+      begin
+        lScreenPoint := aParent.ClientToScreen(aClientPoint);
+        lHasScreenPoint := True;
+      end;
+      lPoint := lWindow.ScreenToClient(lScreenPoint);
+      if not lWindow.ClientRect.Contains(lPoint) then
       begin
         Continue;
       end;
@@ -3994,6 +4036,12 @@ begin
       if Result <> nil then
       begin
         Exit;
+      end;
+    end else begin
+      lPoint := Point(aClientPoint.X - lBounds.Left, aClientPoint.Y - lBounds.Top);
+      if (lPoint.X < 0) or (lPoint.Y < 0) or (lPoint.X >= lBounds.Width) or (lPoint.Y >= lBounds.Height) then
+      begin
+        Continue;
       end;
     end;
 
@@ -4102,6 +4150,7 @@ function TAccessibilityVclFormProviderRoot.DoElementProviderFromPoint(aX: Double
 var
   i: Integer;
   lCandidates: THitTestCandidates;
+  lDirectRoot: IRawElementProviderFragmentRoot;
   lProvider: IRawElementProviderFragment;
   lResult: HResult;
   lScreenPoint: TPoint;
@@ -4114,7 +4163,31 @@ begin
   end;
 
   lScreenPoint := Point(Integer(Round(aX)), Integer(Round(aY)));
-  if TryFindTabHeaderProviderFromPoint(lScreenPoint, aProvider) then
+  lTarget := ControlFromPoint(lScreenPoint);
+  if fHasPageControls and ((lTarget = nil) or (lTarget is TPageControl) or (lTarget is TTabSheet)) and
+    TryFindTabHeaderProviderFromPoint(lScreenPoint, aProvider) then
+  begin
+    Exit(S_OK);
+  end;
+
+  if CanUseDirectHitTarget(lTarget) and ((fForm = nil) or (lTarget = fForm) or fForm.ContainsControl(lTarget)) and
+    TryFindControlProvider(lTarget, lProvider) then
+  begin
+    if Supports(lProvider, IRawElementProviderFragmentRoot, lDirectRoot) then
+    begin
+      lResult := lDirectRoot.ElementProviderFromPoint(aX, aY, aProvider);
+      if (lResult <> UIA_E_ELEMENTNOTAVAILABLE) and ((lResult <> S_OK) or (aProvider <> nil)) then
+      begin
+        Exit(lResult);
+      end;
+      aProvider := nil;
+    end else begin
+      aProvider := lProvider;
+      Exit(S_OK);
+    end;
+  end;
+
+  if fHasPageControls and TryFindTabHeaderProviderFromPoint(lScreenPoint, aProvider) then
   begin
     Exit(S_OK);
   end;
@@ -4141,10 +4214,11 @@ begin
     end;
   end;
 
-  lTarget := ControlFromPoint(lScreenPoint);
-  if CanUseDirectHitTarget(lTarget) and ((fForm = nil) or fForm.ContainsControl(lTarget)) and
-    TryFindControlProvider(lTarget, aProvider) then
+  if CanUseDirectHitTarget(lTarget) and (fHitTestRoots.Count = 0) and not fHasPageControls and
+    not fHasCustomProviders and (fForm <> nil) and ((lTarget = fForm) or fForm.ContainsControl(lTarget)) and
+    ControlIsInActiveVisibleTree(fForm) then
   begin
+    aProvider := nil;
     Exit(S_OK);
   end;
 
@@ -4216,8 +4290,8 @@ begin
   fLiveName := (ControlHasDirectCaption(aControl) or ControlHasDirectText(aControl) or
     TAccessibilityEditProtection.CanMask(aControl)) and SameText(fName, lTextInfo.Name);
   fLiveHelpText := SameText(fHelpText, lTextInfo.HelpText);
-  SetProperty(UIA_ControlTypePropertyId, aControlTypeId);
-  SetProperty(UIA_ClassNamePropertyId, aControl.ClassName);
+  SetIntegerProperty(UIA_ControlTypePropertyId, aControlTypeId);
+  SetStringProperty(UIA_ClassNamePropertyId, aControl.ClassName);
   lPublishNativeWindowHandle := ShouldPublishNativeWindowHandle(aControl);
   SetOverrideNativeProvider(lPublishNativeWindowHandle);
   if lPublishNativeWindowHandle then
@@ -4265,6 +4339,17 @@ begin
 
   if fLiveName or (fCheckStoredName and TAccessibilityEditProtection.IsMasked(fControl)) then
   begin
+    if fLiveName and (fControl <> nil) and
+      ((fControl.ClassType = TLabel) or (fControl.ClassType = TButton) or (fControl.ClassType = TCheckBox) or
+      (fControl.ClassType = TRadioButton) or (fControl.ClassType = TStaticText)) and
+      (TAccessibilityVclControlAccess(fControl).Action = nil) then
+    begin
+      Result := TAccessibilityText.Clean(TAccessibilityVclControlAccess(fControl).Caption);
+      if (Result <> '') and not TAccessibilityText.IsIconFontOnly(Result) then
+      begin
+        Exit;
+      end;
+    end;
     Exit(TAccessibilityTextExtractor.Extract(fControl).Name);
   end;
   Result := fName;
@@ -4423,17 +4508,31 @@ var
   i: Integer;
   lAction: TCustomAction;
   lCaption: string;
+  lIsLabelAccessKey: Boolean;
+  lIsShortcutTarget: Boolean;
   lParent: TWinControl;
-  lRadioGroupButton: Boolean;
 begin
   Result := '';
-  if (aControl = nil) or not TAccessibilityVclAdapters.ControlActionIsReachable(aControl) then
+  if aControl = nil then
   begin
     Exit;
   end;
 
-  lRadioGroupButton := (aControl is TRadioButton) and ShouldPublishNativeWindowHandle(aControl);
-  if (aControl is TSpeedButton) or lRadioGroupButton or (aControl is TToolButton) then
+  lIsShortcutTarget := (aControl is TSpeedButton) or (aControl is TToolButton) or
+    ((aControl is TRadioButton) and ShouldPublishNativeWindowHandle(aControl));
+  lIsLabelAccessKey := (not lIsShortcutTarget) and (aPropertyId = UIA_AccessKeyPropertyId) and
+    (aControl is TCustomLabel);
+  if (not lIsShortcutTarget) and (not lIsLabelAccessKey) then
+  begin
+    Exit;
+  end;
+
+  if not TAccessibilityVclAdapters.ControlActionIsReachable(aControl) then
+  begin
+    Exit;
+  end;
+
+  if lIsShortcutTarget then
   begin
     if KeyboardTextIsProtected(aControl) then
     begin
@@ -4469,8 +4568,7 @@ begin
         end;
       end;
     end;
-  end else if (aPropertyId = UIA_AccessKeyPropertyId) and (aControl is TCustomLabel) then
-  begin
+  end else begin
     Result := LocalizedMnemonic(LabelMnemonicCaption(aControl, TAccessibilityVclLabelAccess(aControl).FocusControl));
   end;
 end;
@@ -7069,8 +7167,8 @@ begin
   inherited CreateDrawGridItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
   fGridProvider := aGridProvider;
   fGrid := aGrid;
-  SetProperty(UIA_ClassNamePropertyId, 'TStringGridCell');
-  SetProperty(UIA_HelpTextPropertyId, '');
+  SetStringProperty(UIA_ClassNamePropertyId, 'TStringGridCell');
+  SetStringProperty(UIA_HelpTextPropertyId, '');
 end;
 
 function TAccessibilityStringGridCellProvider.CellDescriptionIsVisible: Boolean;
@@ -7108,12 +7206,31 @@ begin
     Exit;
   end;
 
-  lCellProbeCount := 0;
   lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
+  if not lMetricsEnabled then
   begin
-    lStopwatch := TStopwatch.StartNew;
+    if fGrid is TStringGrid then
+    begin
+      if not TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect) then
+      begin
+        Exit;
+      end;
+    end else if not TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect) then
+    begin
+      Exit;
+    end;
+
+    lTopLeft := fGrid.ClientToScreen(lCellRect.TopLeft);
+    aValue.Left := lTopLeft.X;
+    aValue.Top := lTopLeft.Y;
+    aValue.Width := lCellRect.Width;
+    aValue.Height := lCellRect.Height;
+    Result := True;
+    Exit;
   end;
+
+  lCellProbeCount := 0;
+  lStopwatch := TStopwatch.StartNew;
 
   try
     if lMetricsEnabled then
@@ -7911,7 +8028,9 @@ var
   lExtent: Integer;
   lIndex: Integer;
   lLastProbe: Integer;
+  lProbedCount: Integer;
   lFixedProbeCount: Integer;
+  lScrollExtents: array[0..cMaxTrackedExtents - 1] of Integer;
 begin
   FixedCount := aAxis.FixedCellCount;
   FirstScrollable := aAxis.FirstGridCell;
@@ -7928,9 +8047,12 @@ begin
   // The cache must keep those extents too, or decline reuse for a long run.
   lBoundary := aAxis.FixedBoundary;
   lLastProbe := Min(Pred(aAxis.GridCellCount), FirstScrollable + cMaxTrackedExtents - FixedCount - 1);
+  lProbedCount := 0;
   for i := FirstScrollable to lLastProbe do
   begin
     lExtent := GetExtent(i);
+    lScrollExtents[lProbedCount] := lExtent;
+    Inc(lProbedCount);
     if lExtent >= 0 then
     begin
       Inc(lBoundary, lExtent + aAxis.EffectiveLineWidth);
@@ -7967,7 +8089,12 @@ begin
   lIndex := lFixedProbeCount;
   for i := FirstScrollable to lLastProbe do
   begin
-    Extents[lIndex] := GetExtent(i);
+    if i - FirstScrollable < lProbedCount then
+    begin
+      Extents[lIndex] := lScrollExtents[i - FirstScrollable];
+    end else begin
+      Extents[lIndex] := GetExtent(i);
+    end;
     Inc(lIndex);
   end;
 end;
@@ -8264,10 +8391,10 @@ begin
     Inc(aCellProbeCount);
   end;
 
-  if IsVisibleCell(aCol, aRow) and (CellProvider(aCol, aRow) = nil) then
+  if (CellProvider(aCol, aRow) = nil) and IsVisibleCell(aCol, aRow) then
   begin
     lCell := TAccessibilityStringGridCellProvider.Create(Self, fGrid, aCol, aRow,
-      [fProviderRuntimeId, aRow, aCol], fUiaApi) as IAccessibilityProviderNode;
+      [fProviderRuntimeId, aRow, aCol], fUiaApi);
     AddChild(lCell);
     fCells.Add(CellKey(aCol, aRow), lCell);
     if aMetricsEnabled then
@@ -9186,6 +9313,41 @@ begin
     (lNode.ProviderObject is TAccessibilityStringGridProvider);
 end;
 
+class function TAccessibilityVclAdaptersInternals.BuildFormFromTree(aForm: TCustomForm;
+  const aTree: IAccessibilityScanTree; const aRegistry: IAccessibilityAdapterRegistry;
+  const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+var
+  lFormRoot: TAccessibilityVclFormProviderRoot;
+  lNextRuntimeId: Integer;
+  lProviderLookup: IAccessibilityVclProviderLookup;
+  lRegistry: IAccessibilityAdapterRegistry;
+  lRootProvider: IAccessibilityVclRootProvider;
+begin
+  if aForm = nil then
+  begin
+    raise EArgumentException.Create('Form must not be nil.');
+  end;
+
+  lRegistry := aRegistry;
+  if lRegistry = nil then
+  begin
+    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+  end;
+
+  lFormRoot := TAccessibilityVclFormProviderRoot.Create(aForm, lRegistry, aApi);
+  lFormRoot.RememberInitiallyMaterializedTabSheets(aTree.Root);
+  Result := lFormRoot;
+  lFormRoot.SetIntegerProperty(UIA_ControlTypePropertyId, UIA_WindowControlTypeId);
+  lFormRoot.SetStringProperty(UIA_ClassNamePropertyId, aForm.ClassName);
+
+  lNextRuntimeId := 1;
+  lRootProvider := lFormRoot;
+  AddProviderChildren(Result, aTree.Root, lRegistry, lNextRuntimeId, aApi, lRootProvider);
+  lFormRoot.fNextRuntimeId := lNextRuntimeId;
+  lProviderLookup := lFormRoot;
+  AddLabeledByRelationships(aTree, lProviderLookup);
+end;
+
 class function TAccessibilityVclProviderBuilder.BuildForm(aForm: TCustomForm;
   const aRegistry: IAccessibilityAdapterRegistry): IAccessibilityProviderNode;
 begin
@@ -9195,11 +9357,7 @@ end;
 class function TAccessibilityVclProviderBuilder.BuildForm(aForm: TCustomForm;
   const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
 var
-  lFormRoot: TAccessibilityVclFormProviderRoot;
-  lNextRuntimeId: Integer;
   lRegistry: IAccessibilityAdapterRegistry;
-  lRootProvider: IAccessibilityVclRootProvider;
-  lProviderLookup: IAccessibilityVclProviderLookup;
   lTree: IAccessibilityScanTree;
 begin
   if aForm = nil then
@@ -9214,20 +9372,7 @@ begin
   end;
 
   lTree := TAccessibilityScanner.ScanForm(aForm, lRegistry);
-  lFormRoot := TAccessibilityVclFormProviderRoot.Create(aForm, lRegistry, aApi);
-  lFormRoot.RememberInitiallyMaterializedTabSheets(lTree.Root);
-  Result := lFormRoot as IAccessibilityProviderNode;
-  Result.SetProperty(UIA_ControlTypePropertyId, UIA_WindowControlTypeId);
-  Result.SetProperty(UIA_ClassNamePropertyId, aForm.ClassName);
-
-  lNextRuntimeId := 1;
-  Supports(Result, IAccessibilityVclRootProvider, lRootProvider);
-  AddProviderChildren(Result, lTree.Root, lRegistry, lNextRuntimeId, aApi, lRootProvider);
-  lFormRoot.fNextRuntimeId := lNextRuntimeId;
-  if Supports(Result, IAccessibilityVclProviderLookup, lProviderLookup) then
-  begin
-    AddLabeledByRelationships(lTree, lProviderLookup);
-  end;
+  Result := TAccessibilityVclAdaptersInternals.BuildFormFromTree(aForm, lTree, lRegistry, aApi);
 end;
 
 initialization

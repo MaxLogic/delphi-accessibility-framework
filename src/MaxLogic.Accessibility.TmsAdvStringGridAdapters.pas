@@ -134,6 +134,8 @@ type
     fLiveName: Boolean;
     fName: string;
     fPreparedCellLayout: TArray<TGridCellLayout>;
+    fPreparedControlCount: Integer;
+    fPreparedNoMergesOrControls: Boolean;
     fPreparedScalars: TGridScalarLayout;
     fPreparedExact: Boolean;
     fPreparedValid: Boolean;
@@ -513,8 +515,8 @@ begin
   inherited CreateTableItem(aGridProvider, aGrid, aCol, aRow, aRuntimeId, aApi);
   fGridProvider := aGridProvider;
   fGrid := aGrid;
-  SetProperty(UIA_ClassNamePropertyId, 'TAdvStringGridCell');
-  SetProperty(UIA_HelpTextPropertyId, '');
+  SetStringProperty(UIA_ClassNamePropertyId, 'TAdvStringGridCell');
+  SetStringProperty(UIA_HelpTextPropertyId, '');
 end;
 
 function TAccessibilityAdvStringGridCellProvider.CellDescriptionIsVisible: Boolean;
@@ -534,7 +536,7 @@ var
 begin
   aValue := Default(UiaRect);
   Result := False;
-  if (fGrid = nil) or IsDisconnected or not IsVisibleCell then
+  if (fGrid = nil) or (fGridProvider = nil) or IsDisconnected or not ControlIsInActiveVisibleTree(fGrid) then
   begin
     Exit;
   end;
@@ -1063,6 +1065,28 @@ begin
   Result := (aGrid as TAdvStringGrid).RealColIndex(aDisplayCol);
 end;
 
+function StringHasMarkupOrRtf(const aText: string): Boolean;
+var
+  lChar: PChar;
+  lEnd: PChar;
+begin
+  if aText = '' then
+  begin
+    Exit(False);
+  end;
+  lChar := PChar(aText);
+  lEnd := lChar + Length(aText);
+  while lChar < lEnd do
+  begin
+    if (lChar^ = '<') or (lChar^ = '{') then
+    begin
+      Exit(True);
+    end;
+    Inc(lChar);
+  end;
+  Result := False;
+end;
+
 function TryReadAdvGridPasswordControl(const aText: string; out aValue: string): Boolean;
 var
   lClose: Integer;
@@ -1076,7 +1100,7 @@ var
   lUpperText: string;
 begin
   aValue := '';
-  if not AsgHTMLE.HasHTMLControl(aText) then
+  if (aText = '') or (Pos('<', aText) = 0) or not AsgHTMLE.HasHTMLControl(aText) then
   begin
     Exit(False);
   end;
@@ -1188,6 +1212,22 @@ begin
   end;
   lGuard := nil;
   try
+    if (lGrid.ClassType = TAdvStringGrid) and
+      (TAccessibilityAdvStringGridAccess(lGrid).FMergeCount = 0) and //PALOFF STWA6 protected merge-count check
+      not Assigned(lGrid.OnIsPasswordCell) and not Assigned(lGrid.OnGetEditorType) and
+      not Assigned(lGrid.OnGetDisplText) and not Assigned(lGrid.OnGetDisplWideText) then
+    begin
+      if lGrid.NumHiddenRows = 0 then
+      begin
+        lRealRow := aRow;
+      end else begin
+        lRealRow := lGrid.RealRowIndex(aRow);
+      end;
+      Exit(((lGrid.DefaultEditor = edPassword) and (aStoredCol >= lGrid.FixedCols) and (aRow >= lGrid.FixedRows)) or
+        ((aStoredCol = lGrid.RealCol) and (aRow = lGrid.Row) and
+        TAccessibilityEditProtection.IsMaskedWithoutGridContext(lGrid.CellEditor)) or
+        HasPasswordControl(aStoredCol, lRealRow));
+    end;
     lMarker := lGrid.BaseCell(aStoredCol, aRow);
     lBase := AdvGridMergeBase(lGrid, aStoredCol, aRow);
     lSpan := lGrid.CellSpan(aStoredCol, aRow);
@@ -1277,6 +1317,8 @@ function TAccessibilityAdvStringGridProvider.CellText(aCol: Integer; aRow: Integ
 var
   lBaseCell: TPoint;
   lDisplayRow: Integer;
+  lMasked: Boolean;
+  lRawText: string;
   lSize: TSize;
 
   function CellSourceCurrent: Boolean;
@@ -1293,15 +1335,60 @@ begin
   end;
 
   lSize := TSize.Create(fGrid.ColCount, fGrid.RowCount);
+  if (fGrid.ClassType = TAdvStringGrid) and
+    (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) and //PALOFF STWA6 protected merge-count check
+    (fGrid.NumHiddenColumns = 0) and (fGrid.NumHiddenRows = 0) and
+    not Assigned(fGrid.OnGetDisplText) and not Assigned(fGrid.OnGetDisplWideText) then
+  begin
+    lRawText := fGrid.Cells[aCol, aRow];
+    if not StringHasMarkupOrRtf(lRawText) then
+    begin
+      Result := Trim(lRawText);
+      if Result = '' then
+      begin
+        Result := Trim(string(fGrid.AllWideCells[aCol, aRow]));
+      end;
+      if not TAccessibilityEditProtection.CanReadMaskedText(aAllowMasked) then
+      begin
+        if not Assigned(fGrid.OnIsPasswordCell) and not Assigned(fGrid.OnGetEditorType) then
+        begin
+          lMasked := ((fGrid.DefaultEditor = edPassword) and (aCol >= fGrid.FixedCols) and
+            (aRow >= fGrid.FixedRows)) or
+            ((aCol = fGrid.RealCol) and (aRow = fGrid.Row) and
+            TAccessibilityEditProtection.IsMaskedWithoutGridContext(fGrid.CellEditor));
+        end else begin
+          lMasked := CellIsMasked(aCol, aRow);
+        end;
+        if lMasked or not CellSourceCurrent then
+        begin
+          Result := '';
+        end;
+      end;
+      Exit;
+    end;
+  end;
+
   lBaseCell := MergeBaseCell(aCol, aRow);
   if not TryReadAdvGridPasswordControl(fGrid.AllGridCells[lBaseCell.X, lBaseCell.Y], Result) then
   begin
     lDisplayRow := fGrid.DisplRowIndex(lBaseCell.Y);
     if fGrid.IsHiddenColumn(lBaseCell.X) or fGrid.IsHiddenRow(lBaseCell.Y) then
     begin
-      Result := Trim(AdvHTML.HTMLStrip(string(fGrid.AllCells[lBaseCell.X, lBaseCell.Y])));
+      lRawText := string(fGrid.AllCells[lBaseCell.X, lBaseCell.Y]);
+      if StringHasMarkupOrRtf(lRawText) then
+      begin
+        Result := Trim(AdvHTML.HTMLStrip(lRawText));
+      end else begin
+        Result := Trim(lRawText);
+      end;
     end else begin
-      Result := Trim(string(fGrid.StrippedCells[lBaseCell.X, lDisplayRow]));
+      lRawText := string(fGrid.Cells[lBaseCell.X, lDisplayRow]);
+      if StringHasMarkupOrRtf(lRawText) then
+      begin
+        Result := Trim(string(fGrid.StrippedCells[lBaseCell.X, lDisplayRow]));
+      end else begin
+        Result := Trim(lRawText);
+      end;
     end;
 
     if not CellSourceCurrent then
@@ -1338,8 +1425,8 @@ begin
   fLiveName := SameText(fName, lTextInfo.Name);
   fProviderRuntimeId := aRuntimeId;
   fUiaApi := aApi;
-  SetProperty(UIA_ControlTypePropertyId, UIA_DataGridControlTypeId);
-  SetProperty(UIA_ClassNamePropertyId, aGrid.ClassName);
+  SetIntegerProperty(UIA_ControlTypePropertyId, UIA_DataGridControlTypeId);
+  SetStringProperty(UIA_ClassNamePropertyId, aGrid.ClassName);
   RefreshVisibleCells;
   RememberChildrenPreparation;
 end;
@@ -1421,11 +1508,38 @@ begin
     if aRemember then
     begin
       fPreparedCellLayout := nil;
+      fPreparedNoMergesOrControls := False;
     end;
-    Exit(Length(fPreparedCellLayout) = 0);
+    Exit(not fPreparedNoMergesOrControls and (Length(fPreparedCellLayout) = 0));
+  end;
+  if not aRemember and fPreparedNoMergesOrControls then
+  begin
+    Exit((TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) and //PALOFF STWA6 protected merge-count check
+      (fGrid.ControlCount = fPreparedControlCount));
   end;
   if aRemember then
   begin
+    fPreparedNoMergesOrControls := False;
+    if TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0 then //PALOFF STWA6 protected merge-count check
+    begin
+      for r := 0 to Pred(lRowCount) do
+      begin
+        lRow := fPreparedViewport.RowAt(r);
+        for c := 0 to Pred(lColCount) do
+        begin
+          lCol := fPreparedViewport.ColumnAt(c);
+          if TAccessibilityAdvStringGridAccess(fGrid).HasCellProperties(lCol, lRow) and //PALOFF STWA6 protected probe avoids creating cell properties
+            (fGrid.CellProperties[lCol, lRow].Control <> nil) then
+          begin
+            Exit(False);
+          end;
+        end;
+      end;
+      fPreparedCellLayout := nil;
+      fPreparedControlCount := fGrid.ControlCount;
+      fPreparedNoMergesOrControls := True;
+      Exit(True);
+    end;
     SetLength(fPreparedCellLayout, lColCount * lRowCount);
   end else if Length(fPreparedCellLayout) <> lColCount * lRowCount then
   begin
@@ -1779,7 +1893,7 @@ begin
     Inc(aCellProbeCount);
   end;
 
-  if VisibleCellRect(aCol, aRow, lCellRect) and (CellProvider(aCol, aRow) = nil) then
+  if (CellProvider(aCol, aRow) = nil) and VisibleCellRect(aCol, aRow, lCellRect) then
   begin
     lCell := TAccessibilityAdvStringGridCellProvider.Create(Self, fGrid, aCol, aRow,
       [fProviderRuntimeId, aRow, aCol], fUiaApi) as IAccessibilityProviderNode;
@@ -2130,7 +2244,8 @@ begin
 
   // A marker can stand for a different physical cell. Only skip the search when
   // no merge base can be hidden anywhere in the grid.
-  if (fGrid.NumHiddenRows = 0) and (fGrid.NumHiddenColumns = 0) then
+  if (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) or //PALOFF STWA6 protected merge-count check
+    ((fGrid.NumHiddenRows = 0) and (fGrid.NumHiddenColumns = 0)) then
   begin
     Exit;
   end;
@@ -2191,7 +2306,8 @@ var
   lSpan: TPoint;
 begin
   Result := Point(aCol, aRow);
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) or
+    (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) then //PALOFF STWA6 protected merge-count check
   begin
     Exit;
   end;
@@ -2294,6 +2410,27 @@ begin
     Exit;
   end;
 
+  if (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) and //PALOFF STWA6 protected merge-count check
+    (fGrid.NumHiddenColumns = 0) and (fGrid.NumHiddenRows = 0) and (fGrid.FixedRightCols = 0) and
+    (fGrid.FixedFooters = 0) and (fGrid.GroupColumn < 0) and not fGrid.FilterActive and
+    not fGrid.FloatingFooter.Visible and not fGrid.SearchFooter.Visible then
+  begin
+    // TBaseGrid.CellRect synthesizes a non-empty rect at (0,0) when inherited TStringGrid.CellRect
+    // returns empty for a scrolled-off cell. Check the VCL viewport rect first.
+    lCellRect := TStringGrid(fGrid).CellRect(aCol, aRow);
+    if not IsNonEmptyRect(lCellRect) then
+    begin
+      Exit;
+    end;
+    lClientRect := Rect(0, 0, fGrid.ClientWidth, fGrid.ClientHeight);
+    if IntersectRect(lVisibleRect, lCellRect, lClientRect) and IsNonEmptyRect(lVisibleRect) then
+    begin
+      aRect := lVisibleRect;
+      Result := True;
+    end;
+    Exit;
+  end;
+
   lExpectedCell := NormalizedCell(aCol, aRow);
   if (lExpectedCell.X <> aCol) or (lExpectedCell.Y <> aRow) then
   begin
@@ -2351,10 +2488,20 @@ function TAccessibilityAdvStringGridProvider.VisibleColumnSpan(aCol: Integer; aR
 var
   lBaseCell: TPoint;
   lCol: Integer;
+  lRealCell: TPoint;
   lRepresentative: TPoint;
+  lSpan: TPoint;
 begin
   Result := 1;
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) or
+    (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) then //PALOFF STWA6 protected merge-count check
+  begin
+    Exit;
+  end;
+
+  lRealCell := RealCell(aCol, aRow);
+  lSpan := fGrid.CellSpan(lRealCell.X, lRealCell.Y);
+  if (lSpan.X <= 0) and (lSpan.Y <= 0) and not fGrid.IsMergedNonBaseCell(lRealCell.X, lRealCell.Y) then
   begin
     Exit;
   end;
@@ -2384,11 +2531,21 @@ end;
 function TAccessibilityAdvStringGridProvider.VisibleRowSpan(aCol: Integer; aRow: Integer): Integer;
 var
   lBaseCell: TPoint;
+  lRealCell: TPoint;
   lRepresentative: TPoint;
   lRow: Integer;
+  lSpan: TPoint;
 begin
   Result := 1;
-  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) then
+  if (fGrid = nil) or (aCol < 0) or (aCol >= fGrid.ColCount) or (aRow < 0) or (aRow >= fGrid.RowCount) or
+    (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) then //PALOFF STWA6 protected merge-count check
+  begin
+    Exit;
+  end;
+
+  lRealCell := RealCell(aCol, aRow);
+  lSpan := fGrid.CellSpan(lRealCell.X, lRealCell.Y);
+  if (lSpan.X <= 0) and (lSpan.Y <= 0) and not fGrid.IsMergedNonBaseCell(lRealCell.X, lRealCell.Y) then
   begin
     Exit;
   end;

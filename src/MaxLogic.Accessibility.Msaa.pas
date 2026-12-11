@@ -118,6 +118,7 @@ type
   private
     fChildAccess: IAccessibilityProviderChildAccess;
     fDetached: Boolean;
+    fFlags: Byte;
     fDirectAccess: IAccessibilityProviderDirectAccess;
     fGeometryAccess: IAccessibilityProviderGeometryAccess;
     fProvider: IRawElementProviderSimple;
@@ -151,6 +152,7 @@ type
     procedure AdjustDetachedShellCount(aDelta: Integer); virtual;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
+    constructor CreateForNode(const aProvider: IRawElementProviderSimple; aNode: TAccessibilityProviderNode);
     destructor Destroy; override;
     procedure DetachFromDisconnectedProvider;
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
@@ -413,13 +415,17 @@ type
     function ToPhysicalRect(const aRect: TRect): TRect;
   end;
 
+  TGetAwarenessFromDpiAwarenessContextFunction = function(aValue: DPI_AWARENESS_CONTEXT): Integer; stdcall;
   TGetDpiForWindowFunction = function(aWindow: HWND): UINT; stdcall;
   TGetDpiForMonitorFunction = function(aMonitor: HMONITOR; aDpiType: Integer; out aDpiX, aDpiY: UINT): HResult;
     stdcall;
+  TGetWindowDpiAwarenessContextFunction = function(aWindow: HWND): DPI_AWARENESS_CONTEXT; stdcall;
   TSetThreadDpiAwarenessContextFunction = function(aContext: DPI_AWARENESS_CONTEXT): DPI_AWARENESS_CONTEXT; stdcall;
 
 const
+  cDpiAwarenessPerMonitorAware = 2;
   cMdtEffectiveDpi = 0;
+  cMsaaFlagProviderNode = 1 shl 0;
 
 var
   gLiveDetachedHostedMsaaShellCount: Integer;
@@ -430,8 +436,10 @@ var
   // Resolved once by LoadDpiFunctions. Concurrent first calls store the same addresses, and gDpiFunctionsLoaded is set
   // after them.
   gDpiFunctionsLoaded: Boolean;
+  gGetAwarenessFromDpiAwarenessContext: TGetAwarenessFromDpiAwarenessContextFunction;
   gGetDpiForMonitor: TGetDpiForMonitorFunction;
   gGetDpiForWindow: TGetDpiForWindowFunction;
+  gGetWindowDpiAwarenessContext: TGetWindowDpiAwarenessContextFunction;
   gSetThreadDpiAwarenessContext: TSetThreadDpiAwarenessContextFunction;
 
 class function TAccessibilityMsaaInternals.DetachedHostedShellInstanceSize: Integer;
@@ -492,7 +500,9 @@ begin
   lUser32 := GetModuleHandle(user32);
   if lUser32 <> 0 then
   begin
+    @gGetAwarenessFromDpiAwarenessContext := GetProcAddress(lUser32, 'GetAwarenessFromDpiAwarenessContext');
     @gGetDpiForWindow := GetProcAddress(lUser32, 'GetDpiForWindow');
+    @gGetWindowDpiAwarenessContext := GetProcAddress(lUser32, 'GetWindowDpiAwarenessContext');
     @gSetThreadDpiAwarenessContext := GetProcAddress(lUser32, 'SetThreadDpiAwarenessContext');
   end;
   // shcore.dll stays loaded for the process lifetime once loaded.
@@ -569,6 +579,13 @@ begin
   begin
     Result := gWindowDpiQuery(lRoot, lLogicalDpi, lPhysicalDpi);
   end else begin
+    LoadDpiFunctions;
+    if Assigned(gGetWindowDpiAwarenessContext) and Assigned(gGetAwarenessFromDpiAwarenessContext) and
+      (gGetAwarenessFromDpiAwarenessContext(gGetWindowDpiAwarenessContext(lRoot)) = cDpiAwarenessPerMonitorAware) then
+    begin
+      // Per-monitor-aware windows always have LogicalDpi = PhysicalDpi, so coordinates stay unchanged.
+      Exit(False);
+    end;
     Result := DefaultWindowDpi(lRoot, lLogicalDpi, lPhysicalDpi);
   end;
   if not Result or (lLogicalDpi = 0) or (lPhysicalDpi = 0) or (lLogicalDpi = lPhysicalDpi) or
@@ -682,6 +699,34 @@ var
   lData: PVarData;
   lValue: Double;
 begin
+  case TVarData(aChild).VType of
+    varInteger:
+      begin
+        aId := TVarData(aChild).VInteger;
+        Exit(True);
+      end;
+    varSmallint:
+      begin
+        aId := TVarData(aChild).VSmallint;
+        Exit(True);
+      end;
+    varShortInt:
+      begin
+        aId := TVarData(aChild).VShortInt;
+        Exit(True);
+      end;
+    varByte:
+      begin
+        aId := TVarData(aChild).VByte;
+        Exit(True);
+      end;
+    varWord:
+      begin
+        aId := TVarData(aChild).VWord;
+        Exit(True);
+      end;
+  end;
+
   Result := False;
   aId := CHILDID_SELF;
   if not VarIsNumeric(aChild) then
@@ -747,6 +792,26 @@ begin
       aId := CHILDID_SELF;
     end;
   end;
+end;
+
+constructor TAccessibilityMsaaProvider.CreateForNode(const aProvider: IRawElementProviderSimple;
+  aNode: TAccessibilityProviderNode);
+var
+  lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
+begin
+  inherited Create;
+  AtomicIncrement(gLiveMsaaWrapperCount);
+  fProvider := aProvider;
+  fFlags := cMsaaFlagProviderNode;
+  fChildAccess := aNode;
+  fDirectAccess := aNode;
+  fGeometryAccess := aNode;
+  if aNode is TAccessibilityProviderRoot then
+  begin
+    fRootAccess := TAccessibilityProviderRoot(aNode);
+  end;
+  lDisconnect := aNode;
+  lDisconnect.RegisterMsaaWrapper(Self);
 end;
 
 constructor TAccessibilityMsaaProvider.Create(const aProvider: IRawElementProviderSimple);
@@ -1152,7 +1217,8 @@ begin
   end;
 end;
 
-function MsaaProviderIsAvailable(const aProvider: IRawElementProviderSimple): Boolean;
+function MsaaProviderIsAvailable(const aProvider: IRawElementProviderSimple;
+  aVerifiedAncestor: TControl = nil): Boolean;
 var
   lControl: TControl;
   lInfo: IAccessibilityVclControlProviderInfo;
@@ -1166,6 +1232,10 @@ begin
   lControl := lInfo.Control;
   while lControl <> nil do
   begin
+    if (aVerifiedAncestor <> nil) and (lControl = aVerifiedAncestor) then
+    begin
+      Exit(True);
+    end;
     if (lControl is TWinControl) and not TWinControl(lControl).HandleAllocated and
       not (csRecreating in lControl.ControlState) then
     begin
@@ -1178,6 +1248,18 @@ begin
     lControl := lControl.Parent;
   end;
   Result := False;
+end;
+
+function MsaaVerifiedControl(const aProvider: IRawElementProviderSimple): TControl;
+var
+  lInfo: IAccessibilityVclControlProviderInfo;
+begin
+  if Supports(aProvider, IAccessibilityVclControlProviderInfo, lInfo) then
+  begin
+    Result := lInfo.Control;
+  end else begin
+    Result := nil;
+  end;
 end;
 
 function VirtualChildContainer(const aProvider: IRawElementProviderSimple): TAccessibilityProviderNode;
@@ -1211,22 +1293,23 @@ begin
   end;
 end;
 
-function ReadMsaaChildren(const aProvider: IRawElementProviderSimple;
-  const aChildAccess: IAccessibilityProviderChildAccess; out aChildren: TArray<IRawElementProviderSimple>): HResult;
+function CountMsaaChildren(const aProvider: IRawElementProviderSimple;
+  const aChildAccess: IAccessibilityProviderChildAccess; out aCount: Integer): HResult;
 var
-  i, lCount, lKept: Integer;
+  i, lRawCount, lKept: Integer;
   lChild: IRawElementProviderSimple;
+  lParentControl: TControl;
 begin
-  aChildren := nil;
-  Result := MsaaChildCount(aProvider, aChildAccess, lCount);
+  aCount := 0;
+  Result := MsaaChildCount(aProvider, aChildAccess, lRawCount);
   if Result <> S_OK then
   begin
     Exit;
   end;
 
-  SetLength(aChildren, lCount);
+  lParentControl := MsaaVerifiedControl(aProvider);
   lKept := 0;
-  for i := 0 to Pred(lCount) do
+  for i := 0 to Pred(lRawCount) do
   begin
     Result := aChildAccess.DirectChildAt(i, lChild);
     if Result = S_FALSE then
@@ -1235,16 +1318,58 @@ begin
     end;
     if Result <> S_OK then
     begin
-      aChildren := nil;
       Exit;
     end;
-    if MsaaProviderIsAvailable(lChild) then
+    if MsaaProviderIsAvailable(lChild, lParentControl) then
     begin
-      aChildren[lKept] := lChild;
       Inc(lKept);
     end;
   end;
-  SetLength(aChildren, lKept);
+  aCount := lKept;
+  Result := S_OK;
+end;
+
+function FindMsaaChildAtOneBased(const aProvider: IRawElementProviderSimple;
+  const aChildAccess: IAccessibilityProviderChildAccess; aOneBasedIndex: Integer;
+  out aChild: IRawElementProviderSimple; out aTotalCount: Integer): HResult;
+var
+  i, lRawCount, lKept: Integer;
+  lCandidate: IRawElementProviderSimple;
+  lParentControl: TControl;
+begin
+  aChild := nil;
+  aTotalCount := 0;
+  Result := MsaaChildCount(aProvider, aChildAccess, lRawCount);
+  if Result <> S_OK then
+  begin
+    Exit;
+  end;
+
+  lParentControl := MsaaVerifiedControl(aProvider);
+  lKept := 0;
+  for i := 0 to Pred(lRawCount) do
+  begin
+    Result := aChildAccess.DirectChildAt(i, lCandidate);
+    if Result = S_FALSE then
+    begin
+      Continue;
+    end;
+    if Result <> S_OK then
+    begin
+      Exit;
+    end;
+    if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+    begin
+      Inc(lKept);
+      if lKept = aOneBasedIndex then
+      begin
+        aChild := lCandidate;
+        aTotalCount := lKept;
+        Exit(S_OK);
+      end;
+    end;
+  end;
+  aTotalCount := lKept;
   Result := S_OK;
 end;
 
@@ -1253,7 +1378,6 @@ var
   lBar: TCustomActionBar;
   lChild: IRawElementProviderFragment;
   lChildAccess: IAccessibilityProviderChildAccess;
-  lChildren: TArray<IRawElementProviderSimple>;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
   lPreviousFailures: NativeUInt;
@@ -1279,12 +1403,7 @@ begin
       begin
         Exit(MsaaChildCount(fProvider, lChildAccess, pcountChildren));
       end;
-      Result := ReadMsaaChildren(fProvider, lChildAccess, lChildren);
-      if Result = S_OK then
-      begin
-        pcountChildren := Length(lChildren);
-      end;
-      Exit;
+      Exit(CountMsaaChildren(fProvider, lChildAccess, pcountChildren));
     end;
 
     lFragment := Fragment;
@@ -1328,12 +1447,12 @@ var
   lChildId: Integer;
   lChild: IRawElementProviderFragment;
   lChildAccess: IAccessibilityProviderChildAccess;
-  lChildren: TArray<IRawElementProviderSimple>;
   lDirectChild: IRawElementProviderSimple;
   lFragment: IRawElementProviderFragment;
   lNextChild: IRawElementProviderFragment;
   lPreviousFailures: NativeUInt;
   lStandardClient: IAccessible;
+  lTotalCount: Integer;
 begin
   ppdispChild := nil;
   try
@@ -1386,17 +1505,17 @@ begin
         end;
         Exit;
       end;
-      Result := ReadMsaaChildren(fProvider, lChildAccess, lChildren);
+      Result := FindMsaaChildAtOneBased(fProvider, lChildAccess, lChildId, lDirectChild, lTotalCount);
       if Result <> S_OK then
       begin
         Exit;
       end;
-      if lChildId > Length(lChildren) then
+      if lDirectChild = nil then
       begin
         Exit(S_FALSE);
       end;
 
-      ppdispChild := TAccessibilityMsaaBridge.CreateAccessible(lChildren[Pred(lChildId)]) as IDispatch;
+      ppdispChild := TAccessibilityMsaaBridge.CreateAccessible(lDirectChild);
       Exit(S_OK);
     end;
 
@@ -1855,6 +1974,8 @@ end;
 function TAccessibilityMsaaProvider.Get_accKeyboardShortcut(varChild: OleVariant;
   out pszKeyboardShortcut: WideString): HResult;
 var
+  lDirectAccess: IAccessibilityProviderDirectAccess;
+  lText: string;
   lValue: OleVariant;
 begin
   pszKeyboardShortcut := '';
@@ -1867,6 +1988,23 @@ begin
     begin
       Exit(DISP_E_MEMBERNOTFOUND);
     end;
+
+    lDirectAccess := DirectAccess;
+    if lDirectAccess <> nil then
+    begin
+      if lDirectAccess.TryGetStringProperty(UIA_AcceleratorKeyPropertyId, lText) and (lText <> '') then
+      begin
+        pszKeyboardShortcut := lText;
+        Exit(S_OK);
+      end;
+      if lDirectAccess.TryGetStringProperty(UIA_AccessKeyPropertyId, lText) and (lText <> '') then
+      begin
+        pszKeyboardShortcut := lText;
+        Exit(S_OK);
+      end;
+      Exit(S_FALSE);
+    end;
+
     Result := fProvider.GetPropertyValue(UIA_AcceleratorKeyPropertyId, lValue);
     if Result <> S_OK then
     begin
@@ -2172,6 +2310,7 @@ end;
 function TAccessibilityMsaaProvider.TryGetScreenScaleWindow(out aWindow: HWND): Boolean;
 var
   lFragment: IRawElementProviderFragment;
+  lInternal: IAccessibilityProviderNodeInternal;
   lRoot: IRawElementProviderFragmentRoot;
   lRootAccess: IAccessibilityProviderDirectAccess;
 begin
@@ -2179,6 +2318,13 @@ begin
   if (fDirectAccess <> nil) and fDirectAccess.TryGetNativeWindowHandle(aWindow) and (aWindow <> 0) then
   begin
     Exit(True);
+  end;
+
+  if ((fFlags and cMsaaFlagProviderNode) <> 0) and
+    Supports(fProvider, IAccessibilityProviderNodeInternal, lInternal) and
+    (lInternal.ProviderObject is TAccessibilityProviderNode) then
+  begin
+    Exit(TAccessibilityProviderNode(lInternal.ProviderObject).TryGetScreenScaleWindow(aWindow));
   end;
 
   lFragment := Fragment;
@@ -2296,15 +2442,20 @@ end;
 function TAccessibilityMsaaProvider.accNavigate(navDir: Integer; varStart: OleVariant;
   out pvarEndUpAt: OleVariant): HResult;
 var
+  i: Integer;
+  lCandidate: IRawElementProviderSimple;
   lChild: IRawElementProviderSimple;
   lChildAccess: IAccessibilityProviderChildAccess;
   lChildId: Integer;
-  lChildren: TArray<IRawElementProviderSimple>;
+  lContainerNode: TAccessibilityProviderNode;
   lCount: Integer;
   lContainer: IRawElementProviderSimple;
   lDestination: Integer;
   lInternal: IAccessibilityProviderNodeInternal;
   lObject: TObject;
+  lParentControl: TControl;
+  lSelfIndex: Integer;
+  lTotalCount: Integer;
   lVirtualContainer: TAccessibilityProviderNode;
 begin
   pvarEndUpAt := Unassigned;
@@ -2365,65 +2516,226 @@ begin
     if lVirtualContainer <> nil then
     begin
       Result := MsaaChildCount(lContainer, lChildAccess, lCount);
-    end else begin
-      Result := ReadMsaaChildren(lContainer, lChildAccess, lChildren);
-      lCount := Length(lChildren);
-    end;
-    if Result <> S_OK then
-    begin
-      Exit;
-    end;
-    if navDir in [NAVDIR_NEXT, NAVDIR_PREVIOUS] then
-    begin
-      if lChildId = CHILDID_SELF then
+      if Result <> S_OK then
       begin
-        if lVirtualContainer <> nil then
+        Exit;
+      end;
+      if navDir in [NAVDIR_NEXT, NAVDIR_PREVIOUS] then
+      begin
+        if lChildId = CHILDID_SELF then
         begin
           lChildId := Succ(lVirtualContainer.SemanticChildIndex(fProvider));
-        end else begin
-          while lChildId < lCount do
+          if lChildId = 0 then
           begin
-            Inc(lChildId);
-            if lChildren[Pred(lChildId)] = fProvider then
-            begin
-              Break;
-            end;
+            Exit(S_FALSE);
           end;
-          if (lChildId > 0) and (lChildren[Pred(lChildId)] <> fProvider) then
-          begin
-            lChildId := 0;
-          end;
-        end;
-        if lChildId = 0 then
+        end else if lChildId > lCount then
         begin
-          Exit(S_FALSE);
+          Exit(E_INVALIDARG);
         end;
-      end else if lChildId > lCount then
-      begin
-        Exit(E_INVALIDARG);
       end;
-    end;
-
-    case navDir of
-      NAVDIR_FIRSTCHILD: lDestination := 0;
-      NAVDIR_LASTCHILD: lDestination := Pred(lCount);
-      NAVDIR_NEXT: lDestination := lChildId;
-    else
-      lDestination := lChildId - 2;
-    end;
-    if (lDestination < 0) or (lDestination >= lCount) then
-    begin
-      Exit(S_FALSE);
-    end;
-    if lVirtualContainer <> nil then
-    begin
+      case navDir of
+        NAVDIR_FIRSTCHILD: lDestination := 0;
+        NAVDIR_LASTCHILD: lDestination := Pred(lCount);
+        NAVDIR_NEXT: lDestination := lChildId;
+      else
+        lDestination := lChildId - 2;
+      end;
+      if (lDestination < 0) or (lDestination >= lCount) then
+      begin
+        Exit(S_FALSE);
+      end;
       Result := lChildAccess.DirectChildAt(lDestination, lChild);
       if Result <> S_OK then
       begin
         Exit;
       end;
+      pvarEndUpAt := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lChild));
+      Exit(S_OK);
+    end;
+
+    // Non-virtual container: avoid O(N) array allocation; use O(1) SemanticChildIndex for sibling navigation.
+    Result := MsaaChildCount(lContainer, lChildAccess, lCount);
+    if Result <> S_OK then
+    begin
+      Exit;
+    end;
+    lParentControl := MsaaVerifiedControl(lContainer);
+    lChild := nil;
+
+    if navDir = NAVDIR_FIRSTCHILD then
+    begin
+      for i := 0 to Pred(lCount) do
+      begin
+        Result := lChildAccess.DirectChildAt(i, lCandidate);
+        if Result = S_FALSE then
+        begin
+          Continue;
+        end;
+        if Result <> S_OK then
+        begin
+          Exit;
+        end;
+        if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+        begin
+          lChild := lCandidate;
+          Break;
+        end;
+      end;
+    end else if navDir = NAVDIR_LASTCHILD then
+    begin
+      for i := Pred(lCount) downto 0 do
+      begin
+        Result := lChildAccess.DirectChildAt(i, lCandidate);
+        if Result = S_FALSE then
+        begin
+          Continue;
+        end;
+        if Result <> S_OK then
+        begin
+          Exit;
+        end;
+        if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+        begin
+          lChild := lCandidate;
+          Break;
+        end;
+      end;
+    end else if lChildId = CHILDID_SELF then
+    begin
+      lContainerNode := nil;
+      if Supports(lContainer, IAccessibilityProviderNodeInternal, lInternal) and
+        (lInternal.ProviderObject is TAccessibilityProviderNode) then
+      begin
+        lContainerNode := TAccessibilityProviderNode(lInternal.ProviderObject);
+      end;
+      if lContainerNode <> nil then
+      begin
+        lSelfIndex := lContainerNode.SemanticChildIndex(fProvider);
+      end else begin
+        lSelfIndex := -1;
+        for i := 0 to Pred(lCount) do
+        begin
+          Result := lChildAccess.DirectChildAt(i, lCandidate);
+          if Result = S_FALSE then
+          begin
+            Continue;
+          end;
+          if Result <> S_OK then
+          begin
+            Exit;
+          end;
+          if lCandidate = fProvider then
+          begin
+            lSelfIndex := i;
+            Break;
+          end;
+        end;
+      end;
+      if lSelfIndex < 0 then
+      begin
+        Exit(S_FALSE);
+      end;
+      if navDir = NAVDIR_NEXT then
+      begin
+        for i := lSelfIndex + 1 to Pred(lCount) do
+        begin
+          Result := lChildAccess.DirectChildAt(i, lCandidate);
+          if Result = S_FALSE then
+          begin
+            Continue;
+          end;
+          if Result <> S_OK then
+          begin
+            Exit;
+          end;
+          if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+          begin
+            lChild := lCandidate;
+            Break;
+          end;
+        end;
+      end else begin
+        for i := lSelfIndex - 1 downto 0 do
+        begin
+          Result := lChildAccess.DirectChildAt(i, lCandidate);
+          if Result = S_FALSE then
+          begin
+            Continue;
+          end;
+          if Result <> S_OK then
+          begin
+            Exit;
+          end;
+          if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+          begin
+            lChild := lCandidate;
+            Break;
+          end;
+        end;
+      end;
     end else begin
-      lChild := lChildren[lDestination];
+      // Explicit positive lChildId: validate lChildId <= available count and resolve lChildId +/- 1.
+      if navDir = NAVDIR_NEXT then
+      begin
+        Result := FindMsaaChildAtOneBased(lContainer, lChildAccess, lChildId + 1, lChild, lTotalCount);
+        if Result <> S_OK then
+        begin
+          Exit;
+        end;
+        if (lChild = nil) and (lChildId > lTotalCount) then
+        begin
+          Exit(E_INVALIDARG);
+        end;
+      end else begin
+        if lChildId = 1 then
+        begin
+          Result := CountMsaaChildren(lContainer, lChildAccess, lTotalCount);
+          if Result <> S_OK then
+          begin
+            Exit;
+          end;
+          if lTotalCount < 1 then
+          begin
+            Exit(E_INVALIDARG);
+          end;
+          Exit(S_FALSE);
+        end;
+        // Need to verify lChildId exists AND fetch (lChildId - 1) in a single pass.
+        lTotalCount := 0;
+        for i := 0 to Pred(lCount) do
+        begin
+          Result := lChildAccess.DirectChildAt(i, lCandidate);
+          if Result = S_FALSE then
+          begin
+            Continue;
+          end;
+          if Result <> S_OK then
+          begin
+            Exit;
+          end;
+          if MsaaProviderIsAvailable(lCandidate, lParentControl) then
+          begin
+            Inc(lTotalCount);
+            if lTotalCount = lChildId - 1 then
+            begin
+              lChild := lCandidate;
+            end else if lTotalCount = lChildId then
+            begin
+              Break;
+            end;
+          end;
+        end;
+        if lTotalCount < lChildId then
+        begin
+          Exit(E_INVALIDARG);
+        end;
+      end;
+    end;
+
+    if lChild = nil then
+    begin
+      Exit(S_FALSE);
     end;
     pvarEndUpAt := DispatchVariant(TAccessibilityMsaaBridge.CreateAccessible(lChild));
     Result := S_OK;
@@ -2629,13 +2941,23 @@ class function TAccessibilityMsaaBridge.CreateAccessible(
   const aProvider: IRawElementProviderSimple): IAccessible;
 var
   lNode: IAccessibilityProviderNodeInternal;
+  lObj: TObject;
 begin
-  if Supports(aProvider, IAccessibilityProviderNodeInternal, lNode) and
-    (lNode.ProviderObject is TAccessibilityHostedFragmentRoot) then
+  if Supports(aProvider, IAccessibilityProviderNodeInternal, lNode) then
   begin
-    Exit(TAccessibilityHostedMsaaProvider.Create(aProvider) as IAccessible);
+    lObj := lNode.ProviderObject;
+    if lObj is TAccessibilityHostedFragmentRoot then
+    begin
+      Exit(TAccessibilityHostedMsaaProvider.CreateForNode(aProvider,
+        TAccessibilityProviderNode(lObj))); //PALOFF STWA6 guarded by is TAccessibilityHostedFragmentRoot
+    end;
+    if lObj is TAccessibilityProviderNode then
+    begin
+      Exit(TAccessibilityMsaaProvider.CreateForNode(aProvider,
+        TAccessibilityProviderNode(lObj))); //PALOFF STWA6 guarded by is TAccessibilityProviderNode
+    end;
   end;
-  Result := TAccessibilityMsaaProvider.Create(aProvider) as IAccessible;
+  Result := TAccessibilityMsaaProvider.Create(aProvider);
 end;
 
 class function TAccessibilityMsaaBridge.CreateNativeNameAnnotator: IAccessibilityNativeNameAnnotator;

@@ -4,6 +4,7 @@
 
 ### Fixed
 - MSAA and UI Automation elements of closed forms and removed subtrees are now disconnected and released on teardown instead of retaining the disconnected provider tree until apartment shutdown. Detached MSAA wrappers release their provider references and return `CO_E_OBJNOTCONNECTED` with cleared outputs on subsequent calls, and UIA provider nodes handed to UIA are tracked individually so only actually exposed nodes invoke `UiaDisconnectProvider` during teardown or subtree removal.
+- MSAA hit testing on a scaled display (for example 200% in a DPI-unaware application) no longer selects the neighbouring element for a point on the last physical pixel row or column of an element. Physical points are converted to logical points by rounding down, and `accLocation` rectangles are rounded outward so they still cover the whole element.
 
 ### Known Limitations
 - While a UI Automation client is active, Windows `oleacc.dll!AccWrap` can retain a direct in-apartment reference to detached `TAccessibilityMsaaProvider` shells until `CoUninitialize` (~112 B per form close on Win32, ~150 B on Win64). Detaching releases the underlying provider tree immediately; the empty shell retention is a Windows-side limit.

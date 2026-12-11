@@ -394,8 +394,10 @@ type
     PhysicalOrigin: TPoint;
     PhysicalSpan: TPoint;
     function IsIdentity: Boolean;
+    // Floors, so every physical pixel of an element maps to a logical point inside it.
     function ToLogical(const aPoint: TPoint): TPoint;
-    function ToPhysical(const aPoint: TPoint): TPoint;
+    // Floors the near corner and rounds the exclusive far corner up, so the physical rectangle covers the element.
+    function ToPhysicalRect(const aRect: TRect): TRect;
   end;
 
 var
@@ -517,24 +519,43 @@ begin
   Result := (LogicalOrigin = PhysicalOrigin) and (LogicalSpan = PhysicalSpan);
 end;
 
+// Floor and ceiling of aNumerator / aDenominator for aDenominator > 0, also for negative numerators: points left of
+// or above the origin, such as on a monitor left of or above the primary one.
+function FloorDiv(aNumerator: Int64; aDenominator: Integer): Integer;
+begin
+  if aNumerator >= 0 then
+  begin
+    Exit(Integer(aNumerator div aDenominator));
+  end;
+  Result := -Integer((-aNumerator + aDenominator - 1) div aDenominator);
+end;
+
+function CeilDiv(aNumerator: Int64; aDenominator: Integer): Integer;
+begin
+  Result := -FloorDiv(-aNumerator, aDenominator);
+end;
+
 function TMsaaScreenScale.ToLogical(const aPoint: TPoint): TPoint;
 begin
   if IsIdentity then
   begin
     Exit(aPoint);
   end;
-  Result.X := LogicalOrigin.X + MulDiv(aPoint.X - PhysicalOrigin.X, LogicalSpan.X, PhysicalSpan.X);
-  Result.Y := LogicalOrigin.Y + MulDiv(aPoint.Y - PhysicalOrigin.Y, LogicalSpan.Y, PhysicalSpan.Y);
+  Result.X := LogicalOrigin.X + FloorDiv(Int64(aPoint.X - PhysicalOrigin.X) * LogicalSpan.X, PhysicalSpan.X);
+  Result.Y := LogicalOrigin.Y + FloorDiv(Int64(aPoint.Y - PhysicalOrigin.Y) * LogicalSpan.Y, PhysicalSpan.Y);
 end;
 
-function TMsaaScreenScale.ToPhysical(const aPoint: TPoint): TPoint;
+function TMsaaScreenScale.ToPhysicalRect(const aRect: TRect): TRect;
 begin
   if IsIdentity then
   begin
-    Exit(aPoint);
+    Exit(aRect);
   end;
-  Result.X := PhysicalOrigin.X + MulDiv(aPoint.X - LogicalOrigin.X, PhysicalSpan.X, LogicalSpan.X);
-  Result.Y := PhysicalOrigin.Y + MulDiv(aPoint.Y - LogicalOrigin.Y, PhysicalSpan.Y, LogicalSpan.Y);
+  Result.Left := PhysicalOrigin.X + FloorDiv(Int64(aRect.Left - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
+  Result.Top := PhysicalOrigin.Y + FloorDiv(Int64(aRect.Top - LogicalOrigin.Y) * PhysicalSpan.Y, LogicalSpan.Y);
+  Result.Right := PhysicalOrigin.X + CeilDiv(Int64(aRect.Right - LogicalOrigin.X) * PhysicalSpan.X, LogicalSpan.X);
+  Result.Bottom := PhysicalOrigin.Y + CeilDiv(Int64(aRect.Bottom - LogicalOrigin.Y) * PhysicalSpan.Y,
+    LogicalSpan.Y);
 end;
 
 function DispatchVariant(const aAccessible: IAccessible): OleVariant;
@@ -2074,7 +2095,7 @@ begin
 
     if TryGetScreenScaleWindow(lWindow) and TryGetScreenScale(lWindow, lScale) then
     begin
-      lRect := TRect.Create(lScale.ToPhysical(lRect.TopLeft), lScale.ToPhysical(lRect.BottomRight));
+      lRect := lScale.ToPhysicalRect(lRect);
     end;
     pxLeft := lRect.Left;
     pyTop := lRect.Top;

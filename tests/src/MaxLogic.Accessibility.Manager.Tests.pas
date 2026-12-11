@@ -457,6 +457,10 @@ type
     [TestCase('UiaRootObjectId', 'True')]
     [TestCase('OBJID_CLIENT', 'False')]
     procedure MsaaHitTestDescendsIntoNativeChildWindows(aUiaRootFirst: Boolean);
+    [Category('AccessibilityManager,LazyHitTest,Msaa,A11Y247')]
+    [TestCase('UiaRootObjectId', 'True')]
+    [TestCase('OBJID_CLIENT', 'False')]
+    procedure MsaaScaledHitTestKeepsLastPhysicalPixelInsideControl(aUiaRootFirst: Boolean);
     [Test]
     [Category('AccessibilityManager,A11Y196')]
     procedure WindowlessEmptyMemoAndListBoxStayOutOfTree;
@@ -9515,6 +9519,80 @@ begin
     Assert.IsFalse(lHiddenEdit.HandleAllocated);
   finally
     lTreeObject := nil;
+    lClient := nil;
+    lForm.Free;
+    ResetManager;
+  end;
+end;
+
+// At 200% a control with exclusive logical right edge R covers physical pixels up to 2R - 1. Each of those physical
+// pixels must map to a logical point inside the control, not round up to the neighbour's first logical pixel.
+procedure TAccessibilityManagerTests.MsaaScaledHitTestKeepsLastPhysicalPixelInsideControl(aUiaRootFirst: Boolean);
+var
+  lApi: IManagerTestUiaApi;
+  lBelow: TButton;
+  lBounds: TRect;
+  lClient: IAccessible;
+  lForm: TForm;
+  lHeight: Integer;
+  lLeft: Integer;
+  lLeftButton: TButton;
+  lRightButton: TButton;
+  lTarget: IAccessible;
+  lTop: Integer;
+  lWidth: Integer;
+
+  function CreateButton(const aCaption: string; aLeft, aTop: Integer): TButton;
+  begin
+    Result := TButton.Create(lForm);
+    Result.Parent := lForm;
+    Result.Caption := aCaption;
+    Result.SetBounds(aLeft, aTop, 100, 30);
+  end;
+
+begin
+  ResetManager;
+  lApi := TManagerTestUiaApi.Create;
+  TAccessibilityManagerInternals.SetUiaApi(lApi);
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.SetBounds(100, 100, 320, 200);
+    lLeftButton := CreateButton('Left button', 8, 8);
+    lRightButton := CreateButton('Right button', 108, 8);
+    lBelow := CreateButton('Lower button', 8, 38);
+    lForm.Show;
+    Assert.IsTrue(IsWindowVisible(lForm.Handle), 'This test requires a visible form');
+    TAccessibilityManager.Install(lForm);
+    if aUiaRootFirst then
+    begin
+      Assert.AreEqual<LRESULT>(2468, lForm.Perform(WM_GETOBJECT, 0, UiaRootObjectId),
+        'A UI Automation client should receive the framework form root first.');
+    end;
+    Assert.AreEqual<HRESULT>(S_OK, AccessibleObjectFromWindow(lForm.Handle, DWORD(OBJID_CLIENT), IID_IAccessible,
+      lClient));
+    lBounds := TRect.Create(lLeftButton.ClientToScreen(Point(0, 0)), lLeftButton.Width, lLeftButton.Height);
+
+    TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(EmulateDoubleScreenScale);
+    try
+      Assert.AreEqual(lLeftButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+        Point(2 * lBounds.Right - 1, 2 * lBounds.CenterPoint.Y))), 'the last physical pixel inside the right edge');
+      Assert.AreEqual(lRightButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+        Point(2 * lBounds.Right, 2 * lBounds.CenterPoint.Y))), 'the first physical pixel of the right neighbour');
+      Assert.AreEqual(lLeftButton.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+        Point(2 * lBounds.CenterPoint.X, 2 * lBounds.Bottom - 1))), 'the last physical pixel inside the bottom edge');
+      Assert.AreEqual(lBelow.Caption, AccessibleName(AccessibleHitTestAt(lClient,
+        Point(2 * lBounds.CenterPoint.X, 2 * lBounds.Bottom))), 'the first physical pixel of the lower neighbour');
+
+      lTarget := AccessibleHitTestAt(lClient, Point(2 * lBounds.Right - 1, 2 * lBounds.Bottom - 1));
+      Assert.AreEqual(lLeftButton.Caption, AccessibleName(lTarget), 'the last physical pixel of the bottom-right corner');
+      Assert.AreEqual<HRESULT>(S_OK, lTarget.accLocation(lLeft, lTop, lWidth, lHeight, CHILDID_SELF));
+      Assert.AreEqual(TRect.Create(DoubledPoint(lBounds.TopLeft), DoubledPoint(lBounds.BottomRight)),
+        TRect.Create(Point(lLeft, lTop), lWidth, lHeight), 'accLocation still covers the whole physical rectangle');
+    finally
+      TAccessibilityMsaaInternals.SetLogicalToPhysicalPoint(nil);
+    end;
+  finally
+    lTarget := nil;
     lClient := nil;
     lForm.Free;
     ResetManager;

@@ -194,10 +194,12 @@ type
   TAccessibilityInstalledFormMarker = class(TComponent)
   private
     fHook: TAccessibilityFormWindowHook;
+    fFormKey: Pointer;
     fRegistry: IAccessibilityAdapterRegistry;
     fAdapterRegistrars: TArray<TAccessibilityAdapterRegistrar>;
     fUsesAdapterRegistrars: Boolean;
   public
+    constructor Create(aOwner: TComponent); override;
     destructor Destroy; override;
     class function FindOn(aForm: TCustomForm): TAccessibilityInstalledFormMarker; static;
     procedure InstallProvider(aForm: TCustomForm; const aRegistry: IAccessibilityAdapterRegistry;
@@ -284,6 +286,7 @@ type
     fPassive: Boolean;
     fProvider: IAccessibilityProviderNode;
     fRetained: Boolean;
+    fRuntimeInternal: IAccessibilityVclProviderRuntimeInternal;
     fDispatchDepth: Integer;
     fRuntimeGridNames: TDictionary<IUnknown, TRuntimeGridItemSnapshot>;
     fRuntimeGridShapes: THashSet<Pointer>;
@@ -313,7 +316,8 @@ type
     procedure NativeLabelNameWindowDestroying(aControl: TWinControl);
     procedure SynchronizeNativeLabelNames(const aTree: IAccessibilityScanTree;
       aEstablishBaseline: Boolean = False);
-    procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
+    procedure MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints; aClientsKnown: Boolean;
+      aClientsListening: Boolean);
     procedure NotifyProviderWinEvent(const aProvider: IRawElementProviderSimple; aEvent: DWORD);
     procedure PruneRuntimeGridNames(aGridKey: Pointer = nil);
     procedure PruneRuntimePropertySnapshots(const aTree: IAccessibilityScanTree);
@@ -337,15 +341,32 @@ type
   public
     class procedure ReleaseRetainedHooks; static;
     constructor Create(aForm: TCustomForm; const aProvider: IAccessibilityProviderNode;
-      const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi); reintroduce;
+      const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi;
+      const aObservedScan: IAccessibilityObservedFormScan = nil;
+      const aInitialTree: IAccessibilityScanTree = nil); reintroduce;
     destructor Destroy; override;
     procedure WindowProc(var aMessage: TMessage);
   end;
+
+  TControlHookFlag = (
+    chfListBox,
+    chfCheckListBox,
+    chfCombo,
+    chfEdit,
+    chfMemo,
+    chfTabControl,
+    chfRadioGroup,
+    chfRadioButton,
+    chfInplaceEdit,
+    chfDrawGrid
+  );
+  TControlHookFlags = set of TControlHookFlag;
 
   TAccessibilityControlWindowHook = class(TComponent)
   private
     fApi: IAccessibilityUiaApi;
     fControl: TWinControl;
+    fControlFlags: TControlHookFlags;
     fControlKey: Pointer;
     fFocusPublished: Boolean;
     fFormHook: TAccessibilityFormWindowHook;
@@ -418,6 +439,8 @@ type
     procedure MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
     procedure MaybeRaiseListBoxFocusChanged;
     procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
+    procedure MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints; aClientsKnown: Boolean;
+      aClientsListening: Boolean);
     procedure MaybeRaiseRadioNavigationChanged(aPreviousRadio: TRadioButton);
     function Passivate: Boolean;
     procedure RaiseResolvedProviderHover(const aResolution: THoverResolution; aClientsKnown: Boolean;
@@ -1103,9 +1126,13 @@ var
   lLeft: IUnknown;
   lRight: IUnknown;
 begin
+  if Pointer(aLeft) = Pointer(aRight) then
+  begin
+    Exit(True);
+  end;
   if (aLeft = nil) or (aRight = nil) then
   begin
-    Exit(aLeft = aRight);
+    Exit(False);
   end;
 
   lLeft := aLeft as IUnknown;
@@ -2178,13 +2205,47 @@ begin
   Result := aState <> nil;
 end;
 
+var
+  gDefaultVclRegistry: IAccessibilityAdapterRegistry;
+  gInstalledFormMarkers: TDictionary<Pointer, TAccessibilityInstalledFormMarker>;
+
+function SharedDefaultVclRegistry: IAccessibilityAdapterRegistry;
+begin
+  if gDefaultVclRegistry = nil then
+  begin
+    gDefaultVclRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+  end;
+  Result := gDefaultVclRegistry;
+end;
+
+constructor TAccessibilityInstalledFormMarker.Create(aOwner: TComponent);
+begin
+  inherited Create(aOwner);
+  if aOwner <> nil then
+  begin
+    fFormKey := Pointer(aOwner);
+    if gInstalledFormMarkers = nil then
+    begin
+      gInstalledFormMarkers := TDictionary<Pointer, TAccessibilityInstalledFormMarker>.Create;
+    end;
+    gInstalledFormMarkers.AddOrSetValue(fFormKey, Self);
+  end;
+end;
+
 destructor TAccessibilityInstalledFormMarker.Destroy;
 var
+  lCurrent: TAccessibilityInstalledFormMarker;
   lHook: TAccessibilityFormWindowHook;
   lState: TAccessibilityManagerState;
 begin
   // The hook's provider disconnect can call out and re-enter Install or Uninstall. Leave the form first, so FindOn
   // and form destruction cannot reach this marker again, and release the hook only through a local reference.
+  if (fFormKey <> nil) and (gInstalledFormMarkers <> nil) and
+    gInstalledFormMarkers.TryGetValue(fFormKey, lCurrent) and (lCurrent = Self) then
+  begin
+    gInstalledFormMarkers.Remove(fFormKey);
+  end;
+  fFormKey := nil;
   if Owner <> nil then
   begin
     Owner.RemoveComponent(Self);
@@ -2209,21 +2270,16 @@ begin
 end;
 
 class function TAccessibilityInstalledFormMarker.FindOn(aForm: TCustomForm): TAccessibilityInstalledFormMarker;
-var
-  i: Integer;
 begin
   Result := nil;
-  if aForm = nil then
+  if (aForm = nil) or (gInstalledFormMarkers = nil) then
   begin
     Exit;
   end;
 
-  for i := 0 to Pred(aForm.ComponentCount) do
+  if not gInstalledFormMarkers.TryGetValue(Pointer(aForm), Result) then
   begin
-    if aForm.Components[i] is TAccessibilityInstalledFormMarker then
-    begin
-      Exit(TAccessibilityInstalledFormMarker(aForm.Components[i]));
-    end;
+    Result := nil;
   end;
 end;
 
@@ -2231,7 +2287,9 @@ procedure TAccessibilityInstalledFormMarker.InstallProvider(aForm: TCustomForm;
   const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi);
 var
   lEffectiveRegistry: IAccessibilityAdapterRegistry;
+  lObservedScan: IAccessibilityObservedFormScan;
   lProvider: IAccessibilityProviderNode;
+  lTree: IAccessibilityScanTree;
 begin
   if fHook <> nil then
   begin
@@ -2242,10 +2300,12 @@ begin
   lEffectiveRegistry := aRegistry;
   if lEffectiveRegistry = nil then
   begin
-    lEffectiveRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
+    lEffectiveRegistry := SharedDefaultVclRegistry;
   end;
-  lProvider := TAccessibilityVclProviderBuilder.BuildForm(aForm, lEffectiveRegistry, aApi);
-  fHook := TAccessibilityFormWindowHook.Create(aForm, lProvider, lEffectiveRegistry, aApi);
+  lObservedScan := TAccessibilityScanner.ObserveForm(aForm, lEffectiveRegistry, gNativeLabelNames);
+  lTree := lObservedScan.Tree;
+  lProvider := TAccessibilityVclAdaptersInternals.BuildFormFromTree(aForm, lTree, lEffectiveRegistry, aApi);
+  fHook := TAccessibilityFormWindowHook.Create(aForm, lProvider, lEffectiveRegistry, aApi, lObservedScan, lTree);
 end;
 
 procedure TAccessibilityInstalledFormMarker.RememberRegistry(const aRegistry: IAccessibilityAdapterRegistry);
@@ -2590,9 +2650,11 @@ begin
 end;
 
 constructor TAccessibilityFormWindowHook.Create(aForm: TCustomForm; const aProvider: IAccessibilityProviderNode;
-  const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi);
+  const aRegistry: IAccessibilityAdapterRegistry; const aApi: IAccessibilityUiaApi;
+  const aObservedScan: IAccessibilityObservedFormScan; const aInitialTree: IAccessibilityScanTree);
 var
   lNativeLabelNames: Boolean;
+  lTree: IAccessibilityScanTree;
 begin
   inherited Create(nil);
   if aForm = nil then
@@ -2607,15 +2669,32 @@ begin
   fDirtyProviders := TDictionary<Pointer, IRawElementProviderSimple>.Create;
   fForm := aForm;
   fProvider := aProvider;
+  Supports(fProvider, IAccessibilityVclProviderRuntimeInternal, fRuntimeInternal);
   fRuntimeGridNames := TDictionary<IUnknown, TRuntimeGridItemSnapshot>.Create;
   fRuntimeGridShapes := THashSet<Pointer>.Create;
   fRuntimeGridVisited := TDictionary<IUnknown, Byte>.Create;
   fRuntimeProperties := TDictionary<Pointer, TRuntimeProviderSnapshot>.Create;
-  fObservedScan := TAccessibilityScanner.ObserveForm(aForm, aRegistry, lNativeLabelNames);
-  fObservedRevision := fObservedScan.Revision;
+  if aObservedScan <> nil then
+  begin
+    fObservedScan := aObservedScan;
+    lTree := aInitialTree;
+    if lTree <> nil then
+    begin
+      fObservedRevision := lTree.Revision;
+    end else begin
+      fObservedRevision := fObservedScan.Revision;
+    end;
+  end else begin
+    fObservedScan := TAccessibilityScanner.ObserveForm(aForm, aRegistry, lNativeLabelNames);
+    fObservedRevision := fObservedScan.Revision;
+    lTree := nil;
+  end;
   fOriginalWindowProc := aForm.WindowProc;
   HookChildProviderWindows;
-  ReconcileRuntimeHierarchy(False);
+  if aObservedScan = nil then
+  begin
+    ReconcileRuntimeHierarchy(False);
+  end;
   RefreshRuntimeProperties(False);
   fForm.FreeNotification(Self);
   fForm.WindowProc := WindowProc;
@@ -2628,7 +2707,11 @@ begin
   begin
     fNativeLabelNames := TDictionary<Pointer, TNativeLabelNameEntry>.Create;
     fNativeLabelNamesEnabled := True;
-    SynchronizeNativeLabelNames(fObservedScan.Tree, True);
+    if lTree = nil then
+    begin
+      lTree := fObservedScan.Tree;
+    end;
+    SynchronizeNativeLabelNames(lTree, True);
   end;
 end;
 
@@ -2644,6 +2727,7 @@ begin
   Detach;
 
   fObservedScan := nil;
+  fRuntimeInternal := nil;
   DisconnectProvider;
   ReleaseChildHooks;
   fRuntimeProperties.Free;
@@ -3254,19 +3338,12 @@ begin
   end;
 end;
 
-procedure TAccessibilityFormWindowHook.MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean;
-  aClientsListening: Boolean);
+procedure TAccessibilityFormWindowHook.MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints;
+  aClientsKnown: Boolean; aClientsListening: Boolean);
 var
   lClientsListening: Boolean;
-  lPoints: THoverPoints;
   lResolution: THoverResolution;
 begin
-  lPoints := MouseHoverPoints(fForm, aLParam);
-  if fHoverCache.Matches(fForm, lPoints) then
-  begin
-    Exit;
-  end;
-
   lClientsListening := aClientsListening;
   if not aClientsKnown then
   begin
@@ -3284,7 +3361,7 @@ begin
     Exit;
   end;
 
-  if not TryResolveHoverProvider(fForm, fProvider.RawElementProvider, lPoints, lResolution) then
+  if not TryResolveHoverProvider(fForm, fProvider.RawElementProvider, aPoints, lResolution) then
   begin
     fHoverCache.RememberMiss(lResolution);
     Exit;
@@ -3655,8 +3732,8 @@ var
   lTree: IAccessibilityScanTree;
 begin
   Result := False;
-  if (fObservedScan = nil) or not RuntimeSyncActive or
-    not Supports(fProvider, IAccessibilityVclProviderRuntimeInternal, lRuntime) then
+  lRuntime := fRuntimeInternal;
+  if (fObservedScan = nil) or not RuntimeSyncActive or (lRuntime = nil) then
   begin
     Exit;
   end;
@@ -4026,8 +4103,16 @@ begin
     if (lOldSnapshot.HasBounds <> lNewSnapshot.HasBounds) or
       (lNewSnapshot.HasBounds and not SameUiaRect(lOldSnapshot.Bounds, lNewSnapshot.Bounds)) then
     begin
-      if not PublishProperty(UIA_BoundingRectanglePropertyId, UiaRectVariant(lOldSnapshot.Bounds),
-        UiaRectVariant(lNewSnapshot.Bounds), EVENT_OBJECT_LOCATIONCHANGE) then
+      if CheckEventListeners then
+      begin
+        TAccessibilityProviderEvents.RaiseAutomationPropertyChanged(aProvider, UIA_BoundingRectanglePropertyId,
+          UiaRectVariant(lOldSnapshot.Bounds), UiaRectVariant(lNewSnapshot.Bounds), fApi); //PALOFF WARN44 event result is non-actionable
+      end;
+      if ProviderIsCurrent then
+      begin
+        NotifyProviderWinEvent(aProvider, EVENT_OBJECT_LOCATIONCHANGE);
+      end;
+      if not ProviderIsCurrent then
       begin
         Exit;
       end;
@@ -4143,6 +4228,10 @@ var
   lRowCount: Integer;
   lSnapshot: TRuntimeProviderSnapshot;
 begin
+  if (fRuntimeGridNames.Count = 0) and (fRuntimeGridShapes.Count = 0) then
+  begin
+    Exit(True);
+  end;
   for lEntry in fRuntimeGridNames do
   begin
     lGridKey := lEntry.Value.GridKey;
@@ -4304,6 +4393,7 @@ var
   lDestroyedHwnd: HWND;
   lIsMouseMoveMessage: Boolean;
   lMouseParam: LPARAM;
+  lPoints: THoverPoints;
   lResult: Winapi.Windows.LRESULT;
   lTitleMessage: Boolean;
 begin
@@ -4378,7 +4468,8 @@ begin
   if (not fPassive) and (fForm <> nil) and (fProvider <> nil) and lIsMouseMoveMessage then
   begin
     lMouseParam := MouseMoveClientLParam(fForm, aMessage);
-    if fHoverCache.Matches(fForm, MouseHoverPoints(fForm, lMouseParam)) then
+    lPoints := MouseHoverPoints(fForm, lMouseParam);
+    if fHoverCache.Matches(fForm, lPoints) then
     begin
       Exit;
     end;
@@ -4392,7 +4483,7 @@ begin
 
     TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(lClientsAreListening);
     try
-      MaybeRaiseProviderHover(lMouseParam, True, lClientsAreListening);
+      MaybeRaiseProviderHoverPoints(lPoints, True, lClientsAreListening);
     finally
       TAccessibilityProviderEvents.EndEventBatch;
     end;
@@ -4417,6 +4508,40 @@ begin
   fApi := aApi;
   fControl := aControl;
   fControlKey := Pointer(aControl);
+  fControlFlags := [];
+  if aControl is TCustomListBox then
+  begin
+    Include(fControlFlags, chfListBox);
+    if aControl is TCustomCheckListBox then
+    begin
+      Include(fControlFlags, chfCheckListBox);
+    end;
+  end else if aControl is TCustomEdit then
+  begin
+    Include(fControlFlags, chfEdit);
+    if aControl is TCustomMemo then
+    begin
+      Include(fControlFlags, chfMemo);
+    end else if aControl is TInplaceEdit then
+    begin
+      Include(fControlFlags, chfInplaceEdit);
+    end;
+  end else if aControl is TCustomCombo then
+  begin
+    Include(fControlFlags, chfCombo);
+  end else if aControl is TCustomTabControl then
+  begin
+    Include(fControlFlags, chfTabControl);
+  end else if aControl is TRadioGroup then
+  begin
+    Include(fControlFlags, chfRadioGroup);
+  end else if aControl is TRadioButton then
+  begin
+    Include(fControlFlags, chfRadioButton);
+  end else if aControl is TDrawGrid then
+  begin
+    Include(fControlFlags, chfDrawGrid);
+  end;
   fFormHook := aFormHook;
   fProvider := aProvider;
   fProviderIsGrid := ProviderIsGrid(fProvider);
@@ -4686,17 +4811,23 @@ end;
 procedure TAccessibilityControlWindowHook.MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean;
   aClientsListening: Boolean);
 var
-  lClientsKnown: Boolean;
-  lClientsListening: Boolean;
   lPoints: THoverPoints;
-  lResolution: THoverResolution;
 begin
   lPoints := MouseHoverPoints(fControl, aLParam);
   if fHoverCache.Matches(fControl, lPoints) then
   begin
     Exit;
   end;
+  MaybeRaiseProviderHoverPoints(lPoints, aClientsKnown, aClientsListening);
+end;
 
+procedure TAccessibilityControlWindowHook.MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints;
+  aClientsKnown: Boolean; aClientsListening: Boolean);
+var
+  lClientsKnown: Boolean;
+  lClientsListening: Boolean;
+  lResolution: THoverResolution;
+begin
   lClientsKnown := aClientsKnown;
   lClientsListening := aClientsListening;
   if not lClientsKnown and not fPreserveNativeWindowAccessibility then
@@ -4710,7 +4841,7 @@ begin
     Exit;
   end;
 
-  if not TryResolveHoverProvider(fControl, fProvider, lPoints, lResolution) then
+  if not TryResolveHoverProvider(fControl, fProvider, aPoints, lResolution) then
   begin
     fHoverCache.RememberMiss(lResolution);
     Exit;
@@ -5127,14 +5258,94 @@ begin
   end;
 end;
 
+function IsWatchedControlMessage(aMsg: Cardinal): Boolean; inline;
+begin
+  case aMsg of
+    WM_GETOBJECT, WM_NCCREATE, WM_CREATE, WM_DESTROY, WM_NCDESTROY, WM_PARENTNOTIFY,
+    WM_SETFOCUS, WM_KILLFOCUS, CM_ENTER, CM_EXIT, CM_FOCUSCHANGED,
+    WM_MOUSEMOVE, WM_NCMOUSEMOVE, WM_MOUSEWHEEL, CM_MOUSEWHEEL,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK,
+    WM_KEYDOWN, WM_KEYUP, WM_CHAR,
+    BM_CLICK, CN_COMMAND, CM_CHANGED, CM_CONTROLCHANGE, CM_CONTROLLISTCHANGE,
+    CM_ENABLEDCHANGED, CM_SHOWINGCHANGED, CM_TEXTCHANGED, CM_VISIBLECHANGED,
+    WM_ENABLE, WM_MOVE, WM_SETTEXT, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WM_STYLECHANGED,
+    EM_SETPASSWORDCHAR,
+    LB_ADDSTRING, LB_INSERTSTRING, LB_DELETESTRING, LB_SELITEMRANGEEX, LB_RESETCONTENT,
+    LB_SETSEL, LB_SETCURSEL, LB_SELITEMRANGE, LB_SETCOUNT:
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
 procedure TAccessibilityControlWindowHook.WindowProc(var aMessage: TMessage);
 var
   lFirstGridEditorQuery: Boolean;
+  lHoverClientsListening: Boolean;
+  lMouseParam: LPARAM;
   lNativeListChange: Boolean;
+  lPendingFocus: WPARAM;
+  lPoints: THoverPoints;
   lProvider: IRawElementProviderSimple;
   lState: TAccessibilityManagerState;
-  lPendingFocus: WPARAM;
 begin
+  // Fast path: >90% of Win32 messages (WM_PAINT, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WM_USER+...) need no work.
+  if (not fDirectGridEditor) and (not IsWatchedControlMessage(aMessage.Msg)) then
+  begin
+    Inc(fDispatchDepth);
+    try
+      fOriginalWindowProc(aMessage);
+    finally
+      Dec(fDispatchDepth);
+      if fPassive then
+      begin
+        ReleaseIfUnchained;
+      end;
+    end;
+    Exit;
+  end;
+
+  // Dedicated fast path for WM_MOUSEMOVE / WM_NCMOUSEMOVE on non-grid-editor hooks (single SEH, single ClientToScreen).
+  if (not fDirectGridEditor) and ((aMessage.Msg = WM_MOUSEMOVE) or (aMessage.Msg = WM_NCMOUSEMOVE)) then
+  begin
+    Inc(fDispatchDepth);
+    try
+      fOriginalWindowProc(aMessage);
+      if (not fPassive) and (fControl <> nil) and (fProvider <> nil) then
+      begin
+        lMouseParam := MouseMoveClientLParam(fControl, aMessage);
+        lPoints := MouseHoverPoints(fControl, lMouseParam);
+        if not fHoverCache.Matches(fControl, lPoints) then
+        begin
+          lHoverClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
+          if not lHoverClientsListening then
+          begin
+            if fPreserveNativeWindowAccessibility then
+            begin
+              MaybeRaiseProviderHoverPoints(lPoints, True, False);
+            end else begin
+              fHoverCache.Clear;
+            end;
+          end else begin
+            TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(True);
+            try
+              MaybeRaiseProviderHoverPoints(lPoints, True, True);
+            finally
+              TAccessibilityProviderEvents.EndEventBatch;
+            end;
+          end;
+        end;
+      end;
+    finally
+      Dec(fDispatchDepth);
+      if fPassive then
+      begin
+        ReleaseIfUnchained;
+      end;
+    end;
+    Exit;
+  end;
+
   lFirstGridEditorQuery := False;
   try
     if aMessage.Msg = WM_GETOBJECT then
@@ -5146,7 +5357,7 @@ begin
     lNativeListChange := False;
     try
       // A selection can reenter this same list through VCL notifications. Those messages share its idle cycle.
-      if not gIdleForwarding and not fNativeListDispatchActive and not fPassive and (fControl is TCustomListBox) and
+      if not gIdleForwarding and not fNativeListDispatchActive and not fPassive and (chfListBox in fControlFlags) and
         (fProvider <> nil) and fControl.HandleAllocated and ListBoxMessageMayChangeSelection(aMessage) and
         TryGetManagerState(lState) and lState.fIdleHookInstalled and
         (lState.fOperation = TManagerOperation.moNone) and not ProviderPublishesControlNativeWindowHandle then
@@ -5179,7 +5390,7 @@ begin
         ((aMessage.Msg = WM_MOUSEWHEEL) or (aMessage.Msg = CM_MOUSEWHEEL)) and OwnsFocusWindow(GetFocus) then
       begin
         HandleHostedGridWheel(aMessage);
-      end else if not fCheckListSpaceInProgress and (fControl is TCustomCheckListBox) and
+      end else if not fCheckListSpaceInProgress and (chfCheckListBox in fControlFlags) and
         (((aMessage.Msg = WM_CHAR) and (aMessage.WParam = Ord(' '))) or
         (aMessage.Msg = WM_LBUTTONDOWN) or (aMessage.Msg = WM_LBUTTONDBLCLK)) then
       begin
@@ -5206,7 +5417,10 @@ begin
         end;
       end;
       Dec(fDispatchDepth);
-      ReleaseIfUnchained;
+      if fPassive then
+      begin
+        ReleaseIfUnchained;
+      end;
     end;
   except
     if aMessage.Msg <> WM_GETOBJECT then
@@ -6754,6 +6968,7 @@ var
   lDiscoveryForm: TCustomForm;
   lHook: TAccessibilityFormWindowHook;
   lHooks: TArray<TAccessibilityFormWindowHook>;
+  lSingleHook: TAccessibilityFormWindowHook;
 begin
   if fSynchronizingForms then
   begin
@@ -6761,6 +6976,36 @@ begin
   end;
 
   lDiscoveryForm := ActiveFormWithoutScreenHook;
+  if fIdleFormHooks.Count = 1 then
+  begin
+    lSingleHook := fIdleFormHooks[0];
+    fSynchronizingForms := True;
+    Inc(lSingleHook.fDispatchDepth);
+    try
+      if (lSingleHook.fForm <> nil) and not lSingleHook.fPassive then
+      begin
+        lSingleHook.SynchronizeRuntimeProperties;
+      end;
+      if (lDiscoveryForm <> nil) and fIdleHookInstalled and (fOperation = TManagerOperation.moNone) and
+        (ActiveFormWithoutScreenHook = lDiscoveryForm) then
+      begin
+        TAccessibilityDiagnostics.RecordIdleProbe(aipFormMarker);
+        if TAccessibilityInstalledFormMarker.FindOn(lDiscoveryForm) = nil then
+        begin
+          DiscoverActiveForm;
+        end;
+      end;
+    finally
+      Dec(lSingleHook.fDispatchDepth);
+      if lSingleHook.fPassive then
+      begin
+        lSingleHook.ReleaseIfUnchained;
+      end;
+      fSynchronizingForms := False;
+    end;
+    Exit;
+  end;
+
   lHooks := fIdleFormHooks.ToArray;
   fSynchronizingForms := True;
   for lHook in lHooks do
@@ -6789,7 +7034,10 @@ begin
     for lHook in lHooks do
     begin
       Dec(lHook.fDispatchDepth);
-      lHook.ReleaseIfUnchained;
+      if lHook.fPassive then
+      begin
+        lHook.ReleaseIfUnchained;
+      end;
     end;
     fSynchronizingForms := False;
   end;
@@ -7820,6 +8068,11 @@ begin
   // Test hook: drop storage the manager keeps after its last entry is gone (empty retained hook lists, the idle
   // hosted-grid pending map, spare list capacity), so a test leaves the manager as it found it. The storage is created
   // again on demand; production code never calls this.
+  gDefaultVclRegistry := nil;
+  if (gInstalledFormMarkers <> nil) and (gInstalledFormMarkers.Count = 0) then
+  begin
+    FreeAndNil(gInstalledFormMarkers);
+  end;
   if (gRetainedControlHooks <> nil) and (gRetainedControlHooks.Count = 0) then
   begin
     FreeAndNil(gRetainedControlHooks);
@@ -7925,6 +8178,8 @@ finalization
   finally
     ReleaseManagerStateAtFinalization;
     ReleaseRetainedManagerWindowHooks;
+    gDefaultVclRegistry := nil;
+    FreeAndNil(gInstalledFormMarkers);
     FreeAndNil(gRetainedControlHooks);
     FreeAndNil(gRetainedFormHooks);
   end;

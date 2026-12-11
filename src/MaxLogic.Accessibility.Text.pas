@@ -19,9 +19,11 @@ uses
 function TextStartsWithIgnoreCase(const aText: string; aStartIndex: Integer; const aPrefix: string): Boolean;
 var
   i: Integer;
-  lPrefixChar: Char;
+  lPrefixChar: Word;
   lPrefixLength: Integer;
-  lTextChar: Char;
+  lPrefixPtr: PChar;
+  lTextChar: Word;
+  lTextPtr: PChar;
 begin
   lPrefixLength := Length(aPrefix);
   if lPrefixLength = 0 then
@@ -34,16 +36,26 @@ begin
     Exit(False);
   end;
 
+  lTextPtr := PChar(aText) + (aStartIndex - 1);
+  lPrefixPtr := PChar(aPrefix);
   for i := 0 to Pred(lPrefixLength) do
   begin
-    lTextChar := aText[aStartIndex + i];
-    lPrefixChar := aPrefix[Succ(i)];
-    if (Ord(lTextChar) > 127) or (Ord(lPrefixChar) > 127) then
+    lTextChar := Ord(lTextPtr[i]);
+    lPrefixChar := Ord(lPrefixPtr[i]);
+    if lTextChar = lPrefixChar then
     begin
-      Exit(CompareText(Copy(aText, aStartIndex, lPrefixLength), aPrefix) = 0);
+      Continue;
     end;
 
-    if UpCase(lTextChar) <> UpCase(lPrefixChar) then
+    if (lTextChar >= Ord('a')) and (lTextChar <= Ord('z')) then
+    begin
+      Dec(lTextChar, 32);
+    end;
+    if (lPrefixChar >= Ord('a')) and (lPrefixChar <= Ord('z')) then
+    begin
+      Dec(lPrefixChar, 32);
+    end;
+    if lTextChar <> lPrefixChar then
     begin
       Exit(False);
     end;
@@ -52,73 +64,152 @@ begin
   Result := True;
 end;
 
-class function TAccessibilityText.Clean(const aText: string): string;
+function CleanSlice(aPtr: PChar; aLength: Integer; const aOriginal: string; aIsWholeOriginal: Boolean): string;
+const
+  cStackBufferChars = 256;
 var
   i: Integer;
-  lHasAccelerator: Boolean;
-  lWriteIndex: Integer;
+  lEnd: Integer;
+  lFirstAmp: Integer;
+  lHeapBuffer: TArray<Char>;
+  lOutEnd: Integer;
+  lOutPtr: PChar;
+  lOutStart: Integer;
+  lStackBuffer: array[0..cStackBufferChars - 1] of Char;
+  lStart: Integer;
+  lTrimmedLen: Integer;
+  lWriteCount: Integer;
 begin
-  if aText = '' then
+  if aLength <= 0 then
   begin
     Exit('');
   end;
 
-  lHasAccelerator := Pos('&', aText) > 0;
-  if (not lHasAccelerator) and (not CharInSet(aText[1], [#0..#32])) and
-    (not CharInSet(aText[Length(aText)], [#0..#32])) then
+  lStart := 0;
+  lEnd := aLength - 1;
+  while (lStart <= lEnd) and (aPtr[lStart] <= ' ') do
   begin
-    Result := aText;
+    Inc(lStart);
+  end;
+  while (lEnd >= lStart) and (aPtr[lEnd] <= ' ') do
+  begin
+    Dec(lEnd);
+  end;
+
+  if lStart > lEnd then
+  begin
+    Exit('');
+  end;
+
+  lFirstAmp := -1;
+  for i := lStart to lEnd do
+  begin
+    if aPtr[i] = '&' then
+    begin
+      lFirstAmp := i;
+      Break;
+    end;
+  end;
+
+  if lFirstAmp < 0 then
+  begin
+    if aIsWholeOriginal and (lStart = 0) and (lEnd = aLength - 1) then
+    begin
+      Exit(aOriginal);
+    end;
+    SetString(Result, aPtr + lStart, lEnd - lStart + 1);
     Exit;
   end;
 
-  if not lHasAccelerator then
+  lTrimmedLen := lEnd - lStart + 1;
+  if lTrimmedLen <= cStackBufferChars then
   begin
-    Exit(Trim(aText));
+    lOutPtr := @lStackBuffer[0];
+  end else begin
+    SetLength(lHeapBuffer, lTrimmedLen);
+    lOutPtr := @lHeapBuffer[0];
   end;
 
-  SetLength(Result, Length(aText));
-  lWriteIndex := 0;
-  i := 1;
-  while i <= Length(aText) do
+  lWriteCount := lFirstAmp - lStart;
+  if lWriteCount > 0 then
   begin
-    if aText[i] = '&' then
+    Move(aPtr[lStart], lOutPtr^, lWriteCount * SizeOf(Char));
+  end;
+
+  i := lFirstAmp;
+  while i <= lEnd do
+  begin
+    if aPtr[i] = '&' then
     begin
-      if (i < Length(aText)) and (aText[i + 1] = '&') then
+      if (i < lEnd) and (aPtr[i + 1] = '&') then
       begin
-        Inc(lWriteIndex);
-        Result[lWriteIndex] := '&';
+        lOutPtr[lWriteCount] := '&';
+        Inc(lWriteCount);
         Inc(i, 2);
       end else begin
         Inc(i);
       end;
     end else begin
-      Inc(lWriteIndex);
-      Result[lWriteIndex] := aText[i];
+      lOutPtr[lWriteCount] := aPtr[i];
+      Inc(lWriteCount);
       Inc(i);
     end;
   end;
 
-  SetLength(Result, lWriteIndex);
-  Result := Trim(Result);
+  lOutStart := 0;
+  lOutEnd := lWriteCount - 1;
+  while (lOutStart <= lOutEnd) and (lOutPtr[lOutStart] <= ' ') do
+  begin
+    Inc(lOutStart);
+  end;
+  while (lOutEnd >= lOutStart) and (lOutPtr[lOutEnd] <= ' ') do
+  begin
+    Dec(lOutEnd);
+  end;
+
+  if lOutStart > lOutEnd then
+  begin
+    Exit('');
+  end;
+  SetString(Result, lOutPtr + lOutStart, lOutEnd - lOutStart + 1);
+end;
+
+class function TAccessibilityText.Clean(const aText: string): string;
+begin
+  if aText = '' then
+  begin
+    Exit('');
+  end;
+  Result := CleanSlice(PChar(aText), Length(aText), aText, True);
 end;
 
 class function TAccessibilityText.IsIconFontOnly(const aText: string): Boolean;
 var
-  i: Integer;
+  lCh: Char;
+  lEnd: PChar;
   lHasGlyph: Boolean;
+  lPtr: PChar;
 begin
-  lHasGlyph := False;
-  for i := 1 to Length(aText) do
+  if aText = '' then
   begin
-    if not CharInSet(aText[i], [#0..#32]) then
+    Exit(False);
+  end;
+
+  lHasGlyph := False;
+  lPtr := PChar(aText);
+  lEnd := lPtr + Length(aText);
+  while lPtr < lEnd do
+  begin
+    lCh := lPtr^;
+    if lCh > ' ' then
     begin
-      if (Ord(aText[i]) < $E000) or (Ord(aText[i]) > $F8FF) then
+      if Word(Ord(lCh) - $E000) > ($F8FF - $E000) then
       begin
         Exit(False);
       end;
-
       lHasGlyph := True;
     end;
+    Inc(lPtr);
   end;
 
   Result := lHasGlyph;
@@ -126,8 +217,10 @@ end;
 
 class function TAccessibilityText.RemoveLeadingDuplicate(const aText: string; const aDuplicate: string): string;
 var
+  lCh: Char;
   lDuplicateLength: Integer;
   lEndIndex: Integer;
+  lPtr: PChar;
   lStartIndex: Integer;
   lTextLength: Integer;
 begin
@@ -136,32 +229,17 @@ begin
     Exit('');
   end;
 
-  if aDuplicate = '' then
-  begin
-    if (not CharInSet(aText[1], [#0..#32])) and (not CharInSet(aText[Length(aText)], [#0..#32])) then
-    begin
-      Exit(aText);
-    end;
-
-    Exit(Trim(aText));
-  end;
-
   lTextLength := Length(aText);
-  lDuplicateLength := Length(aDuplicate);
-  if (not CharInSet(aText[1], [#0..#32])) and (not CharInSet(aText[lTextLength], [#0..#32])) and
-    ((lTextLength < lDuplicateLength) or not TextStartsWithIgnoreCase(aText, 1, aDuplicate)) then
-  begin
-    Exit(aText);
-  end;
+  lPtr := PChar(aText);
 
   lStartIndex := 1;
-  while (lStartIndex <= lTextLength) and CharInSet(aText[lStartIndex], [#0..#32]) do
+  while (lStartIndex <= lTextLength) and (lPtr[lStartIndex - 1] <= ' ') do
   begin
     Inc(lStartIndex);
   end;
 
   lEndIndex := lTextLength;
-  while (lEndIndex >= lStartIndex) and CharInSet(aText[lEndIndex], [#0..#32]) do
+  while (lEndIndex >= lStartIndex) and (lPtr[lEndIndex - 1] <= ' ') do
   begin
     Dec(lEndIndex);
   end;
@@ -171,25 +249,38 @@ begin
     Exit('');
   end;
 
-  if (lEndIndex - lStartIndex + 1 < lDuplicateLength) or
+  lDuplicateLength := Length(aDuplicate);
+  if (lDuplicateLength = 0) or (lEndIndex - lStartIndex + 1 < lDuplicateLength) or
     not TextStartsWithIgnoreCase(aText, lStartIndex, aDuplicate) then
   begin
+    if (lStartIndex = 1) and (lEndIndex = lTextLength) then
+    begin
+      Exit(aText);
+    end;
     Result := Copy(aText, lStartIndex, lEndIndex - lStartIndex + 1);
     Exit;
   end;
 
   Inc(lStartIndex, lDuplicateLength);
-  while (lStartIndex <= lEndIndex) and CharInSet(aText[lStartIndex], [#0..#32]) do
+  while (lStartIndex <= lEndIndex) and (lPtr[lStartIndex - 1] <= ' ') do
   begin
     Inc(lStartIndex);
   end;
 
-  while (lStartIndex <= lEndIndex) and CharInSet(aText[lStartIndex], ['.', ',', ';', ':', '|', '-']) do
+  while lStartIndex <= lEndIndex do
   begin
-    Inc(lStartIndex);
-    while (lStartIndex <= lEndIndex) and CharInSet(aText[lStartIndex], [#0..#32]) do
-    begin
-      Inc(lStartIndex);
+    lCh := lPtr[lStartIndex - 1];
+    case lCh of
+      '.', ',', ';', ':', '|', '-':
+        begin
+          Inc(lStartIndex);
+          while (lStartIndex <= lEndIndex) and (lPtr[lStartIndex - 1] <= ' ') do
+          begin
+            Inc(lStartIndex);
+          end;
+        end;
+    else
+      Break;
     end;
   end;
 
@@ -203,18 +294,37 @@ end;
 
 class procedure TAccessibilityText.SplitHint(const aHint: string; out aName: string; out aHelpText: string);
 var
+  i: Integer;
   lDelimiter: Integer;
-  lHint: string;
+  lLen: Integer;
+  lPtr: PChar;
 begin
   // Scanner fallback semantics: a hint without "|" supplies both name and help text.
-  lHint := Trim(aHint);
-  lDelimiter := Pos('|', lHint);
-  if lDelimiter > 0 then
+  lLen := Length(aHint);
+  if lLen = 0 then
   begin
-    aName := Clean(Copy(lHint, 1, Pred(lDelimiter)));
-    aHelpText := Clean(Copy(lHint, lDelimiter + 1, MaxInt));
+    aName := '';
+    aHelpText := '';
+    Exit;
+  end;
+
+  lPtr := PChar(aHint);
+  lDelimiter := -1;
+  for i := 0 to lLen - 1 do
+  begin
+    if lPtr[i] = '|' then
+    begin
+      lDelimiter := i;
+      Break;
+    end;
+  end;
+
+  if lDelimiter >= 0 then
+  begin
+    aName := CleanSlice(lPtr, lDelimiter, aHint, False);
+    aHelpText := CleanSlice(lPtr + lDelimiter + 1, lLen - lDelimiter - 1, aHint, False);
   end else begin
-    aName := Clean(lHint);
+    aName := CleanSlice(lPtr, lLen, aHint, True);
     aHelpText := aName;
   end;
 end;

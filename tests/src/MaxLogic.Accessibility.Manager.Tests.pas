@@ -349,9 +349,9 @@ type
     procedure HintDispatchUninstallReleasesControllerOnce;
     // The second value is the exact number of generated cases: callouts x 7 nested actions x live deliveries.
     [TestCase('Uninstall', 'ioUninstall,84')]
-    [TestCase('InstallApplication', 'ioInstallApplication,28')]
-    [TestCase('InstallForm', 'ioInstallForm,28')]
-    [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication,28')]
+    [TestCase('InstallApplication', 'ioInstallApplication,14')]
+    [TestCase('InstallForm', 'ioInstallForm,14')]
+    [TestCase('InstallFormWithApplication', 'ioInstallFormWithApplication,14')]
     [Category('AccessibilityManager,ActionMenu,ActionMenuHookLifetime,InstallReentrancy')]
     procedure NestedManagerCallsFollowSerializationTable(aOuter: TInstallReentryOuter; aExpectedCases: Integer);
     [TestCase('InstallApplication', 'ioInstallApplication')]
@@ -7890,11 +7890,11 @@ begin
       [lCreated.Count, lCalls]));
     Assert.IsTrue(TAccessibilityManagerInternals.ApplicationInstalled, 'The application must end installed.');
     Assert.IsTrue(lFirstUninstalled > 0, 'The first form must be installed and the last pass must leave forms.');
-    // Each panel form makes two adapter callouts, so the four passes install 1 + 2 + 4 + 8 forms and the 16 forms
-    // created by the last pass stay uninstalled.
-    Assert.AreEqual(30, lCalls, 'Adapter callouts');
-    Assert.AreEqual(31, Integer(lCreated.Count), 'Forms created, including the first');
-    Assert.AreEqual(15, lFirstUninstalled, 'Forms installed before the first uninstalled one');
+    // Each panel form makes one adapter callout (single-scan install), so the four bounded passes install
+    // 1 + 1 + 1 + 1 forms and the form created by the last pass stays uninstalled.
+    Assert.AreEqual(4, lCalls, 'Adapter callouts');
+    Assert.AreEqual(5, Integer(lCreated.Count), 'Forms created, including the first');
+    Assert.AreEqual(4, lFirstUninstalled, 'Forms installed before the first uninstalled one');
   finally
     gReentryAdapterObserver := nil;
     TAccessibilityManager.Uninstall;

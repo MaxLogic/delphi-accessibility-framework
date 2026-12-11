@@ -118,9 +118,7 @@ type
     fOriginalWindowProc: TWndMethod;
     fPassive: Boolean;
     fRetained: Boolean;
-    procedure BeginDispatch;
     procedure Detach;
-    procedure EndDispatch;
     function Passivate: Boolean;
     procedure ReleaseIfUnchained;
     procedure RetainPassively;
@@ -156,28 +154,35 @@ var
 threadvar
   gHintWindowController: TAccessibilityHintController;
 
-function HintWindowHook(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
+procedure DispatchHintWindowHook(aMessage: PCWPRetStruct);
 var
   lFlags: UINT;
-  lMessage: PCWPRetStruct;
 begin
   try
-    if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
+    if aMessage.message = WM_DESTROY then
     begin
-      lMessage := PCWPRetStruct(aLParam);
-      case lMessage.message of
-        WM_DESTROY:
-          gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, 0);
-        WM_WINDOWPOSCHANGED:
-          begin
-            lFlags := PWindowPos(lMessage.lParam).flags;
-            gHintWindowController.HintWindowChanged(lMessage.hwnd, lMessage.message, lFlags);
-          end;
-      end;
+      gHintWindowController.HintWindowChanged(aMessage.hwnd, aMessage.message, 0);
+    end else begin
+      lFlags := PWindowPos(aMessage.lParam).flags;
+      gHintWindowController.HintWindowChanged(aMessage.hwnd, aMessage.message, lFlags);
     end;
   except
     // A failed notification cannot unwind into Windows or skip the remaining hooks.
     TAccessibilityDiagnostics.LogBoundaryException('HintWindowHook', ExceptObject);
+  end;
+end;
+
+function HintWindowHook(aCode: Integer; aWParam: WPARAM; aLParam: LPARAM): LRESULT; stdcall;
+var
+  lMessage: PCWPRetStruct;
+begin
+  if (aCode = HC_ACTION) and (gHintWindowController <> nil) then
+  begin
+    lMessage := PCWPRetStruct(aLParam);
+    if (lMessage.message = WM_DESTROY) or (lMessage.message = WM_WINDOWPOSCHANGED) then
+    begin
+      DispatchHintWindowHook(lMessage);
+    end;
   end;
   Result := CallNextHookEx(0, aCode, aWParam, aLParam);
 end;
@@ -244,11 +249,12 @@ function StripBalloonImageIndex(const aDescription: string): string;
 var
   lDelimiter: Integer;
 begin
-  Result := CleanHintText(aDescription);
-  lDelimiter := Pos('|', Result);
+  lDelimiter := Pos('|', aDescription);
   if lDelimiter > 0 then
   begin
-    Result := CleanHintText(Copy(Result, 1, Pred(lDelimiter)));
+    Result := CleanHintText(Copy(aDescription, 1, Pred(lDelimiter)));
+  end else begin
+    Result := CleanHintText(aDescription);
   end;
 end;
 
@@ -428,11 +434,6 @@ begin
   inherited Destroy;
 end;
 
-procedure TAccessibilityHintControlHook.BeginDispatch;
-begin
-  Inc(fDispatchDepth);
-end;
-
 procedure TAccessibilityHintControlHook.Detach;
 begin
   if fControl <> nil then
@@ -445,12 +446,6 @@ begin
     fControl.RemoveFreeNotification(Self);
     fControl := nil;
   end;
-end;
-
-procedure TAccessibilityHintControlHook.EndDispatch;
-begin
-  Dec(fDispatchDepth);
-  ReleaseIfUnchained;
 end;
 
 procedure TAccessibilityHintControlHook.ReleaseIfUnchained;
@@ -543,32 +538,38 @@ procedure TAccessibilityHintControlHook.WindowProc(var aMessage: TMessage);
 var
   lOriginalWindowProc: TWndMethod;
 begin
-  BeginDispatch;
+  Inc(fDispatchDepth);
   try
     lOriginalWindowProc := fOriginalWindowProc;
 
-    if (not fPassive) and (fObserver <> nil) and
-      ((aMessage.Msg = CM_MOUSEENTER) or (aMessage.Msg = CM_MOUSELEAVE) or
-       (aMessage.Msg = CM_HINTSHOWPAUSE)) then
+    if ((aMessage.Msg and $FF00) = CM_BASE) and (not fPassive) and (fObserver <> nil) then
     begin
-      fObserver.ControlHintMessage(fControl, aMessage, True);
-      lOriginalWindowProc(aMessage);
-      if (aMessage.Msg = CM_MOUSEENTER) and (not fPassive) and (fObserver <> nil) then
-      begin
-        fObserver.ControlHintMessage(fControl, aMessage, False);
+      case aMessage.Msg of
+        CM_MOUSEENTER, CM_MOUSELEAVE, CM_HINTSHOWPAUSE:
+          begin
+            fObserver.ControlHintMessage(fControl, aMessage, True);
+            lOriginalWindowProc(aMessage);
+            if (aMessage.Msg = CM_MOUSEENTER) and (not fPassive) and (fObserver <> nil) then
+            begin
+              fObserver.ControlHintMessage(fControl, aMessage, False);
+            end;
+            Exit;
+          end;
+        CM_CONTROLCHANGE:
+          if aMessage.LParam <> 0 then
+          begin
+            fObserver.ControlInserted(TControl(aMessage.WParam));
+          end;
       end;
-      Exit;
-    end;
-
-    if (not fPassive) and (fObserver <> nil) and
-      (aMessage.Msg = CM_CONTROLCHANGE) and (aMessage.LParam <> 0) then
-    begin
-      fObserver.ControlInserted(TControl(aMessage.WParam));
     end;
 
     lOriginalWindowProc(aMessage);
   finally
-    EndDispatch;
+    Dec(fDispatchDepth);
+    if fPassive then
+    begin
+      ReleaseIfUnchained;
+    end;
   end;
 end;
 
@@ -642,8 +643,8 @@ begin
   begin
     if aMessage.Msg = CM_MOUSEENTER then
     begin
-      if (fController.fProvider = nil) and lControl.ShowHint and (lControl.Hint <> '') and
-        (not (csDesigning in lControl.ComponentState)) then
+      if (fController.fProvider = nil) and (lControl.CustomHint <> nil) and lControl.ShowHint and
+        (not (csDesigning in lControl.ComponentState)) and (lControl.Hint <> '') then
       begin
         fController.TrackBalloon(lControl, lControl.CustomHint);
       end;
@@ -669,14 +670,15 @@ var
   i: Integer;
   lHook: TAccessibilityHintControlHook;
 begin
-  if fHooks.TryGetValue(aControl, lHook) and lHook.IsDetached then
+  if fHooks.TryGetValue(aControl, lHook) then
   begin
-    fHooks.Remove(aControl);
-    lHook.Free;
-  end;
-
-  if not fHooks.ContainsKey(aControl) then
-  begin
+    if lHook.IsDetached then
+    begin
+      fHooks.Remove(aControl);
+      lHook.Free;
+      fHooks.Add(aControl, TAccessibilityHintControlHook.Create(Self, aControl));
+    end;
+  end else begin
     fHooks.Add(aControl, TAccessibilityHintControlHook.Create(Self, aControl));
   end;
 
@@ -1011,6 +1013,7 @@ var
   lFormWindow: HWND;
   lText: string;
   lWindow: TWinControl;
+  lWindowResolved: Boolean;
 begin
   if (aWindow = fShownHintWindow) and
     ((aMessage = WM_DESTROY) or ((aFlags and SWP_HIDEWINDOW) <> 0)) then
@@ -1026,17 +1029,26 @@ begin
     Exit;
   end;
 
-  if (fShownHintControl <> nil) and ((aFlags and SWP_SHOWWINDOW) <> 0) and
-    (FindControl(aWindow) is THintWindow) then
+  lWindow := nil;
+  lWindowResolved := False;
+  if (fShownHintControl <> nil) and (fShownHintWindow <> aWindow) and ((aFlags and SWP_SHOWWINDOW) <> 0) then
   begin
-    fShownHintWindow := aWindow;
+    lWindow := FindControl(aWindow);
+    lWindowResolved := True;
+    if lWindow is THintWindow then
+    begin
+      fShownHintWindow := aWindow;
+    end;
   end;
 
   if (fBalloonControl = nil) or ((fBalloonWindow <> 0) and (fBalloonWindow <> aWindow)) then
   begin
     Exit;
   end;
-  lWindow := FindControl(aWindow);
+  if not lWindowResolved then
+  begin
+    lWindow := FindControl(aWindow);
+  end;
   if not (lWindow is TCustomHintWindow) then
   begin
     Exit;
@@ -1426,23 +1438,20 @@ end;
 
 procedure TAccessibilityHintController.ReleaseObservers;
 var
-  lComponent: TComponent;
+  i: Integer;
   lObserver: TAccessibilityHintFormObserver;
+  lObservers: TArray<TComponent>;
 begin
-  while fObservedForms.Count > 0 do
+  if fObservedForms.Count = 0 then
   begin
-    lObserver := nil;
-    for lComponent in fObservedForms.Values do
-    begin
-      lObserver := lComponent as TAccessibilityHintFormObserver;
-      Break;
-    end;
-    if lObserver = nil then
-    begin
-      Exit;
-    end;
+    Exit;
+  end;
 
-    fObservedForms.Remove(Pointer(lObserver.fForm));
+  lObservers := fObservedForms.Values.ToArray;
+  fObservedForms.Clear;
+  for i := 0 to High(lObservers) do
+  begin
+    lObserver := lObservers[i] as TAccessibilityHintFormObserver;
     lObserver.fController := nil;
     lObserver.Free;
   end;
@@ -1497,17 +1506,23 @@ begin
 
   try
     lText := HintDisplayText(aHint);
-    lCleanHint := CleanHintText(aHint);
-    lStrippedHint := StripBalloonImageIndex(aHint);
     lPendingFollowUpHint := fPendingBalloonFollowUpHint;
     lPendingFollowUpText := fPendingBalloonFollowUpText;
-    lSuppressAsBalloonFollowUp := (lText <> '') and (lPendingFollowUpText <> '') and
-      ((lText = lPendingFollowUpText) or (lCleanHint = lPendingFollowUpText) or
-      (lStrippedHint = lPendingFollowUpText));
-    if (not lSuppressAsBalloonFollowUp) and (lText <> '') and (lPendingFollowUpHint <> '') then
+    lSuppressAsBalloonFollowUp := False;
+    if (lText <> '') and ((lPendingFollowUpText <> '') or (lPendingFollowUpHint <> '')) then
     begin
-      lSuppressAsBalloonFollowUp := (lText = lPendingFollowUpHint) or (lCleanHint = lPendingFollowUpHint) or
-        (lStrippedHint = lPendingFollowUpHint);
+      lCleanHint := CleanHintText(aHint);
+      lStrippedHint := StripBalloonImageIndex(aHint);
+      if lPendingFollowUpText <> '' then
+      begin
+        lSuppressAsBalloonFollowUp := (lText = lPendingFollowUpText) or (lCleanHint = lPendingFollowUpText) or
+          (lStrippedHint = lPendingFollowUpText);
+      end;
+      if (not lSuppressAsBalloonFollowUp) and (lPendingFollowUpHint <> '') then
+      begin
+        lSuppressAsBalloonFollowUp := (lText = lPendingFollowUpHint) or (lCleanHint = lPendingFollowUpHint) or
+          (lStrippedHint = lPendingFollowUpHint);
+      end;
     end;
     if lText <> '' then
     begin

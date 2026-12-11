@@ -44,25 +44,13 @@ uses
   Winapi.Windows,
   MaxLogic.Accessibility.UIAutomationCore;
 
-type
-  TWindowsAccessibilityScreenReaderProbe = class(TInterfacedObject, IAccessibilityScreenReaderProbe)
-  public
-    function TryGetSystemScreenReaderParameter(out aEnabled: Boolean): Boolean;
-    function UiaClientsAreListening: Boolean;
-  end;
-
-function TWindowsAccessibilityScreenReaderProbe.TryGetSystemScreenReaderParameter(out aEnabled: Boolean): Boolean;
+function TryQuerySystemScreenReaderParameter(out aEnabled: Boolean): Boolean;
 var
   lEnabled: BOOL;
 begin
   lEnabled := BOOL(False);
   Result := SystemParametersInfo(SPI_GETSCREENREADER, 0, @lEnabled, 0);
   aEnabled := Result and (lEnabled <> BOOL(False));
-end;
-
-function TWindowsAccessibilityScreenReaderProbe.UiaClientsAreListening: Boolean;
-begin
-  Result := MaxLogic.Accessibility.UIAutomationCore.UiaClientsAreListening <> BOOL(False);
 end;
 
 function TAccessibilityScreenReaderDetection.GetLikelyActive: Boolean;
@@ -72,11 +60,25 @@ end;
 
 class function TAccessibilityScreenReaderDetector.Detect: TAccessibilityScreenReaderDetection;
 var
-  lProbe: IAccessibilityScreenReaderProbe;
+  lSystemEnabled: Boolean;
 begin
-  // Hold the probe in a variable: a new object passed straight to a const interface parameter is never released.
-  lProbe := TWindowsAccessibilityScreenReaderProbe.Create;
-  Result := Detect(lProbe);
+  Result := Default(TAccessibilityScreenReaderDetection);
+  lSystemEnabled := False;
+  Result.fSystemScreenReaderQuerySucceeded := TryQuerySystemScreenReaderParameter(lSystemEnabled);
+  if Result.fSystemScreenReaderQuerySucceeded then
+  begin
+    Result.fSystemScreenReaderParameter := lSystemEnabled;
+    if lSystemEnabled then
+    begin
+      Include(Result.fSignals, srsSystemScreenReaderParameter);
+    end;
+  end;
+
+  Result.fUiaClientsListening := MaxLogic.Accessibility.UIAutomationCore.UiaClientsAreListening <> BOOL(False);
+  if Result.fUiaClientsListening then
+  begin
+    Include(Result.fSignals, srsUiaClientListener);
+  end;
 end;
 
 class function TAccessibilityScreenReaderDetector.Detect(
@@ -109,8 +111,14 @@ begin
 end;
 
 class function TAccessibilityScreenReaderDetector.IsLikelyActive: Boolean;
+var
+  lSystemEnabled: Boolean;
 begin
-  Result := Detect.LikelyActive;
+  if TryQuerySystemScreenReaderParameter(lSystemEnabled) and lSystemEnabled then
+  begin
+    Exit(True);
+  end;
+  Result := MaxLogic.Accessibility.UIAutomationCore.UiaClientsAreListening <> BOOL(False);
 end;
 
 end.

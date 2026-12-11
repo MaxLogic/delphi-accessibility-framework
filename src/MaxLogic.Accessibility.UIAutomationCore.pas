@@ -543,17 +543,14 @@ begin
   end;
 end;
 
-function GetUIAutomationCoreProc(aExport: TUIAutomationCoreExport): Pointer;
+const
+  cMissingExportSentinel = Pointer(NativeInt(-1));
+
+function ResolveUIAutomationCoreProcLocked(aExport: TUIAutomationCoreExport): Pointer;
 var
   lModule: HMODULE;
   lName: AnsiString;
 begin
-  Result := TInterlocked.CompareExchange(gUIAutomationCoreProcs[aExport], nil, nil);
-  if Result <> nil then
-  begin
-    Exit;
-  end;
-
   lModule := UIAutomationCoreModule;
   gImportLock.BeginWrite;
   try
@@ -567,17 +564,37 @@ begin
         Result := GetProcAddress(lModule, PAnsiChar(lName));
         if Result = nil then
         begin
-          Exit;
+          TInterlocked.Exchange(gUIAutomationCoreProcs[aExport], cMissingExportSentinel);
+          Exit(nil);
         end;
       end else begin
         Result := ResolveUIAutomationCoreProc(lModule, lName);
       end;
       TInterlocked.Increment(gUIAutomationCoreResolveCounts[aExport]);
       TInterlocked.Exchange(gUIAutomationCoreProcs[aExport], Result);
+    end else if Result = cMissingExportSentinel then
+    begin
+      Result := nil;
     end;
   finally
     gImportLock.EndWrite;
   end;
+end;
+
+function GetUIAutomationCoreProc(aExport: TUIAutomationCoreExport): Pointer;
+begin
+  // Aligned pointer reads on x86/x64 are atomic; TInterlocked.Exchange publishes resolved pointers safely.
+  Result := gUIAutomationCoreProcs[aExport];
+  if Result <> nil then
+  begin
+    if Result = cMissingExportSentinel then
+    begin
+      Exit(nil);
+    end;
+    Exit;
+  end;
+
+  Result := ResolveUIAutomationCoreProcLocked(aExport);
 end;
 
 class function TUIAutomationCoreImports.ExportName(aExport: TUIAutomationCoreExport): string;
@@ -639,14 +656,28 @@ end;
 class function TUIAutomationCoreImports.RequiredExportsAvailable: Boolean;
 var
   lExport: TUIAutomationCoreExport;
+  lModule: HMODULE;
+  lName: AnsiString;
 begin
-  Result := True;
-  for lExport := Low(TUIAutomationCoreExport) to High(TUIAutomationCoreExport) do
+  Result := False;
+  lModule := LoadUIAutomationCoreLibrary;
+  if lModule = 0 then
   begin
-    if not HasExport(lExport) then
+    Exit;
+  end;
+
+  try
+    for lExport := Low(TUIAutomationCoreExport) to High(TUIAutomationCoreExport) do
     begin
-      Exit(False);
+      lName := AnsiString(ExportName(lExport)); //PALOFF WARN52 explicit DLL export encoding
+      if GetProcAddress(lModule, PAnsiChar(lName)) = nil then
+      begin
+        Exit(False);
+      end;
     end;
+    Result := True;
+  finally
+    FreeLibrary(lModule);
   end;
 end;
 

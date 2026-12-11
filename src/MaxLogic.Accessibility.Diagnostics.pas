@@ -332,6 +332,7 @@ type
     fLastWriteError: string;
     fLogFileWriteThreadId: Cardinal;
     fMaximumLogBytes: Int64;
+    fPaused: Integer;
     fPauseEvent: TEvent;
     fPendingRecordCount: Integer;
     fProcessId: Cardinal;
@@ -351,6 +352,7 @@ type
     procedure SignalIfIdle;
     procedure WaitForProducers;
     procedure WriteDroppedSummary;
+    procedure WriteEncodedLine(const aBytes: TBytes);
     procedure WriteLine(const aLine: string);
   public
     constructor Create;
@@ -379,7 +381,8 @@ var
   gProviderThreadViolationLogged: Integer;
   gAgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
   gAgentBridgePipeMetricsEnabled: Boolean;
-  gDiagnosticsLock: TObject;
+  gDiagnosticsLock: TLightweightMREW;
+  gDiagnosticsLogEnabled: Integer;
   gDiagnosticsWriter: TAccessibilityDiagnosticWriter;
   gDiagnosticsWriterLock: TLightweightMREW;
   gListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
@@ -425,7 +428,7 @@ var
 begin
   while not Terminated do
   begin
-    if fOwner.fPauseEvent.WaitFor(INFINITE) <> wrSignaled then
+    if (fOwner.fPaused <> 0) and (fOwner.fPauseEvent.WaitFor(INFINITE) <> wrSignaled) then
     begin
       Continue;
     end;
@@ -440,7 +443,10 @@ begin
       Continue;
     end;
 
-    fOwner.fPauseEvent.WaitFor(INFINITE);
+    if fOwner.fPaused <> 0 then
+    begin
+      fOwner.fPauseEvent.WaitFor(INFINITE);
+    end;
     TInterlocked.Exchange(fOwner.fWriterBusy, 1);
     try
       try
@@ -560,6 +566,7 @@ begin
   TInterlocked.Exchange(fWriteFailed, 0);
   fIdleEvent.SetEvent;
   TInterlocked.Exchange(fEnabled, 1);
+  TInterlocked.Exchange(gDiagnosticsLogEnabled, 1);
 end;
 
 function TAccessibilityDiagnosticWriter.CurrentProducerCount: Integer;
@@ -594,6 +601,7 @@ end;
 
 procedure TAccessibilityDiagnosticWriter.Disable;
 begin
+  TInterlocked.Exchange(gDiagnosticsLogEnabled, 0);
   TInterlocked.Exchange(fEnabled, 0);
   WaitForProducers;
   Flush(INFINITE);
@@ -703,6 +711,7 @@ begin
   AddDroppedRecord;
   TInterlocked.Exchange(fWriteFailed, 1);
   TInterlocked.Exchange(fEnabled, 0);
+  TInterlocked.Exchange(gDiagnosticsLogEnabled, 0);
 end;
 
 function TAccessibilityDiagnosticWriter.IsEnabled: Boolean;
@@ -735,14 +744,17 @@ procedure TAccessibilityDiagnosticWriter.Pause(aPaused: Boolean);
 begin
   if aPaused then
   begin
+    TInterlocked.Exchange(fPaused, 1);
     fPauseEvent.ResetEvent;
   end else begin
+    TInterlocked.Exchange(fPaused, 0);
     fPauseEvent.SetEvent;
   end;
 end;
 
 procedure TAccessibilityDiagnosticWriter.ProcessEntry(const aEntry: TAccessibilityDiagnosticLogEntry);
 var
+  lBytes: TBytes;
   lDataLimit: Int64;
   lLine: string;
 begin
@@ -755,15 +767,17 @@ begin
   lLine := Format('%s pid=%d tid=%d %s%s',
     [FormatDateTime('yyyy-mm-dd"T"hh:nn:ss.zzz', aEntry.Timestamp), fProcessId, aEntry.ThreadId, aEntry.Message,
     sLineBreak]);
+  lBytes := TEncoding.UTF8.GetBytes(lLine);
   lDataLimit := fMaximumLogBytes - cDiagnosticsLogSummaryReserve;
-  if (lDataLimit < 0) or (fBytesWritten + TEncoding.UTF8.GetByteCount(lLine) > lDataLimit) then
+  if (lDataLimit < 0) or (fBytesWritten + Length(lBytes) > lDataLimit) then
   begin
     AddDroppedRecord;
     TInterlocked.Exchange(fEnabled, 0);
+    TInterlocked.Exchange(gDiagnosticsLogEnabled, 0);
     Exit;
   end;
 
-  WriteLine(lLine);
+  WriteEncodedLine(lBytes);
 end;
 
 procedure TAccessibilityDiagnosticWriter.SetMaximumLogBytes(aMaxBytes: Int64);
@@ -822,14 +836,16 @@ begin
   WriteLine(lLine);
 end;
 
-procedure TAccessibilityDiagnosticWriter.WriteLine(const aLine: string);
-var
-  lBytes: TBytes;
+procedure TAccessibilityDiagnosticWriter.WriteEncodedLine(const aBytes: TBytes);
 begin
-  lBytes := TEncoding.UTF8.GetBytes(aLine);
-  WriteAllBytes(fFileHandle, lBytes);
-  Inc(fBytesWritten, Length(lBytes));
+  WriteAllBytes(fFileHandle, aBytes);
+  Inc(fBytesWritten, Length(aBytes));
   fLogFileWriteThreadId := GetCurrentThreadId;
+end;
+
+procedure TAccessibilityDiagnosticWriter.WriteLine(const aLine: string);
+begin
+  WriteEncodedLine(TEncoding.UTF8.GetBytes(aLine));
 end;
 
 function JsonBoolean(aValue: Boolean): string;
@@ -845,35 +861,68 @@ end;
 function JsonEscape(const aValue: string): string;
 var
   i: Integer;
+  lBuilder: TStringBuilder;
   lChar: Char;
+  lLen: Integer;
+  lNeedsEscape: Boolean;
+  lPtr: PChar;
 begin
-  Result := '';
-  for i := 1 to Length(aValue) do
+  lLen := Length(aValue);
+  if lLen = 0 then
   begin
-    lChar := aValue[i];
-    case lChar of
-      '\':
-        Result := Result + '\\';
-      '"':
-        Result := Result + '\"';
-      #8:
-        Result := Result + '\b';
-      #9:
-        Result := Result + '\t';
-      #10:
-        Result := Result + '\n';
-      #12:
-        Result := Result + '\f';
-      #13:
-        Result := Result + '\r';
-    else
-      if Ord(lChar) < 32 then
-      begin
-        Result := Result + '\u' + IntToHex(Ord(lChar), 4);
-      end else begin
-        Result := Result + lChar;
+    Exit('');
+  end;
+
+  lPtr := PChar(aValue);
+  lNeedsEscape := False;
+  for i := 0 to lLen - 1 do
+  begin
+    lChar := lPtr[i];
+    if (lChar = '\') or (lChar = '"') or (Ord(lChar) < 32) then
+    begin
+      lNeedsEscape := True;
+      Break;
+    end;
+  end;
+
+  if not lNeedsEscape then
+  begin
+    Exit(aValue);
+  end;
+
+  lBuilder := TStringBuilder.Create(lLen + 16);
+  try
+    for i := 0 to lLen - 1 do
+    begin
+      lChar := lPtr[i];
+      case lChar of
+        '\':
+          lBuilder.Append('\\');
+        '"':
+          lBuilder.Append('\"');
+        #8:
+          lBuilder.Append('\b');
+        #9:
+          lBuilder.Append('\t');
+        #10:
+          lBuilder.Append('\n');
+        #12:
+          lBuilder.Append('\f');
+        #13:
+          lBuilder.Append('\r');
+      else
+        if Ord(lChar) < 32 then
+        begin
+          lBuilder.Append('\u');
+          lBuilder.Append(IntToHex(Ord(lChar), 4));
+        end else begin
+          lBuilder.Append(lChar);
+        end;
       end;
     end;
+    Result := lBuilder.ToString;
+  finally
+    lBuilder.Free;
   end;
 end;
 
@@ -1026,25 +1075,28 @@ begin
     IntToStr(ProviderRootGetFocusTotalElapsedTicks) + '}';
 end;
 
-class procedure TAccessibilityDiagnostics.CheckProviderThread(const aMethodName: string);
-var
-  lThreadId: DWORD;
+procedure ReportProviderThreadViolation(const aMethodName: string; aThreadId: DWORD);
 begin
-  lThreadId := GetCurrentThreadId;
-  if lThreadId = MainThreadID then
-  begin
-    Exit;
-  end;
-
   TInterlocked.Increment(gProviderCallsOffMainThread);
   if TInterlocked.CompareExchange(gProviderThreadViolationLogged, 0, 0) <> 0 then
   begin
     Exit;
   end;
-  if Enabled and (TInterlocked.CompareExchange(gProviderThreadViolationLogged, 1, 0) = 0) then
+  if TAccessibilityDiagnostics.Enabled and (TInterlocked.CompareExchange(gProviderThreadViolationLogged, 1, 0) = 0) then
   begin
-    Log(Format('UI Automation provider %s called off the VCL main thread (thread %d, main thread %d).',
-      [aMethodName, lThreadId, MainThreadID]));
+    TAccessibilityDiagnostics.Log(Format('UI Automation provider %s called off the VCL main thread (thread %d, main thread %d).',
+      [aMethodName, aThreadId, MainThreadID]));
+  end;
+end;
+
+class procedure TAccessibilityDiagnostics.CheckProviderThread(const aMethodName: string);
+var
+  lThreadId: DWORD;
+begin
+  lThreadId := GetCurrentThreadId;
+  if lThreadId <> MainThreadID then
+  begin
+    ReportProviderThreadViolation(aMethodName, lThreadId);
   end;
 end;
 
@@ -1076,57 +1128,57 @@ end;
 
 class procedure TAccessibilityDiagnostics.DisableAgentBridgePipeMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gAgentBridgePipeMetricsEnabled := False;
     gAgentBridgePipeMetrics := Default(TAccessibilityAgentBridgePipeMetrics);
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gListBoxFocusMetricsEnabled := False;
     gListBoxFocusMetrics := Default(TAccessibilityListBoxFocusMetrics);
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gProviderHotspotMetricsEnabled := False;
     gProviderHotspotMetrics := Default(TAccessibilityProviderHotspotMetrics);
     gNativeLabelNameSynchronizationCount := 0;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.DisableScannerMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gScannerMetricsEnabled := False;
     gScannerMetrics := Default(TAccessibilityScannerMetrics);
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class function TAccessibilityDiagnostics.AgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     Result := gAgentBridgePipeMetrics;
     Result.Enabled := gAgentBridgePipeMetricsEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1137,81 +1189,73 @@ end;
 
 class function TAccessibilityDiagnostics.Enabled: Boolean;
 begin
-  if not gDiagnosticsWriterLock.TryBeginRead then
-  begin
-    Exit(False);
-  end;
-  try
-    Result := (gDiagnosticsWriter <> nil) and gDiagnosticsWriter.IsEnabled;
-  finally
-    gDiagnosticsWriterLock.EndRead;
-  end;
+  Result := gDiagnosticsLogEnabled <> 0;
 end;
 
 class procedure TAccessibilityDiagnostics.EnableAgentBridgePipeMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gAgentBridgePipeMetricsEnabled := True;
     gAgentBridgePipeMetrics.Enabled := True;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gListBoxFocusMetricsEnabled := True;
     gListBoxFocusMetrics.Enabled := True;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gProviderHotspotMetricsEnabled := True;
     gProviderHotspotMetrics.Enabled := True;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class procedure TAccessibilityDiagnostics.EnableScannerMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     gScannerMetricsEnabled := True;
     gScannerMetrics.Enabled := True;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class function TAccessibilityDiagnostics.ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     Result := gListBoxFocusMetrics;
     Result.Enabled := gListBoxFocusMetricsEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 class function TAccessibilityDiagnostics.ProviderHotspotMetrics: TAccessibilityProviderHotspotMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     Result := gProviderHotspotMetrics;
     Result.Enabled := gProviderHotspotMetricsEnabled;
     Result.ProviderCallsOffMainThread := TInterlocked.Read(gProviderCallsOffMainThread);
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1222,12 +1266,12 @@ end;
 
 class function TAccessibilityDiagnostics.ScannerMetrics: TAccessibilityScannerMetrics;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     Result := gScannerMetrics;
     Result.Enabled := gScannerMetricsEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1249,7 +1293,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gAgentBridgePipeMetricsEnabled then
     begin
@@ -1260,7 +1304,7 @@ begin
       Inc(gAgentBridgePipeMetrics.RequestReadTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1271,14 +1315,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.AgentBridgeChildClientOriginProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1289,14 +1333,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.AgentBridgeFocusProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1307,14 +1351,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.AgentBridgeRttiPropertyLookupCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1325,14 +1369,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.AgentBridgeScreenRectProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1343,14 +1387,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.ActiveVisibleTreeProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1361,19 +1405,23 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.VclAdapterRttiPropertyLookupCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
 procedure EnqueueDiagnosticRecord(const aMessage: string; const aOnEnter: System.SysUtils.TProc);
 begin
+  if gDiagnosticsLogEnabled = 0 then
+  begin
+    Exit;
+  end;
   if not gDiagnosticsWriterLock.TryBeginRead then
   begin
     Exit;
@@ -1404,28 +1452,33 @@ begin
   Result := gBoundaryFailureCount;
 end;
 
+procedure ReportProviderFailure(aPreviousFailures: NativeUInt; const aOperation: string; aPropagateFailure: Boolean);
+begin
+  // A nested framework boundary already recorded the original exception on this thread.
+  if gBoundaryFailureCount = aPreviousFailures then
+  begin
+    Inc(gBoundaryFailureCount);
+    try
+      LogBoundaryFailure(aOperation + ' failed: HRESULT $8000FFFF');
+    except
+      // Preserve the HRESULT even if diagnostics fails.
+      OutputDebugString('Accessibility provider failure logging failed.');
+    end;
+  end;
+
+  if aPropagateFailure then
+  begin
+    // Stop fallback processing and let the outer ABI boundary return E_UNEXPECTED.
+    raise EAccessibilityReportedProviderFailure.Create(aOperation + ' returned HRESULT $8000FFFF');
+  end;
+end;
+
 class procedure TAccessibilityDiagnostics.CheckProviderFailure(aStatus: HResult; aPreviousFailures: NativeUInt;
   const aOperation: string; aPropagateFailure: Boolean);
 begin
   if aStatus = E_UNEXPECTED then
   begin
-    // A nested framework boundary already recorded the original exception on this thread.
-    if gBoundaryFailureCount = aPreviousFailures then
-    begin
-      Inc(gBoundaryFailureCount);
-      try
-        LogBoundaryFailure(aOperation + ' failed: HRESULT $8000FFFF');
-      except
-        // Preserve the HRESULT even if diagnostics fails.
-        OutputDebugString('Accessibility provider failure logging failed.');
-      end;
-    end;
-
-    if aPropagateFailure then
-    begin
-      // Stop fallback processing and let the outer ABI boundary return E_UNEXPECTED.
-      raise EAccessibilityReportedProviderFailure.Create(aOperation + ' returned HRESULT $8000FFFF');
-    end;
+    ReportProviderFailure(aPreviousFailures, aOperation, aPropagateFailure);
   end;
 end;
 
@@ -1485,7 +1538,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1496,7 +1549,7 @@ begin
       Inc(gProviderHotspotMetrics.MemoPrepareChildrenTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1508,7 +1561,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1519,7 +1572,7 @@ begin
       Inc(gProviderHotspotMetrics.ListBoxGetSelectionTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1530,14 +1583,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.ListBoxSelectionProviderListAllocationCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1553,14 +1606,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.HintTextPreparationCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1571,7 +1624,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1579,7 +1632,7 @@ begin
       Inc(gProviderHotspotMetrics.ManagerHookLookupProbeCount, aProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1590,7 +1643,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1598,7 +1651,7 @@ begin
       Inc(gProviderHotspotMetrics.ManagerRetainedHookLinearScanCount, aLinearScanCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1615,7 +1668,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1628,7 +1681,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1639,7 +1692,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1651,7 +1704,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1662,14 +1715,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.IdleProbeCounts[aProbe]);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1680,14 +1733,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.ProviderEventBatchCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1698,7 +1751,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1715,7 +1768,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1726,7 +1779,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1742,7 +1795,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1753,7 +1806,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1761,7 +1814,7 @@ begin
       Inc(gProviderHotspotMetrics.SupplementalUiaNotificationEventCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1772,7 +1825,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1788,7 +1841,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1799,7 +1852,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1807,7 +1860,7 @@ begin
       Inc(gProviderHotspotMetrics.SupplementalUiaStructureChangedEventCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1818,14 +1871,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.ProviderChildListAllocationCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1836,7 +1889,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -1844,7 +1897,7 @@ begin
       Inc(gProviderHotspotMetrics.ProviderRuntimeIdBlockCopyElementCount, aElementCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1855,14 +1908,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.ProviderRuntimeIdElementCopyCount, aElementCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1882,7 +1935,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if not gProviderHotspotMetricsEnabled then
     begin
@@ -1925,7 +1978,7 @@ begin
           gProviderHotspotMetrics.ProviderRootGetFocusTotalElapsedTicks);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1936,7 +1989,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gScannerMetricsEnabled then
     begin
@@ -1944,7 +1997,7 @@ begin
       Inc(gScannerMetrics.FlattenedNodesBuildItemCount, aItemCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1955,7 +2008,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gScannerMetricsEnabled then
     begin
@@ -1963,7 +2016,7 @@ begin
       Inc(gScannerMetrics.FlattenedNodesSnapshotItemCount, aItemCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1974,14 +2027,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gScannerMetricsEnabled then
     begin
       Inc(gScannerMetrics.RttiPropertyCacheKeyBuildCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -1992,14 +2045,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gScannerMetricsEnabled then
     begin
       Inc(gScannerMetrics.RttiPropertyLookupCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2010,7 +2063,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gScannerMetricsEnabled then
     begin
@@ -2024,7 +2077,7 @@ begin
       end;
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2036,7 +2089,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2047,7 +2100,7 @@ begin
       Inc(gProviderHotspotMetrics.StringGridRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2058,14 +2111,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.StringGridRefreshScratchListAllocationCount, aCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2076,7 +2129,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2086,7 +2139,7 @@ begin
       Inc(gProviderHotspotMetrics.StringGridCellBoundsTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2098,7 +2151,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2109,7 +2162,7 @@ begin
       Inc(gProviderHotspotMetrics.StringGridRowRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2120,14 +2173,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.StringGridRowRefreshScratchListAllocationCount, aCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2139,7 +2192,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2150,7 +2203,7 @@ begin
       Inc(gProviderHotspotMetrics.StringGridRowTextTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2161,7 +2214,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2171,7 +2224,7 @@ begin
       Inc(gProviderHotspotMetrics.StringGridRowBoundsTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2182,14 +2235,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gProviderHotspotMetrics.TmsAdvStringGridRefreshScratchListAllocationCount, aCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2201,7 +2254,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
@@ -2212,7 +2265,7 @@ begin
       Inc(gProviderHotspotMetrics.TmsAdvStringGridRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2223,7 +2276,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if not gListBoxFocusMetricsEnabled then
     begin
@@ -2236,7 +2289,7 @@ begin
       Inc(gListBoxFocusMetrics.SelectionEventCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2247,7 +2300,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if not gListBoxFocusMetricsEnabled then
     begin
@@ -2260,7 +2313,7 @@ begin
       Inc(gListBoxFocusMetrics.CreatedItemProviderCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2271,7 +2324,7 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if not gListBoxFocusMetricsEnabled then
     begin
@@ -2282,7 +2335,7 @@ begin
     gListBoxFocusMetrics.LastElapsedTicks := aElapsedTicks;
     Inc(gListBoxFocusMetrics.TotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2293,14 +2346,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.GetFocusCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2311,14 +2364,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.GetSelectionCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2329,14 +2382,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.ItemTextProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2347,14 +2400,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.NativeHandlePublicationCheckCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2365,14 +2418,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.GridFocusProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2383,14 +2436,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.ItemIndexProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2401,14 +2454,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled and (aDisplayStringLength > 0) then
     begin
       Inc(gListBoxFocusMetrics.NotificationCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2419,14 +2472,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.PrepareChildrenCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2437,14 +2490,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gListBoxFocusMetricsEnabled then
     begin
       Inc(gListBoxFocusMetrics.VisibleItemProbeCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2452,13 +2505,13 @@ class procedure TAccessibilityDiagnostics.ResetAgentBridgePipeMetrics;
 var
   lEnabled: Boolean;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     lEnabled := gAgentBridgePipeMetricsEnabled;
     gAgentBridgePipeMetrics := Default(TAccessibilityAgentBridgePipeMetrics);
     gAgentBridgePipeMetrics.Enabled := lEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2466,13 +2519,13 @@ class procedure TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
 var
   lEnabled: Boolean;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     lEnabled := gListBoxFocusMetricsEnabled;
     gListBoxFocusMetrics := Default(TAccessibilityListBoxFocusMetrics);
     gListBoxFocusMetrics.Enabled := lEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2480,14 +2533,14 @@ class procedure TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
 var
   lEnabled: Boolean;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     lEnabled := gProviderHotspotMetricsEnabled;
     gProviderHotspotMetrics := Default(TAccessibilityProviderHotspotMetrics);
     gProviderHotspotMetrics.Enabled := lEnabled;
     gNativeLabelNameSynchronizationCount := 0;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2495,13 +2548,13 @@ class procedure TAccessibilityDiagnostics.ResetScannerMetrics;
 var
   lEnabled: Boolean;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     lEnabled := gScannerMetricsEnabled;
     gScannerMetrics := Default(TAccessibilityScannerMetrics);
     gScannerMetrics.Enabled := lEnabled;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2585,11 +2638,11 @@ end;
 
 class function TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount: Integer;
 begin
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     Result := gNativeLabelNameSynchronizationCount;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2600,14 +2653,14 @@ begin
     Exit;
   end;
 
-  TMonitor.Enter(gDiagnosticsLock);
+  gDiagnosticsLock.BeginWrite;
   try
     if gProviderHotspotMetricsEnabled then
     begin
       Inc(gNativeLabelNameSynchronizationCount);
     end;
   finally
-    TMonitor.Exit(gDiagnosticsLock);
+    gDiagnosticsLock.EndWrite;
   end;
 end;
 
@@ -2684,16 +2737,15 @@ begin
 end;
 
 initialization
-  gDiagnosticsLock := TObject.Create;
   gDiagnosticsWriter := TAccessibilityDiagnosticWriter.Create;
 
 finalization
+  TInterlocked.Exchange(gDiagnosticsLogEnabled, 0);
   gDiagnosticsWriterLock.BeginWrite;
   try
     FreeAndNil(gDiagnosticsWriter);
   finally
     gDiagnosticsWriterLock.EndWrite;
   end;
-  gDiagnosticsLock.Free;
 
 end.

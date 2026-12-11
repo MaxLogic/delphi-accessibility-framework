@@ -120,6 +120,9 @@ type
   private
     fApi: IAccessibilityUiaApi;
     fAutomationIdProperty: string;
+    fBoolPropsPresent: Byte;
+    fBoolPropsValue: Byte;
+    fChildNodes: TArray<TAccessibilityProviderNode>;
     fChildren: TList<IAccessibilityProviderNode>;
     fChildrenPreparedForNavigation: Boolean;
     fClassNameProperty: string;
@@ -143,6 +146,8 @@ type
     fHasNameProperty: Boolean;
     fHelpTextProperty: string;
     fHwnd: HWND;
+    fInlineRuntimeId: array[0..3] of Integer;
+    fInlineRuntimeIdLength: Byte;
     fItemStatusProperty: string;
     fItemTypeProperty: string;
     fMsaaChildrenAreVirtual: Boolean;
@@ -150,6 +155,7 @@ type
     fMsaaWrappers: TList<TInterfacedObject>;
     fNameProperty: string;
     fNativeWindowOwner: TComponent;
+    fOnDemandNameState: Byte;
     fOwnerLink: TComponent;
     fOverrideNativeProvider: Boolean;
     fParent: TAccessibilityProviderNode;
@@ -165,19 +171,22 @@ type
     function ChildIndex(aChild: TAccessibilityProviderNode): Integer;
     function ChildProviderAt(aIndex: Integer): IAccessibilityProviderNode;
     procedure ClearHostProviderCache;
-    procedure ClearRemovedChildParents(aChildren: TList<IAccessibilityProviderNode>;
+    procedure ClearRemovedChildParents(const aChildNodes: TArray<TAccessibilityProviderNode>; aCount: Integer;
       const aRemovalFlags: TArray<Boolean>);
-    function CreateRetainedChildren(const aRemovalFlags: TArray<Boolean>;
-      aRemovedCount: Integer): TList<IAccessibilityProviderNode>;
+    function CreateRetainedChildren(const aRemovalFlags: TArray<Boolean>; aRemovedCount: Integer;
+      out aRetainedNodes: TArray<TAccessibilityProviderNode>): TList<IAccessibilityProviderNode>;
     function CreateRuntimeIdSafeArray: PSafeArray;
+    procedure DeleteChildNodeAt(aIndex: Integer);
     procedure DetachChildrenFromParentDestruction;
     procedure DetachFromParentDestruction;
     procedure DisconnectMsaaWrappers;
     function EnsureChildren: TList<IAccessibilityProviderNode>;
     procedure FinalizeRemovedChildren(aChildren: TList<IAccessibilityProviderNode>;
-      const aRemovalFlags: TArray<Boolean>; aDisconnect: Boolean);
+      const aChildNodes: TArray<TAccessibilityProviderNode>; const aRemovalFlags: TArray<Boolean>;
+      aDisconnect: Boolean);
     function FragmentRootNode: TAccessibilityProviderNode;
     function FragmentRootNodeCachedOrComputed: TAccessibilityProviderNode;
+    procedure InsertChildNodeEntry(aIndex: Integer; aChild: TAccessibilityProviderNode; aNewCount: Integer);
     procedure MarkDisconnectedRecursive;
     procedure NotifyDisconnectedRecursive(var aFirstException: TObject);
     procedure RegisterMsaaWrapper(aWrapper: TInterfacedObject);
@@ -187,6 +196,7 @@ type
     procedure RemoveFallbackProperty(aPropertyId: PROPERTYID);
     procedure SetOwnerLink(aOwnerLink: TComponent);
     procedure SetFallbackProperty(aPropertyId: PROPERTYID; const aValue: OleVariant);
+    procedure SetTypedBooleanProperty(aPropertyId: PROPERTYID; aMask: Byte; const aValue: OleVariant);
     procedure SetTypedIntegerProperty(aPropertyId: PROPERTYID; const aValue: OleVariant; var aStorage: Integer;
       var aHasStorage: Boolean);
     procedure SetTypedStringProperty(aPropertyId: PROPERTYID; const aValue: OleVariant; var aStorage: string;
@@ -257,10 +267,15 @@ type
     property MsaaChildrenAreVirtual: Boolean read fMsaaChildrenAreVirtual;
     function SetFocus: HResult; stdcall;
     function SupportsPatternDirect(aPatternId: PATTERNID): Boolean;
+    procedure SetBooleanProperty(aPropertyId: PROPERTYID; aValue: Boolean);
+    procedure SetIntegerProperty(aPropertyId: PROPERTYID; aValue: Integer);
     procedure SetProperty(aPropertyId: PROPERTYID; const aValue: OleVariant);
+    procedure SetStringProperty(aPropertyId: PROPERTYID; const aValue: string);
+    function TryGetBooleanProperty(aPropertyId: PROPERTYID; out aValue: Boolean): Boolean;
     function TryGetIntegerProperty(aPropertyId: PROPERTYID; out aValue: Integer): Boolean;
     function TryGetBoundingRectangle(out aValue: UiaRect): Boolean;
     function TryGetNativeWindowHandle(out aValue: HWND): Boolean;
+    function TryGetScreenScaleWindow(out aWindow: HWND): Boolean;
     function TryGetStringProperty(aPropertyId: PROPERTYID; out aValue: string): Boolean;
     function TryGetSpeechProperties(out aName: string; out aValueText: string; out aHelpText: string): Boolean;
     function TryGetValueText(out aValue: string): Boolean; virtual;
@@ -533,6 +548,37 @@ begin
     (aX < aRect.Left + aRect.Width) and (aY < aRect.Top + aRect.Height);
 end;
 
+const
+  cBoolPropIsControlElement = 1 shl 0;
+  cBoolPropIsContentElement = 1 shl 1;
+  cBoolPropIsEnabled = 1 shl 2;
+  cBoolPropIsKeyboardFocusable = 1 shl 3;
+  cBoolPropHasKeyboardFocus = 1 shl 4;
+  cBoolPropIsOffscreen = 1 shl 5;
+  cBoolPropIsPassword = 1 shl 6;
+
+function BoolPropMask(aPropertyId: PROPERTYID): Byte; inline;
+begin
+  case aPropertyId of
+    UIA_IsControlElementPropertyId:
+      Result := cBoolPropIsControlElement;
+    UIA_IsContentElementPropertyId:
+      Result := cBoolPropIsContentElement;
+    UIA_IsEnabledPropertyId:
+      Result := cBoolPropIsEnabled;
+    UIA_IsKeyboardFocusablePropertyId:
+      Result := cBoolPropIsKeyboardFocusable;
+    UIA_HasKeyboardFocusPropertyId:
+      Result := cBoolPropHasKeyboardFocus;
+    UIA_IsOffscreenPropertyId:
+      Result := cBoolPropIsOffscreen;
+    UIA_IsPasswordPropertyId:
+      Result := cBoolPropIsPassword;
+  else
+    Result := 0;
+  end;
+end;
+
 function TryVariantToStaticInteger(const aValue: OleVariant; out aInteger: Integer): Boolean;
 var
   lVarType: TVarType;
@@ -718,7 +764,15 @@ begin
   fOverrideNativeProvider := aHwnd <> 0;
   fParentIndex := -1;
   fUseHostRawElementProvider := True;
-  CopyRuntimeIdBlock(aRuntimeId, fRuntimeId);
+  if Length(aRuntimeId) <= Length(fInlineRuntimeId) then
+  begin
+    fInlineRuntimeIdLength := Byte(Length(aRuntimeId));
+    Move(aRuntimeId[0], fInlineRuntimeId[0], Length(aRuntimeId) * SizeOf(Integer));
+    TAccessibilityDiagnostics.RecordProviderRuntimeIdBlockCopy(Length(aRuntimeId));
+  end else begin
+    fInlineRuntimeIdLength := 0;
+    CopyRuntimeIdBlock(aRuntimeId, fRuntimeId);
+  end;
 
   if aOwner <> nil then
   begin
@@ -741,8 +795,6 @@ end;
 
 function TAccessibilityProviderNode.DirectChildAt(aIndex: Integer; out aProvider: IRawElementProviderSimple):
   HResult;
-var
-  lChild: IAccessibilityProviderNode;
 begin
   aProvider := nil;
   if aIndex < 0 then
@@ -766,13 +818,7 @@ begin
     Exit(S_FALSE);
   end;
 
-  lChild := ChildProviderAt(aIndex);
-  if lChild = nil then
-  begin
-    Exit(S_FALSE);
-  end;
-
-  aProvider := lChild.RawElementProvider;
+  aProvider := fChildNodes[aIndex];
   Result := S_OK;
 end;
 
@@ -829,7 +875,7 @@ begin
 
   if aDisconnect then
   begin
-    lParent.RemoveChildNode(Self as IAccessibilityProviderNode, True);
+    lParent.RemoveChildNode(Self, True);
     Exit;
   end;
 
@@ -839,11 +885,41 @@ begin
     raise EInvalidOperation.Create('Provider parent does not contain its child.');
   end;
   lParent.fChildren.Delete(lIndex);
+  lParent.DeleteChildNodeAt(lIndex);
   lParent.fChildrenPreparedForNavigation := False;
   fParent := nil;
   fParentIndex := -1;
   UpdateFragmentRootCacheRecursive(nil);
   lParent.RefreshChildIndexesFrom(lIndex);
+end;
+
+procedure TAccessibilityProviderNode.DeleteChildNodeAt(aIndex: Integer);
+var
+  lRemaining: Integer;
+begin
+  lRemaining := fChildren.Count - aIndex;
+  if lRemaining > 0 then
+  begin
+    Move(fChildNodes[aIndex + 1], fChildNodes[aIndex], lRemaining * SizeOf(TAccessibilityProviderNode));
+  end;
+  fChildNodes[fChildren.Count] := nil;
+end;
+
+procedure TAccessibilityProviderNode.InsertChildNodeEntry(aIndex: Integer; aChild: TAccessibilityProviderNode;
+  aNewCount: Integer);
+var
+  lTailCount: Integer;
+begin
+  if Length(fChildNodes) < aNewCount then
+  begin
+    SetLength(fChildNodes, fChildren.Capacity);
+  end;
+  lTailCount := (aNewCount - 1) - aIndex;
+  if lTailCount > 0 then
+  begin
+    Move(fChildNodes[aIndex], fChildNodes[aIndex + 1], lTailCount * SizeOf(TAccessibilityProviderNode));
+  end;
+  fChildNodes[aIndex] := aChild;
 end;
 
 procedure TAccessibilityProviderNode.InsertChildNode(aIndex: Integer;
@@ -852,6 +928,7 @@ var
   lChild: TAccessibilityProviderNode;
   lChildren: TList<IAccessibilityProviderNode>;
   lInsertedIndex: Integer;
+  lNearestRoot: TAccessibilityProviderNode;
 begin
   lChild := FromNode(aChild);
   if lChild.fParent <> nil then
@@ -868,10 +945,24 @@ begin
 
   try
     InsertChildIntoList(lChildren, aIndex, aChild);
-    lChild.AssignApiRecursive(fApi);
-    lChild.UpdateFragmentRootCacheRecursive(FragmentRootNodeCachedOrComputed);
+    InsertChildNodeEntry(aIndex, lChild, lChildren.Count);
+    if (lChild.fApi <> fApi) or (lChild.fChildren <> nil) then
+    begin
+      lChild.AssignApiRecursive(fApi);
+    end;
+    lNearestRoot := FragmentRootNodeCachedOrComputed;
+    if (lChild.fFragmentRootNode <> lNearestRoot) or (lChild.fChildren <> nil) or
+      (lChild is TAccessibilityProviderRoot) or lChild.IsHostedFragmentRoot then
+    begin
+      lChild.UpdateFragmentRootCacheRecursive(lNearestRoot);
+    end;
     lChild.fParent := Self;
-    RefreshChildIndexesFrom(aIndex);
+    if aIndex = Pred(lChildren.Count) then
+    begin
+      lChild.fParentIndex := aIndex;
+    end else begin
+      RefreshChildIndexesFrom(aIndex);
+    end;
   except
     lChild.fParent := nil;
     lChild.fParentIndex := -1;
@@ -880,6 +971,10 @@ begin
     if lInsertedIndex >= 0 then
     begin
       lChildren.Delete(lInsertedIndex);
+      if lInsertedIndex < Length(fChildNodes) then
+      begin
+        DeleteChildNodeAt(lInsertedIndex);
+      end;
       RefreshChildIndexesFrom(lInsertedIndex);
     end;
     raise;
@@ -894,7 +989,7 @@ end;
 
 procedure TAccessibilityProviderNode.AssignApiRecursive(const aApi: IAccessibilityUiaApi);
 var
-  lChild: IAccessibilityProviderNode;
+  i: Integer;
   lEffectiveApi: IAccessibilityUiaApi;
 begin
   if fApi = nil then
@@ -908,9 +1003,9 @@ begin
     Exit;
   end;
 
-  for lChild in fChildren do
+  for i := 0 to Pred(fChildren.Count) do
   begin
-    FromNode(lChild).AssignApiRecursive(lEffectiveApi);
+    fChildNodes[i].AssignApiRecursive(lEffectiveApi);
   end;
 end;
 
@@ -945,14 +1040,14 @@ begin
   end;
 
   Result := aChild.fParentIndex;
-  if (Result >= 0) and (Result < fChildren.Count) and (FromNode(fChildren[Result]) = aChild) then
+  if (Result >= 0) and (Result < fChildren.Count) and (fChildNodes[Result] = aChild) then
   begin
     Exit;
   end;
 
   for i := 0 to Pred(fChildren.Count) do
   begin
-    if FromNode(fChildren[i]) = aChild then
+    if fChildNodes[i] = aChild then
     begin
       aChild.fParentIndex := i;
       Exit(i);
@@ -981,7 +1076,7 @@ end;
 function TAccessibilityProviderNode.HasCurrentChildIndex(aChild: TAccessibilityProviderNode): Boolean;
 begin
   Result := (fChildren <> nil) and (aChild <> nil) and (aChild.fParent = Self) and (aChild.fParentIndex >= 0) and
-    (aChild.fParentIndex < fChildren.Count) and (FromNode(fChildren[aChild.fParentIndex]) = aChild);
+    (aChild.fParentIndex < fChildren.Count) and (fChildNodes[aChild.fParentIndex] = aChild);
 end;
 
 function TAccessibilityProviderNode.SemanticChildIndex(const aChild: IRawElementProviderSimple): Integer;
@@ -1020,8 +1115,16 @@ end;
 function TAccessibilityProviderNode.CreateRuntimeIdSafeArray: PSafeArray;
 var
   lData: Pointer;
+  lLen: Integer;
 begin
-  Result := SafeArrayCreateVector(VT_I4, 0, Length(fRuntimeId) + 1);
+  if fInlineRuntimeIdLength > 0 then
+  begin
+    lLen := fInlineRuntimeIdLength;
+  end else begin
+    lLen := Length(fRuntimeId);
+  end;
+
+  Result := SafeArrayCreateVector(VT_I4, 0, lLen + 1);
   if Result = nil then
   begin
     Exit;
@@ -1036,9 +1139,14 @@ begin
 
   try
     PInteger(lData)^ := UiaAppendRuntimeId;
-    if Length(fRuntimeId) > 0 then
+    if lLen > 0 then
     begin
-      Move(fRuntimeId[0], PInteger(NativeUInt(lData) + SizeOf(Integer))^, Length(fRuntimeId) * SizeOf(Integer));
+      if fInlineRuntimeIdLength > 0 then
+      begin
+        Move(fInlineRuntimeId[0], PInteger(NativeUInt(lData) + SizeOf(Integer))^, lLen * SizeOf(Integer));
+      end else begin
+        Move(fRuntimeId[0], PInteger(NativeUInt(lData) + SizeOf(Integer))^, lLen * SizeOf(Integer));
+      end;
     end;
   finally
     SafeArrayUnaccessData(Result);
@@ -1047,7 +1155,7 @@ end;
 
 procedure TAccessibilityProviderNode.DetachChildrenFromParentDestruction;
 var
-  lChild: IAccessibilityProviderNode;
+  i: Integer;
 begin
   fChildrenPreparedForNavigation := False;
   if fChildren = nil then
@@ -1055,9 +1163,9 @@ begin
     Exit;
   end;
 
-  for lChild in fChildren do
+  for i := 0 to Pred(fChildren.Count) do
   begin
-    FromNode(lChild).DetachFromParentDestruction;
+    fChildNodes[i].DetachFromParentDestruction;
   end;
 end;
 
@@ -1144,7 +1252,7 @@ end;
 
 function TAccessibilityProviderNode.FragmentProvider: IRawElementProviderFragment;
 begin
-  Result := Self as IRawElementProviderFragment;
+  Result := Self;
 end;
 
 function TAccessibilityProviderNode.DoGetHitTestRectangle(out aValue: UiaRect): Boolean;
@@ -1172,7 +1280,7 @@ begin
   lChildCount := ChildCount;
   for i := Pred(lChildCount) downto 0 do
   begin
-    lChild := FromNode(ChildProviderAt(i));
+    lChild := fChildNodes[i];
     if lChild.IsDisconnected or not lChild.DoGetHitTestRectangle(lBounds) or
       not UiaRectContainsPoint(lBounds, aX, aY) then
     begin
@@ -1183,7 +1291,7 @@ begin
     begin
       aProvider := lDeeperProvider;
     end else begin
-      aProvider := lChild.FragmentProvider; //PALOFF WARN53 internal node exposes its UIA interface
+      aProvider := lChild; //PALOFF WARN53 internal node exposes its UIA interface
     end;
     Exit(True);
   end;
@@ -1209,7 +1317,8 @@ begin
   lCandidate := Self;
   while lCandidate <> nil do
   begin
-    if Supports(lCandidate, IRawElementProviderFragmentRoot, lRoot) then
+    if (lCandidate is TAccessibilityProviderRoot) or lCandidate.IsHostedFragmentRoot or
+      Supports(lCandidate, IRawElementProviderFragmentRoot, lRoot) then
     begin
       Exit(lCandidate);
     end;
@@ -1245,22 +1354,27 @@ var
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
 begin
+  lMetricsEnabled := False;
   try
     StartProviderBoundaryTiming('Get_BoundingRectangle', lStopwatch, lMetricsEnabled);
-    try
-      aRetVal := Default(UiaRect);
-      if IsDisconnected then
-      begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
-      end;
-
+    aRetVal := Default(UiaRect);
+    if IsDisconnected then
+    begin
+      Result := UIA_E_ELEMENTNOTAVAILABLE;
+    end else begin
       DoGetBoundingRectangle(aRetVal);
       Result := S_OK;
-    finally
-      FinishProviderBoundaryTiming(pbcGetBoundingRectangle, lStopwatch, lMetricsEnabled);
+    end;
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcGetBoundingRectangle, lStopwatch, True);
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcGetBoundingRectangle, lStopwatch, True);
+    end;
     ReportBoundaryException('UIA Get_BoundingRectangle', ExceptObject);
     aRetVal := Default(UiaRect);
     Result := E_UNEXPECTED;
@@ -1443,44 +1557,71 @@ end;
 
 function TAccessibilityProviderNode.GetPropertyValue(aPropertyId: PROPERTYID; out aRetVal: OleVariant): HResult;
 var
+  lMetricsEnabled: Boolean;
   lName: string;
   lOnDemand: IAccessibilityOnDemandName;
-  lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
-  lValue: OleVariant;
 begin
+  lMetricsEnabled := False;
   try
     StartProviderBoundaryTiming('GetPropertyValue', lStopwatch, lMetricsEnabled);
-    try
-      aRetVal := Unassigned;
-      if IsDisconnected then
+    aRetVal := Unassigned;
+    if IsDisconnected then
+    begin
+      Result := UIA_E_ELEMENTNOTAVAILABLE;
+    end else begin
+      if aPropertyId = UIA_NamePropertyId then
       begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
+        if fOnDemandNameState = 0 then
+        begin
+          if Supports(Self, IAccessibilityOnDemandName, lOnDemand) then
+          begin
+            fOnDemandNameState := 2;
+          end else begin
+            fOnDemandNameState := 1;
+          end;
+        end else if fOnDemandNameState = 2 then
+        begin
+          Supports(Self, IAccessibilityOnDemandName, lOnDemand);
+        end;
+
+        if (lOnDemand <> nil) and lOnDemand.TryGetOnDemandName(lName) then
+        begin
+          aRetVal := lName;
+          if lMetricsEnabled then
+          begin
+            FinishProviderBoundaryTiming(pbcGetPropertyValue, lStopwatch, True);
+          end;
+          Exit(S_OK);
+        end;
+        if IsDisconnected then
+        begin
+          if lMetricsEnabled then
+          begin
+            FinishProviderBoundaryTiming(pbcGetPropertyValue, lStopwatch, True);
+          end;
+          Exit(UIA_E_ELEMENTNOTAVAILABLE);
+        end;
       end;
 
-      if (aPropertyId = UIA_NamePropertyId) and Supports(Self, IAccessibilityOnDemandName, lOnDemand) and
-        lOnDemand.TryGetOnDemandName(lName) then
+      if TryGetPropertyValueDirect(aPropertyId, aRetVal) and
+        (TVarData(aRetVal).VType = varUnknown) then
       begin
-        aRetVal := lName;
-        Exit(S_OK);
-      end;
-      if IsDisconnected then
-      begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
-      end;
-
-      if TryGetPropertyValueDirect(aPropertyId, lValue) then
-      begin
-        aRetVal := lValue;
         TAccessibilityProviderCoreInternals.MarkVariantProviderExposedToUia(aRetVal);
       end;
 
       Result := S_OK;
-    finally
-      FinishProviderBoundaryTiming(pbcGetPropertyValue, lStopwatch, lMetricsEnabled);
+    end;
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcGetPropertyValue, lStopwatch, True);
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcGetPropertyValue, lStopwatch, True);
+    end;
     ReportBoundaryException('UIA GetPropertyValue', ExceptObject);
     aRetVal := Unassigned;
     Result := E_UNEXPECTED;
@@ -1547,100 +1688,124 @@ var
   lMetricsEnabled: Boolean;
   lParent: TAccessibilityProviderNode;
   lStopwatch: TStopwatch;
+  lTargetNode: TAccessibilityProviderNode;
 begin
+  lMetricsEnabled := False;
   try
     StartProviderBoundaryTiming('Navigate', lStopwatch, lMetricsEnabled);
-    try
-      aRetVal := nil;
-      if IsDisconnected then
+    aRetVal := nil;
+    if IsDisconnected then
+    begin
+      if lMetricsEnabled then
       begin
-        Exit(UIA_E_ELEMENTNOTAVAILABLE);
+        FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
       end;
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-      if (fHwnd <> 0) and IsHostedFragmentRoot and
-        (aDirection in [NavigateDirection_Parent, NavigateDirection_PreviousSibling, NavigateDirection_NextSibling]) then
+    if (fHwnd <> 0) and IsHostedFragmentRoot and
+      (aDirection in [NavigateDirection_Parent, NavigateDirection_PreviousSibling, NavigateDirection_NextSibling]) then
+    begin
+      if lMetricsEnabled then
       begin
-        Exit(S_OK);
+        FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
       end;
+      Exit(S_OK);
+    end;
 
-      case aDirection of
-        NavigateDirection_Parent:
-          if fParent <> nil then
+    lTargetNode := nil;
+    case aDirection of
+      NavigateDirection_Parent:
+        lTargetNode := fParent;
+      NavigateDirection_NextSibling:
+        if fParent <> nil then
+        begin
+          lParent := fParent;
+          if not lParent.CanUsePreparedSiblingNavigation(Self) then
           begin
-            aRetVal := fParent.FragmentProvider;
-          end;
-        NavigateDirection_NextSibling:
-          if fParent <> nil then
-          begin
-            lParent := fParent;
-            if not lParent.CanUsePreparedSiblingNavigation(Self) then
+            lParent.PrepareChildrenForNavigation;
+            if IsDisconnected or (fParent <> lParent) then
             begin
-              lParent.PrepareChildrenForNavigation;
-              if IsDisconnected or (fParent <> lParent) then
+              if lMetricsEnabled then
               begin
-                Exit(S_OK);
+                FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
               end;
-            end;
-
-            lIndex := lParent.ChildIndex(Self);
-            lChildCount := lParent.ChildCount;
-            if (lIndex >= 0) and (lIndex < Pred(lChildCount)) then
-            begin
-              aRetVal := lParent.ChildProviderAt(lIndex + 1).FragmentProvider; //PALOFF WARN53 internal node exposes its UIA interface
+              Exit(S_OK);
             end;
           end;
-        NavigateDirection_PreviousSibling:
-          if fParent <> nil then
+
+          lIndex := lParent.ChildIndex(Self);
+          lChildCount := lParent.ChildCount;
+          if (lIndex >= 0) and (lIndex < Pred(lChildCount)) then
           begin
-            lParent := fParent;
-            if not lParent.CanUsePreparedSiblingNavigation(Self) then
+            lTargetNode := lParent.fChildNodes[lIndex + 1];
+          end;
+        end;
+      NavigateDirection_PreviousSibling:
+        if fParent <> nil then
+        begin
+          lParent := fParent;
+          if not lParent.CanUsePreparedSiblingNavigation(Self) then
+          begin
+            lParent.PrepareChildrenForNavigation;
+            if IsDisconnected or (fParent <> lParent) then
             begin
-              lParent.PrepareChildrenForNavigation;
-              if IsDisconnected or (fParent <> lParent) then
+              if lMetricsEnabled then
               begin
-                Exit(S_OK);
+                FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
               end;
+              Exit(S_OK);
             end;
+          end;
 
-            lIndex := lParent.ChildIndex(Self);
-            if lIndex > 0 then
-            begin
-              aRetVal := lParent.ChildProviderAt(lIndex - 1).FragmentProvider; //PALOFF WARN53 internal node exposes its UIA interface
-            end;
-          end;
-        NavigateDirection_FirstChild:
+          lIndex := lParent.ChildIndex(Self);
+          if lIndex > 0 then
           begin
-            PrepareChildrenForNavigation;
-            if ChildCount > 0 then
-            begin
-              aRetVal := ChildProviderAt(0).FragmentProvider;
-            end;
+            lTargetNode := lParent.fChildNodes[lIndex - 1];
           end;
-        NavigateDirection_LastChild:
+        end;
+      NavigateDirection_FirstChild:
+        begin
+          PrepareChildrenForNavigation;
+          if ChildCount > 0 then
           begin
-            PrepareChildrenForNavigation;
-            lChildCount := ChildCount;
-            if lChildCount > 0 then
-            begin
-              aRetVal := ChildProviderAt(Pred(lChildCount)).FragmentProvider;
-            end;
+            lTargetNode := fChildNodes[0];
           end;
-      else
-        Result := E_INVALIDARG;
-        Exit;
-      end;
-
-      if aRetVal <> nil then
+        end;
+      NavigateDirection_LastChild:
+        begin
+          PrepareChildrenForNavigation;
+          lChildCount := ChildCount;
+          if lChildCount > 0 then
+          begin
+            lTargetNode := fChildNodes[Pred(lChildCount)];
+          end;
+        end;
+    else
+      if lMetricsEnabled then
       begin
-        TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aRetVal);
+        FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
       end;
+      Exit(E_INVALIDARG);
+    end;
 
-      Result := S_OK;
-    finally
-      FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, lMetricsEnabled);
+    if lTargetNode <> nil then
+    begin
+      aRetVal := lTargetNode; //PALOFF WARN53 internal node exposes its UIA interface
+      lTargetNode.fExposedToUia := True;
+    end;
+
+    Result := S_OK;
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
     end;
   except
     // Translate Delphi exceptions before they cross the COM boundary.
+    if lMetricsEnabled then
+    begin
+      FinishProviderBoundaryTiming(pbcNavigate, lStopwatch, True);
+    end;
     ReportBoundaryException('UIA Navigate', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
@@ -1708,16 +1873,16 @@ begin
 end;
 
 procedure TAccessibilityProviderNode.ClearRemovedChildParents(
-  aChildren: TList<IAccessibilityProviderNode>; const aRemovalFlags: TArray<Boolean>);
+  const aChildNodes: TArray<TAccessibilityProviderNode>; aCount: Integer; const aRemovalFlags: TArray<Boolean>);
 var
   i: Integer;
   lChildNode: TAccessibilityProviderNode;
 begin
-  for i := 0 to Pred(aChildren.Count) do
+  for i := 0 to Pred(aCount) do
   begin
     if aRemovalFlags[i] then
     begin
-      lChildNode := FromNode(aChildren[i]);
+      lChildNode := aChildNodes[i];
       lChildNode.fParent := nil;
       lChildNode.fParentIndex := -1;
     end;
@@ -1725,18 +1890,24 @@ begin
 end;
 
 function TAccessibilityProviderNode.CreateRetainedChildren(
-  const aRemovalFlags: TArray<Boolean>; aRemovedCount: Integer): TList<IAccessibilityProviderNode>;
+  const aRemovalFlags: TArray<Boolean>; aRemovedCount: Integer;
+  out aRetainedNodes: TArray<TAccessibilityProviderNode>): TList<IAccessibilityProviderNode>;
 var
   i: Integer;
+  lWriteIdx: Integer;
 begin
   Result := TList<IAccessibilityProviderNode>.Create;
   try
     Result.Capacity := fChildren.Count - aRemovedCount;
+    SetLength(aRetainedNodes, fChildren.Count - aRemovedCount);
+    lWriteIdx := 0;
     for i := 0 to Pred(fChildren.Count) do
     begin
       if not aRemovalFlags[i] then
       begin
         Result.Add(fChildren[i]);
+        aRetainedNodes[lWriteIdx] := fChildNodes[i];
+        Inc(lWriteIdx);
       end;
     end;
   except
@@ -1746,11 +1917,10 @@ begin
 end;
 
 procedure TAccessibilityProviderNode.FinalizeRemovedChildren(
-  aChildren: TList<IAccessibilityProviderNode>; const aRemovalFlags: TArray<Boolean>;
-  aDisconnect: Boolean);
+  aChildren: TList<IAccessibilityProviderNode>; const aChildNodes: TArray<TAccessibilityProviderNode>;
+  const aRemovalFlags: TArray<Boolean>; aDisconnect: Boolean);
 var
   i: Integer;
-  lChild: IAccessibilityProviderNode;
   lFirstException: TObject;
 begin
   if aDisconnect then
@@ -1759,7 +1929,7 @@ begin
     begin
       if aRemovalFlags[i] then
       begin
-        FromNode(aChildren[i]).MarkDisconnectedRecursive;
+        aChildNodes[i].MarkDisconnectedRecursive;
       end;
     end;
 
@@ -1769,7 +1939,7 @@ begin
       begin
         if aRemovalFlags[i] then
         begin
-          FromNode(aChildren[i]).NotifyDisconnectedRecursive(lFirstException);
+          aChildNodes[i].NotifyDisconnectedRecursive(lFirstException);
         end;
       end;
       RaiseCapturedException(lFirstException);
@@ -1783,15 +1953,14 @@ begin
   begin
     if aRemovalFlags[i] then
     begin
-      lChild := aChildren[i]; //PALOFF WARN53 interface ownership is retained by the scan graph
-      FromNode(lChild).DetachFromParentDestruction;
+      aChildNodes[i].DetachFromParentDestruction;
     end;
   end;
 end;
 
 procedure TAccessibilityProviderNode.MarkDisconnectedRecursive;
 var
-  lChild: IAccessibilityProviderNode;
+  i: Integer;
 begin
   if fDisconnected then
   begin
@@ -1809,9 +1978,9 @@ begin
   end;
   if fChildren <> nil then
   begin
-    for lChild in fChildren do
+    for i := 0 to Pred(fChildren.Count) do
     begin
-      FromNode(lChild).MarkDisconnectedRecursive;
+      fChildNodes[i].MarkDisconnectedRecursive;
     end;
   end;
 end;
@@ -1878,13 +2047,13 @@ end;
 
 procedure TAccessibilityProviderNode.NotifyDisconnectedRecursive(var aFirstException: TObject);
 var
-  lChild: IAccessibilityProviderNode;
+  i: Integer;
 begin
   if fChildren <> nil then
   begin
-    for lChild in fChildren do
+    for i := 0 to Pred(fChildren.Count) do
     begin
-      FromNode(lChild).NotifyDisconnectedRecursive(aFirstException);
+      fChildNodes[i].NotifyDisconnectedRecursive(aFirstException);
     end;
   end;
 
@@ -1982,6 +2151,7 @@ begin
   end;
 
   fChildren.Delete(lIndex);
+  DeleteChildNodeAt(lIndex);
   fChildrenPreparedForNavigation := False;
   lChild.fParent := nil;
   lChild.fParentIndex := -1;
@@ -2021,7 +2191,9 @@ function TAccessibilityProviderNode.RemoveChildNodesByIndexFlags(
   const aRemovalFlags: TArray<Boolean>; aRemovedCount: Integer; aDisconnect: Boolean): Boolean;
 var
   lOldChildren: TList<IAccessibilityProviderNode>;
+  lOldNodes: TArray<TAccessibilityProviderNode>;
   lRetainedChildren: TList<IAccessibilityProviderNode>;
+  lRetainedNodes: TArray<TAccessibilityProviderNode>;
 begin
   Result := (fChildren <> nil) and (aRemovedCount >= 0) and
     (aRemovedCount <= fChildren.Count) and
@@ -2033,15 +2205,17 @@ begin
 
   lRetainedChildren := nil;
   try
-    lRetainedChildren := CreateRetainedChildren(aRemovalFlags, aRemovedCount);
+    lRetainedChildren := CreateRetainedChildren(aRemovalFlags, aRemovedCount, lRetainedNodes);
     lOldChildren := fChildren;
+    lOldNodes := fChildNodes;
     fChildren := lRetainedChildren;
+    fChildNodes := lRetainedNodes;
     lRetainedChildren := nil;
     try
-      ClearRemovedChildParents(lOldChildren, aRemovalFlags);
+      ClearRemovedChildParents(lOldNodes, lOldChildren.Count, aRemovalFlags);
       fChildrenPreparedForNavigation := False;
       RefreshChildIndexesFrom(0);
-      FinalizeRemovedChildren(lOldChildren, aRemovalFlags, aDisconnect);
+      FinalizeRemovedChildren(lOldChildren, lOldNodes, aRemovalFlags, aDisconnect);
     finally
       lOldChildren.Free;
     end;
@@ -2061,13 +2235,13 @@ begin
 
   for i := aStartIndex to Pred(fChildren.Count) do
   begin
-    FromNode(fChildren[i]).fParentIndex := i;
+    fChildNodes[i].fParentIndex := i;
   end;
 end;
 
 function TAccessibilityProviderNode.RawElementProvider: IRawElementProviderSimple;
 begin
-  Result := Self as IRawElementProviderSimple;
+  Result := Self;
 end;
 
 function TAccessibilityProviderNode.SetFocus: HResult;
@@ -2215,7 +2389,111 @@ begin
   fUseHostRawElementProvider := aValue;
 end;
 
+procedure TAccessibilityProviderNode.SetTypedBooleanProperty(aPropertyId: PROPERTYID; aMask: Byte;
+  const aValue: OleVariant);
+begin
+  if TVarData(aValue).VType = varBoolean then
+  begin
+    fBoolPropsPresent := fBoolPropsPresent or aMask;
+    if TVarData(aValue).VBoolean then
+    begin
+      fBoolPropsValue := fBoolPropsValue or aMask;
+    end else begin
+      fBoolPropsValue := fBoolPropsValue and not aMask;
+    end;
+    RemoveFallbackProperty(aPropertyId);
+  end else begin
+    fBoolPropsPresent := fBoolPropsPresent and not aMask;
+    fBoolPropsValue := fBoolPropsValue and not aMask;
+    SetFallbackProperty(aPropertyId, aValue);
+  end;
+end;
+
+procedure TAccessibilityProviderNode.SetBooleanProperty(aPropertyId: PROPERTYID; aValue: Boolean);
+var
+  lMask: Byte;
+begin
+  lMask := BoolPropMask(aPropertyId);
+  if lMask <> 0 then
+  begin
+    fBoolPropsPresent := fBoolPropsPresent or lMask;
+    if aValue then
+    begin
+      fBoolPropsValue := fBoolPropsValue or lMask;
+    end else begin
+      fBoolPropsValue := fBoolPropsValue and not lMask;
+    end;
+    RemoveFallbackProperty(aPropertyId);
+  end else begin
+    SetFallbackProperty(aPropertyId, aValue);
+  end;
+end;
+
+procedure TAccessibilityProviderNode.SetIntegerProperty(aPropertyId: PROPERTYID; aValue: Integer);
+begin
+  if aPropertyId = UIA_ControlTypePropertyId then
+  begin
+    fControlTypeProperty := aValue;
+    fHasControlTypeProperty := True;
+    RemoveFallbackProperty(aPropertyId);
+  end else begin
+    SetFallbackProperty(aPropertyId, aValue);
+  end;
+end;
+
+procedure TAccessibilityProviderNode.SetStringProperty(aPropertyId: PROPERTYID; const aValue: string);
+begin
+  case aPropertyId of
+    UIA_AutomationIdPropertyId:
+      begin
+        fAutomationIdProperty := aValue;
+        fHasAutomationIdProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_ClassNamePropertyId:
+      begin
+        fClassNameProperty := aValue;
+        fHasClassNameProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_FrameworkIdPropertyId:
+      begin
+        fFrameworkIdProperty := aValue;
+        fHasFrameworkIdProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_HelpTextPropertyId:
+      begin
+        fHelpTextProperty := aValue;
+        fHasHelpTextProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_ItemStatusPropertyId:
+      begin
+        fItemStatusProperty := aValue;
+        fHasItemStatusProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_ItemTypePropertyId:
+      begin
+        fItemTypeProperty := aValue;
+        fHasItemTypeProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+    UIA_NamePropertyId:
+      begin
+        fNameProperty := aValue;
+        fHasNameProperty := True;
+        RemoveFallbackProperty(aPropertyId);
+      end;
+  else
+    SetFallbackProperty(aPropertyId, aValue);
+  end;
+end;
+
 procedure TAccessibilityProviderNode.SetProperty(aPropertyId: PROPERTYID; const aValue: OleVariant);
+var
+  lMask: Byte;
 begin
   case aPropertyId of
     UIA_AutomationIdPropertyId:
@@ -2235,13 +2513,19 @@ begin
     UIA_NamePropertyId:
       SetTypedStringProperty(aPropertyId, aValue, fNameProperty, fHasNameProperty);
   else
-    SetFallbackProperty(aPropertyId, aValue);
+    lMask := BoolPropMask(aPropertyId);
+    if lMask <> 0 then
+    begin
+      SetTypedBooleanProperty(aPropertyId, lMask, aValue);
+    end else begin
+      SetFallbackProperty(aPropertyId, aValue);
+    end;
   end;
 end;
 
 procedure TAccessibilityProviderNode.UpdateFragmentRootCacheRecursive(aNearestRoot: TAccessibilityProviderNode);
 var
-  lChild: IAccessibilityProviderNode;
+  i: Integer;
   lRootNode: TAccessibilityProviderNode;
 begin
   lRootNode := aNearestRoot;
@@ -2256,9 +2540,68 @@ begin
     Exit;
   end;
 
-  for lChild in fChildren do
+  for i := 0 to Pred(fChildren.Count) do
   begin
-    FromNode(lChild).UpdateFragmentRootCacheRecursive(lRootNode);
+    fChildNodes[i].UpdateFragmentRootCacheRecursive(lRootNode);
+  end;
+end;
+
+function TAccessibilityProviderNode.TryGetBooleanProperty(aPropertyId: PROPERTYID; out aValue: Boolean): Boolean;
+var
+  lMask: Byte;
+  lValue: OleVariant;
+begin
+  aValue := False;
+  if IsDisconnected then
+  begin
+    Exit(False);
+  end;
+
+  lMask := BoolPropMask(aPropertyId);
+  if (lMask <> 0) and ((fBoolPropsPresent and lMask) <> 0) then
+  begin
+    aValue := (fBoolPropsValue and lMask) <> 0;
+    Exit(True);
+  end;
+
+  Result := TryGetPropertyValueDirect(aPropertyId, lValue) and not VarIsEmpty(lValue) and not VarIsNull(lValue);
+  if Result then
+  begin
+    aValue := Boolean(lValue);
+  end;
+end;
+
+function TAccessibilityProviderNode.TryGetScreenScaleWindow(out aWindow: HWND): Boolean;
+var
+  lRootNode: TAccessibilityProviderNode;
+begin
+  aWindow := 0;
+  if fDisconnected then
+  begin
+    Exit(False);
+  end;
+
+  if fHwnd <> 0 then
+  begin
+    aWindow := fHwnd;
+    Exit(True);
+  end;
+
+  lRootNode := FragmentRootNodeCachedOrComputed;
+  while (lRootNode <> nil) and (lRootNode.fHwnd = 0) and lRootNode.IsHostedFragmentRoot do
+  begin
+    if lRootNode.fParent = nil then
+    begin
+      lRootNode := nil;
+    end else begin
+      lRootNode := lRootNode.fParent.FragmentRootNodeCachedOrComputed;
+    end;
+  end;
+
+  Result := (lRootNode <> nil) and (lRootNode.fHwnd <> 0);
+  if Result then
+  begin
+    aWindow := lRootNode.fHwnd;
   end;
 end;
 
@@ -2386,14 +2729,61 @@ begin
         end;
       end;
   else
-    Result := TryGetFallbackProperty(aPropertyId, aValue);
+    begin
+      if (fBoolPropsPresent <> 0) then
+      begin
+        case aPropertyId of
+          UIA_IsControlElementPropertyId:
+            if (fBoolPropsPresent and cBoolPropIsControlElement) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsControlElement) <> 0;
+              Exit(True);
+            end;
+          UIA_IsContentElementPropertyId:
+            if (fBoolPropsPresent and cBoolPropIsContentElement) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsContentElement) <> 0;
+              Exit(True);
+            end;
+          UIA_IsEnabledPropertyId:
+            if (fBoolPropsPresent and cBoolPropIsEnabled) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsEnabled) <> 0;
+              Exit(True);
+            end;
+          UIA_IsKeyboardFocusablePropertyId:
+            if (fBoolPropsPresent and cBoolPropIsKeyboardFocusable) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsKeyboardFocusable) <> 0;
+              Exit(True);
+            end;
+          UIA_HasKeyboardFocusPropertyId:
+            if (fBoolPropsPresent and cBoolPropHasKeyboardFocus) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropHasKeyboardFocus) <> 0;
+              Exit(True);
+            end;
+          UIA_IsOffscreenPropertyId:
+            if (fBoolPropsPresent and cBoolPropIsOffscreen) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsOffscreen) <> 0;
+              Exit(True);
+            end;
+          UIA_IsPasswordPropertyId:
+            if (fBoolPropsPresent and cBoolPropIsPassword) <> 0 then
+            begin
+              aValue := (fBoolPropsValue and cBoolPropIsPassword) <> 0;
+              Exit(True);
+            end;
+        end;
+      end;
+      Result := TryGetFallbackProperty(aPropertyId, aValue);
+    end;
   end;
 end;
 
 function TAccessibilityProviderNode.TryGetPropertyValueDirect(aPropertyId: PROPERTYID; out aValue: OleVariant):
   Boolean;
-var
-  lValue: OleVariant;
 begin
   aValue := Unassigned;
   if IsDisconnected then
@@ -2401,11 +2791,7 @@ begin
     Exit(False);
   end;
 
-  Result := TryGetStoredPropertyValue(aPropertyId, lValue) or DoGetPropertyValue(aPropertyId, lValue);
-  if Result then
-  begin
-    aValue := lValue;
-  end;
+  Result := TryGetStoredPropertyValue(aPropertyId, aValue) or DoGetPropertyValue(aPropertyId, aValue);
 end;
 
 function TAccessibilityProviderNode.TryGetStringProperty(aPropertyId: PROPERTYID; out aValue: string): Boolean;
@@ -2508,7 +2894,7 @@ begin
   end;
 
   lPattern := DoGetPatternProvider(UIA_ValuePatternId);
-  if not Supports(lPattern, IValueProvider, lValueProvider) then
+  if (lPattern = nil) or not Supports(lPattern, IValueProvider, lValueProvider) then
   begin
     Exit;
   end;
@@ -2834,11 +3220,12 @@ class function TAccessibilityProviderWindowMessages.TryHandleGetObject(aHwnd: HW
   const aProvider: IRawElementProviderSimple; const aApi: IAccessibilityUiaApi; out aResult: LRESULT): Boolean;
 var
   lApi: IAccessibilityUiaApi;
+  lIsUiaRoot: Boolean;
 begin
   aResult := 0;
   Result := False;
-  if GetObjectIdMatches(aLParam, DWORD(UiaRootObjectId)) and (gHostProviderBypassHwnd <> 0) and
-    (aHwnd = gHostProviderBypassHwnd) then
+  lIsUiaRoot := GetObjectIdMatches(aLParam, DWORD(UiaRootObjectId));
+  if lIsUiaRoot and (gHostProviderBypassHwnd <> 0) and (aHwnd = gHostProviderBypassHwnd) then
   begin
     if TAccessibilityDiagnostics.Enabled then
     begin
@@ -2847,7 +3234,7 @@ begin
     Exit;
   end;
 
-  if not GetObjectIdMatches(aLParam, DWORD(UiaRootObjectId)) or (aProvider = nil) then
+  if (not lIsUiaRoot) or (aProvider = nil) then
   begin
     if TAccessibilityDiagnostics.Enabled then
     begin

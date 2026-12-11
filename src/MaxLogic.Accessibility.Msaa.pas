@@ -121,6 +121,7 @@ type
     function TryGetToggleState(out aToggleState: ToggleState): Boolean;
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
+    destructor Destroy; override;
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
     function Get_accChildCount(out pcountChildren: Integer): HResult; stdcall;
     function Get_accChild(varChild: OleVariant; out ppdispChild: IDispatch): HResult; stdcall;
@@ -489,6 +490,8 @@ begin
 end;
 
 constructor TAccessibilityMsaaProvider.Create(const aProvider: IRawElementProviderSimple);
+var
+  lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
 begin
   inherited Create;
   fProvider := aProvider;
@@ -496,6 +499,21 @@ begin
   Supports(fProvider, IAccessibilityProviderDirectAccess, fDirectAccess);
   Supports(fProvider, IAccessibilityProviderGeometryAccess, fGeometryAccess);
   Supports(fProvider, IAccessibilityProviderRootAccess, fRootAccess);
+  if Supports(fProvider, IAccessibilityProviderMsaaDisconnectInternal, lDisconnect) then
+  begin
+    lDisconnect.RegisterMsaaWrapper(Self);
+  end;
+end;
+
+destructor TAccessibilityMsaaProvider.Destroy;
+var
+  lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
+begin
+  if Supports(fProvider, IAccessibilityProviderMsaaDisconnectInternal, lDisconnect) then
+  begin
+    lDisconnect.UnregisterMsaaWrapper(Self);
+  end;
+  inherited Destroy;
 end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;

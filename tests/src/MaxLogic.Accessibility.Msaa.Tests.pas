@@ -165,6 +165,9 @@ type
     procedure MsaaDirectAccessIsResolvedOncePerAccessibleWrapper;
     [Test]
     procedure MsaaObjectCacheReusesWrapperUntilCleared;
+    [Test]
+    [Category('Msaa,A11Y242')]
+    procedure ProviderDisconnectReleasesCrossApartmentMsaaStub;
   end;
 
 implementation
@@ -2430,6 +2433,7 @@ var
   lWorker: TThread;
 begin
   lForm := TForm.Create(nil);
+  lBar := nil;
   lReady := TEvent.Create(nil, True, False, '');
   lStop := TEvent.Create(nil, True, False, '');
   lForeground := 0;
@@ -2502,6 +2506,14 @@ begin
     end;
     lStop.Free;
     lReady.Free;
+    if lBar <> nil then
+    begin
+      if lBar.InMenuLoop then
+      begin
+        lBar.CloseMenu;
+      end;
+      lBar.Stop;
+    end;
     TAccessibilityManager.Uninstall;
     lForm.Free;
   end;
@@ -3604,6 +3616,169 @@ begin
     Assert.AreEqual('Type a reference', string(lHelp));
   finally
     lForm.Free;
+  end;
+end;
+
+type
+  TMsaaDisconnectProbeNode = class(TAccessibilityProviderNode)
+  private
+    fDestroyedFlag: PBoolean;
+  public
+    constructor CreateProbe(aDestroyedFlag: PBoolean);
+    destructor Destroy; override;
+  end;
+
+constructor TMsaaDisconnectProbeNode.CreateProbe(aDestroyedFlag: PBoolean);
+begin
+  fDestroyedFlag := aDestroyedFlag;
+  inherited CreateNode([UiaAppendRuntimeId, 999001], 0, nil, nil);
+end;
+
+destructor TMsaaDisconnectProbeNode.Destroy;
+begin
+  if fDestroyedFlag <> nil then
+  begin
+    fDestroyedFlag^ := True;
+  end;
+  inherited Destroy;
+end;
+
+procedure TAccessibilityMsaaTests.ProviderDisconnectReleasesCrossApartmentMsaaStub;
+var
+  lAccessible: IAccessible;
+  lChildDestroyed: Boolean;
+  lChildNode: IAccessibilityProviderNode;
+  lChildAccessible: IAccessible;
+  lChildStream: IStream;
+  lChildStreamPtr: Pointer;
+  lDeadline: UInt64;
+  lMsg: TMsg;
+  lRawChild: IRawElementProviderSimple;
+  lRawRoot: IRawElementProviderSimple;
+  lReleaseRemote: TEvent;
+  lRootDestroyed: Boolean;
+  lRootNode: IAccessibilityProviderNode;
+  lRootStream: IStream;
+  lRootStreamPtr: Pointer;
+  lUnmarshaled: TEvent;
+  lWorker: TThread;
+  lWorkerError: string;
+begin
+  lRootDestroyed := False;
+  lChildDestroyed := False;
+  lRootStreamPtr := nil;
+  lChildStreamPtr := nil;
+  lWorkerError := '';
+  lUnmarshaled := TEvent.Create(nil, True, False, '');
+  lReleaseRemote := TEvent.Create(nil, True, False, '');
+  lWorker := nil;
+  try
+    lRootNode := TMsaaDisconnectProbeNode.CreateProbe(@lRootDestroyed);
+    lChildNode := TMsaaDisconnectProbeNode.CreateProbe(@lChildDestroyed);
+    lRootNode.AddChild(lChildNode);
+    lRawRoot := lRootNode.RawElementProvider;
+    lRawChild := lChildNode.RawElementProvider;
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawRoot);
+    lChildAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
+    lRawRoot := nil;
+    lRawChild := nil;
+    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lAccessible, lRootStream));
+    Assert.AreEqual<HRESULT>(S_OK, CoMarshalInterThreadInterfaceInStream(IID_IAccessible, lChildAccessible,
+      lChildStream));
+    lRootStreamPtr := Pointer(lRootStream);
+    Pointer(lRootStream) := nil;
+    lChildStreamPtr := Pointer(lChildStream);
+    Pointer(lChildStream) := nil;
+    lChildNode := nil;
+    lAccessible := nil;
+    lChildAccessible := nil;
+
+    lWorker := TThread.CreateAnonymousThread(
+      procedure
+      var
+        lRemoteChild: IAccessible;
+        lRemoteRoot: IAccessible;
+        lResult: HRESULT;
+      begin
+        lResult := CoInitializeEx(nil, COINIT_MULTITHREADED);
+        if Failed(lResult) then
+        begin
+          lWorkerError := Format('CoInitializeEx failed: 0x%.8x', [Cardinal(lResult)]);
+          lUnmarshaled.SetEvent;
+          Exit;
+        end;
+        try
+          lResult := CoGetInterfaceAndReleaseStream(IStream(lRootStreamPtr), IID_IAccessible, lRemoteRoot);
+          lRootStreamPtr := nil;
+          if Failed(lResult) then
+          begin
+            lWorkerError := Format('Unmarshal root failed: 0x%.8x', [Cardinal(lResult)]);
+          end else begin
+            lResult := CoGetInterfaceAndReleaseStream(IStream(lChildStreamPtr), IID_IAccessible, lRemoteChild);
+            lChildStreamPtr := nil;
+            if Failed(lResult) then
+            begin
+              lWorkerError := Format('Unmarshal child failed: 0x%.8x', [Cardinal(lResult)]);
+            end;
+          end;
+          lUnmarshaled.SetEvent;
+          lReleaseRemote.WaitFor(5000);
+          lRemoteChild := nil;
+          lRemoteRoot := nil;
+        finally
+          CoUninitialize;
+        end;
+      end);
+    lWorker.FreeOnTerminate := False;
+    lWorker.Start;
+
+    lDeadline := GetTickCount64 + 5000;
+    while (lUnmarshaled.WaitFor(10) = wrTimeout) and (GetTickCount64 < lDeadline) do
+    begin
+      while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+      begin
+        TranslateMessage(lMsg);
+        DispatchMessage(lMsg);
+      end;
+    end;
+    Assert.AreEqual(wrSignaled, lUnmarshaled.WaitFor(0), 'Worker thread timed out unmarshaling MSAA proxies.');
+    Assert.AreEqual('', lWorkerError, 'Worker thread failed to unmarshal cross-apartment MSAA proxies.');
+
+    lRootNode.Disconnect;
+    lRootNode := nil;
+
+    Assert.IsTrue(lChildDestroyed, 'Disconnect must release cross-apartment COM stubs on child MSAA wrappers.');
+    Assert.IsTrue(lRootDestroyed, 'Disconnect must release cross-apartment COM stubs on root MSAA wrappers.');
+  finally
+    lReleaseRemote.SetEvent;
+    if lWorker <> nil then
+    begin
+      lDeadline := GetTickCount64 + 5000;
+      while (WaitForSingleObject(lWorker.Handle, 10) = WAIT_TIMEOUT) and (GetTickCount64 < lDeadline) do
+      begin
+        while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+        begin
+          TranslateMessage(lMsg);
+          DispatchMessage(lMsg);
+        end;
+      end;
+      lWorker.Free;
+    end;
+    if lRootStreamPtr <> nil then
+    begin
+      IStream(lRootStreamPtr)._Release;
+    end;
+    if lChildStreamPtr <> nil then
+    begin
+      IStream(lChildStreamPtr)._Release;
+    end;
+    lReleaseRemote.Free;
+    lUnmarshaled.Free;
+    while PeekMessage(lMsg, 0, 0, 0, PM_REMOVE) do
+    begin
+      TranslateMessage(lMsg);
+      DispatchMessage(lMsg);
+    end;
   end;
 end;
 

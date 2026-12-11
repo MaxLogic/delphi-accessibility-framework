@@ -47,6 +47,12 @@ type
     function ProviderObject: TObject;
   end;
 
+  IAccessibilityProviderMsaaDisconnectInternal = interface
+    ['{7E3D89A4-2F6C-4D5A-9B18-8A4C6E3F10B2}']
+    procedure RegisterMsaaWrapper(aWrapper: TInterfacedObject);
+    procedure UnregisterMsaaWrapper(aWrapper: TInterfacedObject);
+  end;
+
   IAccessibilityProviderHierarchyInternal = interface
     ['{C5218702-CC97-4F05-A319-997E41FA26AC}']
     function ChildIndexOf(const aChild: IAccessibilityProviderNode): Integer;
@@ -102,7 +108,8 @@ type
   end;
 
   TAccessibilityProviderNode = class(TInterfacedObject, IAccessibilityProviderNode,
-    IAccessibilityProviderNodeInternal, IAccessibilityProviderHierarchyInternal, IAccessibilityProviderNativeWindow,
+    IAccessibilityProviderNodeInternal, IAccessibilityProviderMsaaDisconnectInternal,
+    IAccessibilityProviderHierarchyInternal, IAccessibilityProviderNativeWindow,
     IAccessibilityProviderDirectAccess, IAccessibilityProviderGeometryAccess, IAccessibilityProviderSpeechAccess,
     IAccessibilityProviderChildAccess, IRawElementProviderSimple, IRawElementProviderFragment)
   private
@@ -132,6 +139,7 @@ type
     fItemStatusProperty: string;
     fItemTypeProperty: string;
     fMsaaChildrenAreVirtual: Boolean;
+    fMsaaWrappers: TList<TInterfacedObject>;
     fNameProperty: string;
     fNativeWindowOwner: TComponent;
     fOwnerLink: TComponent;
@@ -156,6 +164,7 @@ type
     function CreateRuntimeIdSafeArray: PSafeArray;
     procedure DetachChildrenFromParentDestruction;
     procedure DetachFromParentDestruction;
+    procedure DisconnectMsaaWrappers;
     function EnsureChildren: TList<IAccessibilityProviderNode>;
     procedure FinalizeRemovedChildren(aChildren: TList<IAccessibilityProviderNode>;
       const aRemovalFlags: TArray<Boolean>; aDisconnect: Boolean);
@@ -163,6 +172,8 @@ type
     function FragmentRootNodeCachedOrComputed: TAccessibilityProviderNode;
     procedure MarkDisconnectedRecursive;
     procedure NotifyDisconnectedRecursive(var aFirstException: TObject);
+    procedure RegisterMsaaWrapper(aWrapper: TInterfacedObject);
+    procedure UnregisterMsaaWrapper(aWrapper: TInterfacedObject);
     class procedure RaiseCapturedException(var aException: TObject); static;
     procedure RefreshChildIndexesFrom(aStartIndex: Integer);
     procedure RemoveFallbackProperty(aPropertyId: PROPERTYID);
@@ -663,6 +674,7 @@ destructor TAccessibilityProviderNode.Destroy;
 begin
   ClearHostProviderCache;
   DetachChildrenFromParentDestruction;
+  fMsaaWrappers.Free;
   fOwnerLink.Free;
   fProperties.Free;
   fChildren.Free;
@@ -1724,6 +1736,33 @@ begin
   end;
 end;
 
+procedure TAccessibilityProviderNode.DisconnectMsaaWrappers;
+var
+  i: Integer;
+  lWrappers: TArray<IUnknown>;
+begin
+  if (fMsaaWrappers = nil) or (fMsaaWrappers.Count = 0) then
+  begin
+    FreeAndNil(fMsaaWrappers);
+    Exit;
+  end;
+
+  SetLength(lWrappers, fMsaaWrappers.Count);
+  for i := 0 to Pred(fMsaaWrappers.Count) do
+  begin
+    lWrappers[i] := fMsaaWrappers[i];
+  end;
+  FreeAndNil(fMsaaWrappers);
+
+  for i := Low(lWrappers) to High(lWrappers) do
+  begin
+    if lWrappers[i] <> nil then
+    begin
+      CoDisconnectObject(lWrappers[i], 0);
+    end;
+  end;
+end;
+
 procedure TAccessibilityProviderNode.NotifyDisconnectedRecursive(var aFirstException: TObject);
 var
   lChild: IAccessibilityProviderNode;
@@ -1735,6 +1774,8 @@ begin
       FromNode(lChild).NotifyDisconnectedRecursive(aFirstException);
     end;
   end;
+
+  DisconnectMsaaWrappers;
 
   if not fDisconnectNotificationPending then
   begin
@@ -1749,6 +1790,35 @@ begin
     begin
       aFirstException := AcquireExceptionObject;
     end;
+  end;
+end;
+
+procedure TAccessibilityProviderNode.RegisterMsaaWrapper(aWrapper: TInterfacedObject);
+begin
+  if (aWrapper = nil) or fDisconnected then
+  begin
+    Exit;
+  end;
+  if fMsaaWrappers = nil then
+  begin
+    fMsaaWrappers := TList<TInterfacedObject>.Create;
+  end;
+  if fMsaaWrappers.IndexOf(aWrapper) < 0 then
+  begin
+    fMsaaWrappers.Add(aWrapper);
+  end;
+end;
+
+procedure TAccessibilityProviderNode.UnregisterMsaaWrapper(aWrapper: TInterfacedObject);
+begin
+  if (aWrapper = nil) or (fMsaaWrappers = nil) then
+  begin
+    Exit;
+  end;
+  fMsaaWrappers.Remove(aWrapper);
+  if fMsaaWrappers.Count = 0 then
+  begin
+    FreeAndNil(fMsaaWrappers);
   end;
 end;
 

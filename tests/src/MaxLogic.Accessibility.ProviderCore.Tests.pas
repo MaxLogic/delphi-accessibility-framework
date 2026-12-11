@@ -56,6 +56,9 @@ type
     [Test]
     procedure DisconnectedProvidersReturnElementUnavailable;
     [Test]
+    [Category('A11Y242')]
+    procedure DisconnectAllowsUiaDisconnectQueriesThenReturnsUnavailable;
+    [Test]
     [Category('ProviderThreading')]
     procedure PublishedHostProviderLookupDoesNotReenterWmGetObject;
     [Test]
@@ -764,6 +767,66 @@ begin
     UIA_Invoke_InvokedEventId, lApi));
   Assert.AreEqual(1, lApi.EventCalls);
   Assert.AreEqual(UIA_Invoke_InvokedEventId, lApi.LastEventId);
+end;
+
+type
+  TDisconnectQueryProbeApi = class(TTestUiaApi, IAccessibilityUiaApi)
+  public
+    OptionsHrDuringDisconnect: HRESULT;
+    RuntimeIdHrDuringDisconnect: HRESULT;
+    FragmentRootHrDuringDisconnect: HRESULT;
+    function DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT; reintroduce;
+  end;
+
+function TDisconnectQueryProbeApi.DisconnectProvider(const aProvider: IRawElementProviderSimple): HRESULT;
+var
+  lFragment: IRawElementProviderFragment;
+  lOptions: ProviderOptions;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRuntimeId: PSafeArray;
+begin
+  OptionsHrDuringDisconnect := aProvider.Get_ProviderOptions(lOptions);
+  if Supports(aProvider, IRawElementProviderFragment, lFragment) then
+  begin
+    lRuntimeId := nil;
+    RuntimeIdHrDuringDisconnect := lFragment.GetRuntimeId(lRuntimeId);
+    if lRuntimeId <> nil then
+    begin
+      SafeArrayDestroy(lRuntimeId);
+    end;
+    FragmentRootHrDuringDisconnect := lFragment.Get_FragmentRoot(lRoot);
+    lRoot := nil;
+  end;
+  Result := inherited DisconnectProvider(aProvider);
+end;
+
+procedure TProviderCoreTests.DisconnectAllowsUiaDisconnectQueriesThenReturnsUnavailable;
+var
+  lApi: IAccessibilityUiaApi;
+  lFragment: IRawElementProviderFragment;
+  lOptions: ProviderOptions;
+  lProbe: TDisconnectQueryProbeApi;
+  lProvider: IAccessibilityProviderNode;
+  lRoot: IRawElementProviderFragmentRoot;
+  lRuntimeId: PSafeArray;
+begin
+  lProbe := TDisconnectQueryProbeApi.Create;
+  lApi := lProbe;
+  lProvider := TAccessibilityProviderFactory.CreateRoot([777], 0, lApi, nil);
+  lProvider.Disconnect;
+
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.OptionsHrDuringDisconnect,
+    'Get_ProviderOptions must succeed while UIA disconnects the provider.');
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.RuntimeIdHrDuringDisconnect,
+    'GetRuntimeId must succeed while UIA disconnects the provider.');
+  Assert.AreEqual<HRESULT>(S_OK, lProbe.FragmentRootHrDuringDisconnect,
+    'Get_FragmentRoot must succeed while UIA disconnects the provider.');
+
+  Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lProvider.RawElementProvider.Get_ProviderOptions(lOptions));
+  lFragment := lProvider.FragmentProvider;
+  lRuntimeId := nil;
+  Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lFragment.GetRuntimeId(lRuntimeId));
+  Assert.AreEqual<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE, lFragment.Get_FragmentRoot(lRoot));
 end;
 
 procedure TProviderCoreTests.DisconnectedProvidersReturnElementUnavailable;

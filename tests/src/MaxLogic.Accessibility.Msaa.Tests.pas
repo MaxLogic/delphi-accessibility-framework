@@ -168,6 +168,12 @@ type
     [Test]
     [Category('Msaa,A11Y242')]
     procedure ProviderDisconnectReleasesCrossApartmentMsaaStub;
+    [Test]
+    [Category('Msaa,A11Y242')]
+    procedure ProviderDisconnectDetachesInApartmentMsaaWrapper;
+    [Test]
+    [Category('Msaa,A11Y242')]
+    procedure DetachFromParentWithoutDisconnectDetachesMsaaWrapper;
   end;
 
 implementation
@@ -3629,6 +3635,7 @@ type
   public
     constructor CreateProbe(aDestroyedFlag: PBoolean);
     destructor Destroy; override;
+    procedure RemoveChildWithoutDisconnect(const aChild: IAccessibilityProviderNode);
   end;
 
 constructor TMsaaDisconnectProbeNode.CreateProbe(aDestroyedFlag: PBoolean);
@@ -3644,6 +3651,11 @@ begin
     fDestroyedFlag^ := True;
   end;
   inherited Destroy;
+end;
+
+procedure TMsaaDisconnectProbeNode.RemoveChildWithoutDisconnect(const aChild: IAccessibilityProviderNode);
+begin
+  RemoveChildNode(aChild, False);
 end;
 
 procedure TAccessibilityMsaaTests.ProviderDisconnectReleasesCrossApartmentMsaaStub;
@@ -3853,6 +3865,78 @@ begin
       DispatchMessage(lMsg);
     end;
   end;
+end;
+
+procedure TAccessibilityMsaaTests.ProviderDisconnectDetachesInApartmentMsaaWrapper;
+var
+  lChildAccessible: IAccessible;
+  lChildCount: Integer;
+  lChildDestroyed: Boolean;
+  lChildNode: IAccessibilityProviderNode;
+  lRawChild: IRawElementProviderSimple;
+  lRawRoot: IRawElementProviderSimple;
+  lRootAccessible: IAccessible;
+  lRootDestroyed: Boolean;
+  lRootNode: IAccessibilityProviderNode;
+begin
+  lRootDestroyed := False;
+  lChildDestroyed := False;
+  lRootNode := TMsaaDisconnectProbeNode.CreateProbe(@lRootDestroyed);
+  lChildNode := TMsaaDisconnectProbeNode.CreateProbe(@lChildDestroyed);
+  lRootNode.AddChild(lChildNode);
+  lRawRoot := lRootNode.RawElementProvider;
+  lRawChild := lChildNode.RawElementProvider;
+  lRootAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawRoot);
+  lChildAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
+  lRawRoot := nil;
+  lRawChild := nil;
+  lChildNode := nil;
+
+  lRootNode.Disconnect;
+  lRootNode := nil;
+  Assert.IsTrue(lRootDestroyed,
+    'Disconnecting a root must detach its in-apartment MSAA wrapper and release the root node.');
+  Assert.IsTrue(lChildDestroyed,
+    'Disconnecting a root must detach descendant in-apartment MSAA wrappers and release child nodes.');
+  Assert.AreEqual<HRESULT>(S_OK, lRootAccessible.Get_accChildCount(lChildCount));
+  Assert.AreEqual(0, lChildCount);
+  Assert.AreEqual<HRESULT>(S_OK, lChildAccessible.Get_accChildCount(lChildCount));
+  Assert.AreEqual(0, lChildCount);
+  lChildAccessible := nil;
+  lRootAccessible := nil;
+end;
+
+procedure TAccessibilityMsaaTests.DetachFromParentWithoutDisconnectDetachesMsaaWrapper;
+var
+  lChildAccessible: IAccessible;
+  lChildCount: Integer;
+  lChildDestroyed: Boolean;
+  lChildNode: IAccessibilityProviderNode;
+  lRawChild: IRawElementProviderSimple;
+  lRootDestroyed: Boolean;
+  lRootNode: IAccessibilityProviderNode;
+  lRootObject: TMsaaDisconnectProbeNode;
+begin
+  lRootDestroyed := False;
+  lChildDestroyed := False;
+  lRootObject := TMsaaDisconnectProbeNode.CreateProbe(@lRootDestroyed);
+  lRootNode := lRootObject;
+  lChildNode := TMsaaDisconnectProbeNode.CreateProbe(@lChildDestroyed);
+  lRootNode.AddChild(lChildNode);
+  lRawChild := lChildNode.RawElementProvider;
+  lChildAccessible := TAccessibilityMsaaBridge.CreateAccessible(lRawChild);
+  lRawChild := nil;
+
+  lRootObject.RemoveChildWithoutDisconnect(lChildNode);
+  lChildNode := nil;
+  Assert.IsTrue(lChildDestroyed,
+    'Removing a child without UIA disconnect must still detach its MSAA wrapper and release the node.');
+  Assert.AreEqual<HRESULT>(S_OK, lChildAccessible.Get_accChildCount(lChildCount));
+  Assert.AreEqual(0, lChildCount);
+  lChildAccessible := nil;
+  lRootNode.Disconnect;
+  lRootNode := nil;
+  Assert.IsTrue(lRootDestroyed);
 end;
 
 initialization

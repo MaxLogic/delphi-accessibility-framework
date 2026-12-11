@@ -102,7 +102,8 @@ type
     function Detach(aHwnd: HWND): HResult;
   end;
 
-  TAccessibilityMsaaProvider = class(TInterfacedObject, IDispatch, IAccessible)
+  TAccessibilityMsaaProvider = class(TInterfacedObject, IDispatch, IAccessible,
+    IAccessibilityMsaaWrapperDetachInternal)
   private
     fChildAccess: IAccessibilityProviderChildAccess;
     fDirectAccess: IAccessibilityProviderDirectAccess;
@@ -137,6 +138,7 @@ type
   public
     constructor Create(const aProvider: IRawElementProviderSimple);
     destructor Destroy; override;
+    procedure DetachFromDisconnectedProvider;
     function Get_accParent(out ppdispParent: IDispatch): HResult; stdcall;
     function Get_accChildCount(out pcountChildren: Integer): HResult; stdcall;
     function Get_accChild(varChild: OleVariant; out ppdispChild: IDispatch): HResult; stdcall;
@@ -654,6 +656,15 @@ begin
     lDisconnect.UnregisterMsaaWrapper(Self);
   end;
   inherited Destroy;
+end;
+
+procedure TAccessibilityMsaaProvider.DetachFromDisconnectedProvider;
+begin
+  fChildAccess := nil;
+  fDirectAccess := nil;
+  fGeometryAccess := nil;
+  fRootAccess := nil;
+  fProvider := nil;
 end;
 
 function TAccessibilityMsaaProvider.ActionBar: TCustomActionBar;

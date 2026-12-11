@@ -37,7 +37,7 @@ type
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.SyncObjs, System.SysUtils,
+  System.Classes, System.Diagnostics, System.Math, System.SyncObjs, System.SysUtils,
   Winapi.Windows,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Diagnostics;
 
@@ -57,7 +57,7 @@ type
   TPipeReadResult = (rrDisconnected, rrRequest, rrTooLarge);
 
   TPipeReadBuffer = record
-    Bytes: array[0..511] of Byte;
+    Bytes: array[0..8191] of Byte;
     Count: DWORD;
     Offset: DWORD;
   end;
@@ -67,8 +67,11 @@ type
     fIoEvent: TEvent;
     fPipe: THandle;
     fPipeName: string;
+    fReadBuffer: TPipeReadBuffer;
+    fRequestBytes: TBytes;
     fResumed: Boolean;
     fStopEvent: TEvent;
+    fWriteBytes: TBytes;
     function CompletePendingIo(aPipe: THandle; var aOverlapped: TOverlapped; out aTransferred: DWORD;
       aTimeoutMs: DWORD): Boolean;
     function ConnectClient(aPipe: THandle): Boolean;
@@ -174,6 +177,162 @@ begin
   if (aElapsedMs >= 0) and (aElapsedMs < cConnectedIoDeadlineMs) then
   begin
     Result := cConnectedIoDeadlineMs - aElapsedMs;
+  end;
+end;
+
+function TryDecodeAsciiSlice(aPtr: PByte; aLen: Integer; out aText: string): Boolean;
+var
+  lDst: PWord;
+  lEnd: PByte;
+  lSrc: PByte;
+  lWord64: UInt64;
+begin
+  if aLen <= 0 then
+  begin
+    aText := '';
+    Exit(True);
+  end;
+
+  lSrc := aPtr;
+  lEnd := aPtr + aLen;
+  while (lEnd - lSrc) >= 8 do
+  begin
+    if (PUInt64(lSrc)^ and $8080808080808080) <> 0 then
+    begin
+      Exit(False);
+    end;
+    Inc(lSrc, 8);
+  end;
+  while lSrc < lEnd do
+  begin
+    if lSrc^ >= $80 then
+    begin
+      Exit(False);
+    end;
+    Inc(lSrc);
+  end;
+
+  SetLength(aText, aLen);
+  lSrc := aPtr;
+  lDst := PWord(Pointer(aText));
+  while (lEnd - lSrc) >= 8 do
+  begin
+    lWord64 := PUInt64(lSrc)^;
+    lDst^ := Word(lWord64 and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 8) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 16) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 24) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 32) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 40) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 48) and $FF);
+    Inc(lDst);
+    lDst^ := Word((lWord64 shr 56) and $FF);
+    Inc(lDst);
+    Inc(lSrc, 8);
+  end;
+  while lSrc < lEnd do
+  begin
+    lDst^ := lSrc^;
+    Inc(lDst);
+    Inc(lSrc);
+  end;
+  Result := True;
+end;
+
+function DecodeUtf8Slice(aPtr: PByte; aLen: Integer): string;
+var
+  lTemp: TBytes;
+begin
+  if TryDecodeAsciiSlice(aPtr, aLen, Result) then
+  begin
+    Exit;
+  end;
+  SetLength(lTemp, aLen);
+  Move(aPtr^, lTemp[0], aLen);
+  Result := TEncoding.UTF8.GetString(lTemp, 0, aLen);
+end;
+
+procedure EncodeUtf8LineToBuffer(const aResponse: string; var aBytes: TBytes; out aByteCount: Integer);
+const
+  cMaxRetainedBufferBytes = 262144;
+var
+  lSrc: PChar;
+  lEnd: PChar;
+  lDst: PByte;
+  lCharCount: Integer;
+  lRequired: Integer;
+  lTailBytes: Integer;
+  lWord64: UInt64;
+begin
+  lCharCount := Length(aResponse);
+  if lCharCount = 0 then
+  begin
+    if Length(aBytes) < 1 then
+    begin
+      SetLength(aBytes, 16);
+    end;
+    aBytes[0] := 10;
+    aByteCount := 1;
+    Exit;
+  end;
+
+  lRequired := lCharCount + 1;
+  if Length(aBytes) < lRequired then
+  begin
+    SetLength(aBytes, Max(lRequired, 1024));
+  end;
+
+  lSrc := PChar(aResponse);
+  lEnd := lSrc + lCharCount;
+  lDst := @aBytes[0];
+  while (lEnd - lSrc) >= 4 do
+  begin
+    lWord64 := PUInt64(lSrc)^;
+    if (lWord64 and $FF80FF80FF80FF80) <> 0 then
+    begin
+      Break;
+    end;
+    lDst^ := Byte(lWord64 and $FF); //PALOFF STWA6 intentional low-byte SWAR extraction
+    Inc(lDst);
+    lDst^ := Byte((lWord64 shr 16) and $FF);
+    Inc(lDst);
+    lDst^ := Byte((lWord64 shr 32) and $FF);
+    Inc(lDst);
+    lDst^ := Byte((lWord64 shr 48) and $FF);
+    Inc(lDst);
+    Inc(lSrc, 4);
+  end;
+  while (lSrc < lEnd) and (Ord(lSrc^) < $80) do
+  begin
+    lDst^ := Byte(Ord(lSrc^));
+    Inc(lDst);
+    Inc(lSrc);
+  end;
+
+  if lSrc = lEnd then
+  begin
+    lDst^ := 10;
+    aByteCount := lCharCount + 1;
+  end else begin
+    lTailBytes := TEncoding.UTF8.GetByteCount(aResponse);
+    if Length(aBytes) < (lTailBytes + 1) then
+    begin
+      SetLength(aBytes, lTailBytes + 1);
+    end;
+    lTailBytes := TEncoding.UTF8.GetBytes(aResponse, 1, lCharCount, aBytes, 0);
+    aBytes[lTailBytes] := 10;
+    aByteCount := lTailBytes + 1;
+  end;
+
+  if (Length(aBytes) > cMaxRetainedBufferBytes) and (aByteCount <= cMaxRetainedBufferBytes) then
+  begin
+    SetLength(aBytes, cMaxRetainedBufferBytes);
   end;
 end;
 
@@ -463,18 +622,18 @@ end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.AwaitRejectedClientClose(aPipe: THandle);
 var
-  lBuffer: TPipeReadBuffer;
   lTimeoutMs: DWORD;
   lStopwatch: TStopwatch;
 begin
   // DisconnectNamedPipe discards unread output. Let the client read the error and close its handle.
   // Drain the remaining input without buffering it, using one deadline for a client that stays open.
-  lBuffer := Default(TPipeReadBuffer);
+  fReadBuffer.Count := 0;
+  fReadBuffer.Offset := 0;
   lStopwatch := TStopwatch.StartNew;
   while not Terminated do
   begin
     lTimeoutMs := RemainingConnectedIoTime(lStopwatch.ElapsedMilliseconds);
-    if (lTimeoutMs = 0) or not ReadChunk(aPipe, lBuffer, lTimeoutMs) then
+    if (lTimeoutMs = 0) or not ReadChunk(aPipe, fReadBuffer, lTimeoutMs) then
     begin
       Exit;
     end;
@@ -483,15 +642,14 @@ end;
 
 procedure TAccessibilityAgentBridgePipeServerThread.HandleClient(aPipe: THandle);
 var
-  lBuffer: TPipeReadBuffer;
   lRequest: string;
   lResponse: string;
 begin
-  lBuffer.Count := 0;
-  lBuffer.Offset := 0;
+  fReadBuffer.Count := 0;
+  fReadBuffer.Offset := 0;
   while not Terminated do
   begin
-    case ReadRequest(aPipe, lBuffer, lRequest) of
+    case ReadRequest(aPipe, fReadBuffer, lRequest) of
       rrDisconnected:
         Exit;
       rrTooLarge:
@@ -568,19 +726,47 @@ end;
 function TAccessibilityAgentBridgePipeServerThread.ReadRequest(aPipe: THandle; var aBuffer: TPipeReadBuffer;
   out aRequest: string): TPipeReadResult;
 var
-  lByte: Byte;
   lByteCount: Integer;
-  lBytes: TBytes;
   lCapacity: Integer;
-  lTimeoutMs: DWORD;
+  lChunkEnd: PByte;
+  lChunkStart: PByte;
+  lHasCr: Boolean;
   lLength: Integer;
   lMetricsEnabled: Boolean;
+  lPtr: PByte;
   lResizeCount: Integer;
+  lRunStart: PByte;
+  lSpanLen: Integer;
   lStopwatch: TStopwatch;
+  lTimeoutMs: DWORD;
+
+  procedure AppendSpan(aSrc: PByte; aCount: Integer);
+  begin
+    if aCount <= 0 then
+    begin
+      Exit;
+    end;
+    if (lLength + aCount) > lCapacity then
+    begin
+      if lCapacity = 0 then
+      begin
+        lCapacity := cRequestReadInitialCapacity;
+      end;
+      while lCapacity < (lLength + aCount) do
+      begin
+        lCapacity := lCapacity * 2;
+      end;
+      SetLength(fRequestBytes, lCapacity);
+      Inc(lResizeCount);
+    end;
+    Move(aSrc^, fRequestBytes[lLength], aCount);
+    Inc(lLength, aCount);
+  end;
+
 begin
   aRequest := '';
   lByteCount := 0;
-  lCapacity := 0;
+  lCapacity := Length(fRequestBytes);
   lLength := 0;
   lResizeCount := 0;
   lMetricsEnabled := TAccessibilityDiagnostics.AgentBridgePipeMetricsEnabled;
@@ -600,40 +786,63 @@ begin
       end;
     end;
 
-    lByte := aBuffer.Bytes[aBuffer.Offset];
-    Inc(aBuffer.Offset);
-    if lByte = 10 then
+    lChunkStart := PByte(@aBuffer.Bytes[0]) + aBuffer.Offset;
+    lChunkEnd := PByte(@aBuffer.Bytes[0]) + aBuffer.Count;
+    lPtr := lChunkStart;
+    lRunStart := lChunkStart;
+    lHasCr := False;
+
+    while lPtr < lChunkEnd do
     begin
-      aRequest := TEncoding.UTF8.GetString(lBytes, 0, lLength);
-      if lMetricsEnabled then
+      if lPtr^ = 10 then
       begin
-        TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount, lStopwatch.ElapsedTicks);
+        lSpanLen := lPtr - lRunStart;
+        if (lLength = 0) and not lHasCr then
+        begin
+          aBuffer.Offset := DWORD((lPtr - PByte(@aBuffer.Bytes[0])) + 1);
+          aRequest := DecodeUtf8Slice(lChunkStart, lSpanLen);
+          if lMetricsEnabled then
+          begin
+            TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount,
+              lStopwatch.ElapsedTicks);
+          end;
+          Exit(rrRequest);
+        end;
+        AppendSpan(lRunStart, lSpanLen);
+        aBuffer.Offset := DWORD((lPtr - PByte(@aBuffer.Bytes[0])) + 1);
+        if lLength = 0 then
+        begin
+          aRequest := '';
+        end else begin
+          aRequest := DecodeUtf8Slice(@fRequestBytes[0], lLength);
+        end;
+        if lMetricsEnabled then
+        begin
+          TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount, lStopwatch.ElapsedTicks);
+        end;
+        Exit(rrRequest);
       end;
-      Exit(rrRequest);
+
+      if lByteCount = cMaximumRequestBytes then
+      begin
+        aBuffer.Offset := DWORD((lPtr - PByte(@aBuffer.Bytes[0])) + 1);
+        Exit(rrTooLarge);
+      end;
+      Inc(lByteCount);
+
+      if lPtr^ = 13 then
+      begin
+        lHasCr := True;
+        AppendSpan(lRunStart, lPtr - lRunStart);
+        Inc(lPtr);
+        lRunStart := lPtr;
+      end else begin
+        Inc(lPtr);
+      end;
     end;
 
-    if lByteCount = cMaximumRequestBytes then
-    begin
-      Exit(rrTooLarge);
-    end;
-    Inc(lByteCount);
-    if lByte = 13 then
-    begin
-      Continue;
-    end;
-    if lLength >= lCapacity then
-    begin
-      if lCapacity = 0 then
-      begin
-        lCapacity := cRequestReadInitialCapacity;
-      end else begin
-        lCapacity := lCapacity * 2;
-      end;
-      SetLength(lBytes, lCapacity);
-      Inc(lResizeCount);
-    end;
-    lBytes[lLength] := lByte;
-    Inc(lLength);
+    AppendSpan(lRunStart, lChunkEnd - lRunStart);
+    aBuffer.Offset := aBuffer.Count;
   end;
   Result := rrDisconnected;
 end;
@@ -646,17 +855,17 @@ end;
 
 function TAccessibilityAgentBridgePipeServerThread.WriteResponse(aPipe: THandle; const aResponse: string): Boolean;
 var
-  lBytes: TBytes;
+  lByteCount: Integer;
   lBytesWritten: DWORD;
   lError: DWORD;
   lOverlapped: TOverlapped;
 begin
-  lBytes := TEncoding.UTF8.GetBytes(aResponse + #10);
+  EncodeUtf8LineToBuffer(aResponse, fWriteBytes, lByteCount);
 {$IFDEF DEBUG}
   NotifyTestHook(ptBeforeWrite);
 {$ENDIF}
   PrepareOverlapped(lOverlapped);
-  if not WriteFile(aPipe, lBytes[0], DWORD(Length(lBytes)), lBytesWritten, @lOverlapped) then
+  if not WriteFile(aPipe, fWriteBytes[0], DWORD(lByteCount), lBytesWritten, @lOverlapped) then
   begin
 {$IFDEF DEBUG}
     if GetLastError = ERROR_IO_PENDING then
@@ -676,7 +885,7 @@ begin
       RaiseLastOSError(lError);
     end;
   end;
-  Result := lBytesWritten = DWORD(Length(lBytes));
+  Result := lBytesWritten = DWORD(lByteCount);
 end;
 
 class function TAccessibilityAgentBridgePipeServer.DefaultPipeName: string;

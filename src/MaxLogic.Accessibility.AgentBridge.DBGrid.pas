@@ -16,7 +16,7 @@ type
 implementation
 
 uses
-  System.Classes, System.Generics.Collections, System.SysUtils,
+  System.Classes, System.SysUtils,
   MaxLogic.Accessibility.AgentBridge, MaxLogic.Accessibility.Scanner;
 
 type
@@ -25,44 +25,63 @@ type
 var
   gFieldMaskPolicy: TDBGridFieldMaskPolicy;
 
-function SanitizeTabField(const aText: string): string;
+procedure AppendSanitizedTabField(aBuilder: TStringBuilder; const aText: string);
+var
+  lChar: PChar;
+  lEnd: PChar;
+  lRunStart: PChar;
 begin
-  Result := StringReplace(aText, #13#10, ' ', [rfReplaceAll]);
-  Result := StringReplace(Result, #13, ' ', [rfReplaceAll]);
-  Result := StringReplace(Result, #10, ' ', [rfReplaceAll]);
-  Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+  if aText = '' then
+  begin
+    Exit;
+  end;
+
+  lChar := PChar(aText);
+  lEnd := lChar + Length(aText);
+  lRunStart := lChar;
+  while lChar < lEnd do
+  begin
+    if (lChar^ = #13) or (lChar^ = #10) or (lChar^ = #9) then
+    begin
+      if lChar > lRunStart then
+      begin
+        aBuilder.Append(lRunStart, 0, lChar - lRunStart);
+      end;
+      aBuilder.Append(' ');
+      if (lChar^ = #13) and ((lChar + 1) < lEnd) and ((lChar + 1)^ = #10) then
+      begin
+        Inc(lChar);
+      end;
+      Inc(lChar);
+      lRunStart := lChar;
+    end else begin
+      Inc(lChar);
+    end;
+  end;
+  if lChar > lRunStart then
+  begin
+    aBuilder.Append(lRunStart, 0, lChar - lRunStart);
+  end;
 end;
 
-function JoinTabFields(const aFields: TArray<string>): string;
+procedure AppendTabRow(aBuilder: TStringBuilder; const aFields: TArray<string>);
 var
   i: Integer;
-  lBuilder: TStringBuilder;
 begin
-  if Length(aFields) = 0 then
+  for i := 0 to High(aFields) do
   begin
-    Exit('');
-  end;
-
-  lBuilder := TStringBuilder.Create;
-  try
-    for i := 0 to High(aFields) do
+    if i > 0 then
     begin
-      if i > 0 then
-      begin
-        lBuilder.Append(#9);
-      end;
-      lBuilder.Append(SanitizeTabField(aFields[i]));
+      aBuilder.Append(#9);
     end;
-    Result := lBuilder.ToString;
-  finally
-    lBuilder.Free;
+    AppendSanitizedTabField(aBuilder, aFields[i]);
   end;
 end;
 
-function IsProtectedDBGridField(aGrid: TCustomDBGrid; aColumn: TColumn; aField: TField): Boolean;
+function IsProtectedDBGridField(aGrid: TCustomDBGrid; aGridMasked: Boolean; aColumn: TColumn;
+  aField: TField): Boolean;
 begin
-  Result := False;
-  if TAccessibilityEditProtection.IsMasked(aGrid) then
+  if aGridMasked then
   begin
     Exit(True);
   end;
@@ -72,10 +91,7 @@ begin
     Exit(True);
   end;
 
-  if Assigned(gFieldMaskPolicy) and gFieldMaskPolicy(aGrid, aColumn, aField) then
-  begin
-    Exit(True);
-  end;
+  Result := Assigned(gFieldMaskPolicy) and gFieldMaskPolicy(aGrid, aColumn, aField);
 end;
 
 function ReadDBGridSnapshot(aControl: TObject; aIncludeMaskedText: Boolean;
@@ -87,135 +103,140 @@ var
   lBuilder: TStringBuilder;
   lCellText: string;
   lCol: TColumn;
+  lColCount: Integer;
   lDataLink: TGridDataLink;
   lDataSet: TDataSet;
   lField: TField;
+  lFields: TArray<TField>;
   lGrid: TCustomDBGrid;
   lGridAccess: TDBGridBridgeAccess;
+  lGridMasked: Boolean;
   lMaskedCols: TArray<Boolean>;
   lOldActive: Integer;
   lRow: Integer;
   lRowCount: Integer;
   lTitle: string;
-  lVisibleCols: TList<TColumn>;
+  lVisibleCols: TArray<TColumn>;
 begin
   Result := False;
-  aSnapshot := Default(TAgentBridgeGridSnapshot);
   if not (aControl is TCustomDBGrid) then
   begin
+    aSnapshot := Default(TAgentBridgeGridSnapshot);
     Exit;
   end;
 
+  aSnapshot := Default(TAgentBridgeGridSnapshot);
   lGrid := TCustomDBGrid(aControl);
   lGridAccess := TDBGridBridgeAccess(lGrid);
   aSnapshot.CurrentRow := -1;
   lAllowMasked := TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText);
+  lGridMasked := TAccessibilityEditProtection.IsMasked(lGrid);
 
-  lVisibleCols := TList<TColumn>.Create;
-  try
-    for i := 0 to Pred(lGridAccess.Columns.Count) do
+  lColCount := 0;
+  SetLength(lVisibleCols, lGridAccess.Columns.Count);
+  for i := 0 to Pred(lGridAccess.Columns.Count) do
+  begin
+    lCol := lGridAccess.Columns[i];
+    if lCol.Visible then
     begin
-      lCol := lGridAccess.Columns[i];
-      if lCol.Visible then
-      begin
-        lVisibleCols.Add(lCol);
-      end;
+      lVisibleCols[lColCount] := lCol;
+      Inc(lColCount);
     end;
-
-    SetLength(aSnapshot.Columns, lVisibleCols.Count);
-    SetLength(lMaskedCols, lVisibleCols.Count);
-    for c := 0 to Pred(lVisibleCols.Count) do
-    begin
-      lCol := lVisibleCols[c];
-      lTitle := lCol.Title.Caption;
-      if (lTitle = '') and (lCol.Field <> nil) then
-      begin
-        lTitle := lCol.Field.DisplayLabel;
-      end;
-      if lTitle = '' then
-      begin
-        lTitle := lCol.FieldName;
-      end;
-      aSnapshot.Columns[c] := lTitle;
-      lMaskedCols[c] := IsProtectedDBGridField(lGrid, lCol, lCol.Field);
-      if lMaskedCols[c] then
-      begin
-        aSnapshot.HasMaskedCells := True;
-      end;
-    end;
-
-    lDataLink := lGridAccess.DataLink;
-    if (lDataLink <> nil) and lDataLink.Active then
-    begin
-      lDataSet := lDataLink.DataSet;
-      if (lDataSet <> nil) and lDataSet.Active then
-      begin
-        lRowCount := lDataLink.RecordCount;
-        if lRowCount > lDataLink.BufferCount then
-        begin
-          lRowCount := lDataLink.BufferCount;
-        end;
-        if lRowCount > 0 then
-        begin
-          lOldActive := lDataLink.ActiveRecord;
-          if (lOldActive >= 0) and (lOldActive < lRowCount) then
-          begin
-            aSnapshot.CurrentRow := lOldActive;
-          end;
-
-          SetLength(aSnapshot.Rows, lRowCount);
-          try
-            for lRow := 0 to Pred(lRowCount) do
-            begin
-              lDataLink.ActiveRecord := lRow;
-              SetLength(aSnapshot.Rows[lRow], lVisibleCols.Count);
-              for c := 0 to Pred(lVisibleCols.Count) do
-              begin
-                lCol := lVisibleCols[c];
-                lField := lCol.Field;
-                if lField <> nil then
-                begin
-                  lCellText := lField.DisplayText;
-                end else begin
-                  lCellText := '';
-                end;
-
-                if lMaskedCols[c] and (not lAllowMasked) then
-                begin
-                  lCellText := TAccessibilityEditProtection.ProtectText(lGrid, lCellText, True, False);
-                end;
-                aSnapshot.Rows[lRow][c] := lCellText;
-              end;
-            end;
-          finally
-            lDataLink.ActiveRecord := lOldActive;
-          end;
-        end;
-      end;
-    end;
-
-    if Length(aSnapshot.Rows) > 0 then
-    begin
-      lBuilder := TStringBuilder.Create;
-      try
-        lBuilder.Append(JoinTabFields(aSnapshot.Columns));
-        for lRow := 0 to High(aSnapshot.Rows) do
-        begin
-          lBuilder.Append(#10);
-          lBuilder.Append(JoinTabFields(aSnapshot.Rows[lRow]));
-        end;
-        aSnapshot.TabText := lBuilder.ToString;
-      finally
-        lBuilder.Free;
-      end;
-    end else begin
-      aSnapshot.TabText := '';
-    end;
-
-    Result := True;
-  finally
-    lVisibleCols.Free;
   end;
+
+  SetLength(aSnapshot.Columns, lColCount);
+  SetLength(lFields, lColCount);
+  SetLength(lMaskedCols, lColCount);
+  for c := 0 to Pred(lColCount) do
+  begin
+    lCol := lVisibleCols[c];
+    lField := lCol.Field;
+    lFields[c] := lField;
+    lTitle := lCol.Title.Caption;
+    if (lTitle = '') and (lField <> nil) then
+    begin
+      lTitle := lField.DisplayLabel;
+    end;
+    if lTitle = '' then
+    begin
+      lTitle := lCol.FieldName;
+    end;
+    aSnapshot.Columns[c] := lTitle;
+    lMaskedCols[c] := IsProtectedDBGridField(lGrid, lGridMasked, lCol, lField);
+    if lMaskedCols[c] then
+    begin
+      aSnapshot.HasMaskedCells := True;
+    end;
+  end;
+
+  lDataLink := lGridAccess.DataLink;
+  if (lDataLink <> nil) and lDataLink.Active then
+  begin
+    lDataSet := lDataLink.DataSet;
+    if (lDataSet <> nil) and lDataSet.Active then
+    begin
+      lRowCount := lDataLink.RecordCount;
+      if lRowCount > lDataLink.BufferCount then
+      begin
+        lRowCount := lDataLink.BufferCount;
+      end;
+      if lRowCount > 0 then
+      begin
+        lOldActive := lDataLink.ActiveRecord;
+        if (lOldActive >= 0) and (lOldActive < lRowCount) then
+        begin
+          aSnapshot.CurrentRow := lOldActive;
+        end;
+
+        SetLength(aSnapshot.Rows, lRowCount);
+        try
+          for lRow := 0 to Pred(lRowCount) do
+          begin
+            lDataLink.ActiveRecord := lRow;
+            SetLength(aSnapshot.Rows[lRow], lColCount);
+            for c := 0 to Pred(lColCount) do
+            begin
+              lField := lFields[c];
+              if lField <> nil then
+              begin
+                lCellText := lField.DisplayText;
+              end else begin
+                lCellText := '';
+              end;
+
+              if lMaskedCols[c] and not lAllowMasked then
+              begin
+                lCellText := TAccessibilityEditProtection.ProtectText(lGrid, lCellText, True, False);
+              end;
+              aSnapshot.Rows[lRow][c] := lCellText;
+            end;
+          end;
+        finally
+          lDataLink.ActiveRecord := lOldActive;
+        end;
+      end;
+    end;
+  end;
+
+  if Length(aSnapshot.Rows) > 0 then
+  begin
+    lBuilder := TStringBuilder.Create((Length(aSnapshot.Rows) + 1) * (lColCount * 16 + 2));
+    try
+      AppendTabRow(lBuilder, aSnapshot.Columns);
+      for lRow := 0 to High(aSnapshot.Rows) do
+      begin
+        lBuilder.Append(#10);
+        AppendTabRow(lBuilder, aSnapshot.Rows[lRow]);
+      end;
+      aSnapshot.TabText := lBuilder.ToString;
+    finally
+      lBuilder.Free;
+    end;
+  end else begin
+    aSnapshot.TabText := '';
+  end;
+
+  Result := True;
 end;
 
 class procedure TAccessibilityDBGridBridge.RegisterFieldMaskPolicy(aPolicy: TDBGridFieldMaskPolicy);

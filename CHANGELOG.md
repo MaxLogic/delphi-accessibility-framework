@@ -2,7 +2,15 @@
 
 ## 2026-12-11
 
+### Changed
+- Optimized hot paths across the entire accessibility framework (`Text`, `ScreenReaders`, `UIAutomationCore`, `Diagnostics`, `ProviderCore`, `Scanner`, `Hints`, `Manager`, `Msaa`, `VclAdapters`, `TmsAdvStringGridAdapters`, `AgentBridge`, `AgentBridge.PipeServer`, and `AgentBridge.DBGrid`) with zero new external dependencies and unchanged public APIs:
+  - **Scanner & Manager:** unified process-wide open-addressing `TClass` metadata/mask cache, single-scan form installation, O(1) installed-form marker lookup, precomputed control hook flags, direct `DefWndProc` fast paths for stock `TEdit` text/mask checks, and targeted single-control scanning.
+  - **ProviderCore, MSAA & VCL/TMS Adapters:** inline 4-element runtime IDs, parallel concrete child arrays, packed standard UIA boolean properties, O(1) MSAA child navigation/lookup without array materialization, per-monitor DPI scale fast path, direct-control-first root hit testing (30–35x faster), and O(1) TMS merge/cell-layout/span/plain-text fast paths (9x faster styled grid walks).
+  - **Agent Bridge & Pipe Server:** detached flat-record capture with direct `TStringBuilder` JSON streaming for `form.map`, `provider.map`, and `control.info` (up to 220x faster single-control info and 4–5x faster maps), persistent class metadata cache, O(N) snapshot teardown, lock-free grid-reader fast exit, single-pass `DBGrid` tab sanitization, and 8 KiB chunked SWAR ASCII/UTF-8 pipe framing.
+
 ### Fixed
+- Fixed a latent use-after-free in `AgentBridge` queued invocation (`RunQueuedOperation`) where the exception handler could inspect a freed target control after `Click` destroyed it and transitioned the operation via `Notification`.
+- Stabilized `ProviderHotspotMetricsCaptureSpeechTiming` against sub-tick high-resolution timer quantization (`A11Y-248`).
 - MSAA and UI Automation elements of closed forms and removed subtrees are now disconnected and released on teardown instead of retaining the disconnected provider tree until apartment shutdown. Detached MSAA wrappers release their provider references and return `CO_E_OBJNOTCONNECTED` with cleared outputs on subsequent calls, and UIA provider nodes handed to UIA are tracked individually so only actually exposed nodes invoke `UiaDisconnectProvider` during teardown or subtree removal.
 - MSAA hit testing on a scaled display (for example 125% to 300% in a DPI-unaware or system-aware application) no longer selects the neighbouring element for a point on the first or last physical pixel row or column of an element, also in small windows and at window edges. The scale is now the ratio of the monitor's effective DPI to the window's DPI, applied from the window's own top-left, instead of a ratio measured from rounded converted points; `accLocation` rectangles floor their near and round up their far edges, so they cover the element. Per-monitor-aware windows and 100% stay unchanged.
 

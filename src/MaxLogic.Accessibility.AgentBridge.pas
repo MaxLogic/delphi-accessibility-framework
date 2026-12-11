@@ -158,6 +158,143 @@ type
     property Target: TComponent read fTarget;
   end;
 
+  TBridgeClassFlag = (bcfWinControl, bcfCustomForm, bcfCustomPanel, bcfCustomEdit, bcfStringGrid, bcfTabSheet);
+  TBridgeClassFlags = set of TBridgeClassFlag;
+  TBridgeCaptionKind = (bckDirect, bckEmpty, bckRtti);
+  TBridgeTextKind = (btkEdit, btkEmpty, btkRtti);
+  TBridgeStateKind = (bskNone, bskCheckBox, bskRadioButton, bskListBox, bskComboBox, bskPageControl);
+
+  PBridgeClassMeta = ^TBridgeClassMeta;
+  TBridgeClassMeta = record
+    ControlClass: TClass;
+    ClassNameText: string;
+    ControlTypeId: Integer;
+    ControlTypeName: string;
+    Flags: TBridgeClassFlags;
+    CaptionKind: TBridgeCaptionKind;
+    CaptionProp: PPropInfo;
+    TextKind: TBridgeTextKind;
+    TextProp: PPropInfo;
+    StateKind: TBridgeStateKind;
+    AgentGuideProp: PPropInfo;
+    HasAgentGuideProp: Boolean;
+    HasCaptionProp: Boolean;
+    HasTextProp: Boolean;
+  end;
+
+  TAgentBridgeControlCapture = record
+    Ref: string;
+    ParentRef: string;
+    Depth: Integer;
+    Name: string;
+    ClassName: string;
+    ControlTypeId: Integer;
+    ControlTypeName: string;
+    Visible: Boolean;
+    Enabled: Boolean;
+    Focused: Boolean;
+    TabStop: Boolean;
+    TabOrder: Integer;
+    Handle: UInt64;
+    ScreenRect: TRect;
+    HasFullState: Boolean;
+    StateOmitted: Boolean;
+    HasIsPassword: Boolean;
+    IsPassword: Boolean;
+    Caption: string;
+    Value: string;
+    Hint: string;
+    AccessibleName: string;
+    HelpText: string;
+    StateKind: TBridgeStateKind;
+    StateChecked: Boolean;
+    StateToggleName: string;
+    StateSelected: Boolean;
+    StateItemCount: Integer;
+    StateItemIndex: Integer;
+    StateSelectedText: string;
+    StateActivePageIndex: Integer;
+    StateActivePageName: string;
+    StateActivePageCaption: string;
+    HasGridSnapshot: Boolean;
+    GridSnapshot: TAgentBridgeGridSnapshot;
+    HasGuide: Boolean;
+    Guide: string;
+  end;
+
+  PAgentBridgeControlCapture = ^TAgentBridgeControlCapture;
+
+  TAgentBridgeProviderNodeCapture = record
+    Depth: Integer;
+    ScreenRect: TRect;
+    ControlTypeId: Integer;
+    ControlTypeName: string;
+    Handle: UInt64;
+    HasFullDetail: Boolean;
+    Name: string;
+    AutomationId: string;
+    ClassName: string;
+    FrameworkId: string;
+    HelpText: string;
+    HasIsPassword: Boolean;
+    IsPassword: Boolean;
+    Value: string;
+    HasVclInfo: Boolean;
+    VclName: string;
+    VclClassName: string;
+    ChildCount: Integer;
+    ChildrenTruncated: Boolean;
+    DepthTruncated: Boolean;
+    ChildIndices: TArray<Integer>;
+  end;
+
+  TAgentBridgePreparedResponse = class
+  public
+    function EstimatedCapacity: Integer; virtual;
+    procedure WriteBody(aBuilder: TStringBuilder); virtual; abstract;
+  end;
+
+  TAgentBridgeFormMapPayload = class(TAgentBridgePreparedResponse)
+  public
+    ChildrenTruncated: Boolean;
+    ControlCount: Integer;
+    Controls: TArray<TAgentBridgeControlCapture>;
+    ControlsTruncated: Boolean;
+    DepthTruncated: Boolean;
+    Detail: TAccessibilityAgentBridgeMapDetail;
+    IncludeAccessibility: Boolean;
+    MaxChildren: Integer;
+    MaxControls: Integer;
+    MaxDepth: Integer;
+    Root: TAgentBridgeControlCapture;
+    SnapshotId: UInt64;
+    VisibleOnly: Boolean;
+    function EstimatedCapacity: Integer; override;
+    procedure WriteBody(aBuilder: TStringBuilder); override;
+  end;
+
+  TAgentBridgeControlInfoPayload = class(TAgentBridgePreparedResponse)
+  public
+    Control: TAgentBridgeControlCapture;
+    Detail: TAccessibilityAgentBridgeMapDetail;
+    IncludeAccessibility: Boolean;
+    SnapshotId: UInt64;
+    function EstimatedCapacity: Integer; override;
+    procedure WriteBody(aBuilder: TStringBuilder); override;
+  end;
+
+  TAgentBridgeProviderMapPayload = class(TAgentBridgePreparedResponse)
+  public
+    Detail: TAccessibilityAgentBridgeMapDetail;
+    MaxChildren: Integer;
+    MaxDepth: Integer;
+    NodeCount: Integer;
+    Nodes: TArray<TAgentBridgeProviderNodeCapture>;
+    ProviderTreeSource: string;
+    function EstimatedCapacity: Integer; override;
+    procedure WriteBody(aBuilder: TStringBuilder); override;
+  end;
+
   TAgentBridgeRttiPropertyCache = class
   private
     fPropsByClass: TObjectDictionary<NativeUInt, TDictionary<string, PPropInfo>>;
@@ -170,17 +307,18 @@ type
   TAgentBridgeFormMapContext = record
     ChildrenTruncated: Boolean;
     ControlCount: Integer;
-    Controls: TJSONArray;
+    Controls: TArray<TAgentBridgeControlCapture>;
+    ControlsCapacity: Integer;
     ControlsTruncated: Boolean;
     DepthTruncated: Boolean;
     Detail: TAccessibilityAgentBridgeMapDetail;
     FocusedHandle: HWND;
+    GridReaders: TArray<TAgentBridgeGridReader>;
     IncludeAccessibility: Boolean;
     IncludeMaskedText: Boolean;
     MaxChildren: Integer;
     MaxControls: Integer;
     MaxDepth: Integer;
-    RttiCache: TAgentBridgeRttiPropertyCache;
     SnapshotId: UInt64;
     Tree: IAccessibilityScanTree;
     VisibleOnly: Boolean;
@@ -201,17 +339,23 @@ type
     fRefsByControl: TDictionary<TControl, string>;
     fScreenRectsByControl: TDictionary<TControl, TRect>;
     fSnapshotId: UInt64;
-    function BuildControlInfo(aControl: TControl; aIncludeAccessibility: Boolean;
-      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
+    fSnapshotRefPrefix: string;
+    function BuildControlInfoPrepared(aControl: TControl; aIncludeAccessibility: Boolean;
+      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TAgentBridgeControlInfoPayload;
     function BuildControlTarget(aControl: TControl): TJSONObject;
     function BuildControlAncestors(aControl: TControl): TJSONArray;
     function BuildControlsInfo(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
       aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
-    function BuildFormMap(aForm: TCustomForm; aIncludeAccessibility: Boolean; aVisibleOnly: Boolean;
+    function BuildFormMapPrepared(aForm: TCustomForm; aIncludeAccessibility: Boolean; aVisibleOnly: Boolean;
       aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
-      aMaxControls: Integer; aIncludeMaskedText: Boolean): TJSONObject;
-    function BuildProviderMap(aForm: TCustomForm; aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer;
-      aMaxChildren: Integer; aIncludeMaskedText: Boolean): TJSONObject;
+      aMaxControls: Integer; aIncludeMaskedText: Boolean): TAgentBridgeFormMapPayload;
+    function BuildProviderMapPrepared(aForm: TCustomForm; aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer;
+      aMaxChildren: Integer; aIncludeMaskedText: Boolean): TAgentBridgeProviderMapPayload;
+    procedure CaptureControlRecord(aControl: TControl; const aParentRef: string; aDepth: Integer;
+      const aScreenRect: TRect; const aTree: IAccessibilityScanTree; const aSingleNode: IAccessibilityScanNode;
+      aDetail: TAccessibilityAgentBridgeMapDetail; aFocusedHandle: HWND;
+      const aGridReaders: TArray<TAgentBridgeGridReader>; aIncludeMaskedText: Boolean;
+      out aCapture: TAgentBridgeControlCapture);
     procedure CancelPendingOperations(const aErrorCode: string; const aErrorMessage: string);
     function ControlAtScreenPoint(aParent: TWinControl; const aPoint: TPoint): TControl;
     function ControlJson(aControl: TControl; const aParentRef: string; aDepth: Integer;
@@ -227,12 +371,12 @@ type
     function ExecuteActionInvoke(aRequest: TJSONObject): TJSONObject;
     function ExecuteAppCall(aRequest: TJSONObject): TJSONObject;
     function ExecuteAppCommands: TJSONObject;
-    function ExecuteControlInfo(aRequest: TJSONObject): TJSONObject;
+    function ExecuteControlInfoPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
     function ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
     function ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
     function ExecuteFocus(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormLayoutCheck(aRequest: TJSONObject): TJSONObject;
-    function ExecuteFormMap(aRequest: TJSONObject): TJSONObject;
+    function ExecuteFormMapPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
     function ExecuteFormsList: TJSONObject;
     function ExecuteGetProperty(aRequest: TJSONObject): TJSONObject;
     function ExecuteHello: TJSONObject;
@@ -241,7 +385,7 @@ type
     function ExecuteKeyboardTab(aRequest: TJSONObject): TJSONObject;
     function ExecuteOperationStatus(aRequest: TJSONObject): TJSONObject;
     function ExecuteProviderHotspots: TJSONObject;
-    function ExecuteProviderMap(aRequest: TJSONObject): TJSONObject;
+    function ExecuteProviderMapPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
     function ExecuteSelect(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetChecked(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetProperty(aRequest: TJSONObject): TJSONObject;
@@ -287,12 +431,16 @@ type
   public
     constructor Create; reintroduce;
     destructor Destroy; override;
-    function Execute(aRequest: TJSONObject): TJSONObject;
+    function Execute(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
   end;
 
 var
+  gBridgeClassMetaBuckets: TArray<TBridgeClassMeta>;
+  gBridgeClassMetaCount: Integer;
+  gBridgeClassMetaMask: NativeUInt;
   gBridgeState: TAccessibilityAgentBridgeState;
   gCommandsLock: TObject;
+  gGridReaderCount: Integer;
   gGridReaders: TList<TAgentBridgeGridReader>;
   gMutationEnabled: Boolean;
   gRegisteredCommands: TDictionary<string, TAgentBridgeRegisteredCommand>;
@@ -529,6 +677,11 @@ begin
   if lValue = nil then
   begin
     Exit;
+  end;
+
+  if lValue is TJSONBool then
+  begin
+    Exit(TJSONBool(lValue).AsBoolean); //PALOFF STWA6 guarded by is TJSONBool
   end;
 
   lText := lValue.Value;
@@ -1532,27 +1685,6 @@ begin
   end;
 end;
 
-function UiaRectJson(const aRect: UiaRect): TJSONObject;
-var
-  lHeight: Integer;
-  lLeft: Integer;
-  lTop: Integer;
-  lWidth: Integer;
-begin
-  lLeft := Round(aRect.Left);
-  lTop := Round(aRect.Top);
-  lWidth := Round(aRect.Width);
-  lHeight := Round(aRect.Height);
-
-  Result := TJSONObject.Create;
-  AddInt(Result, 'left', lLeft);
-  AddInt(Result, 'top', lTop);
-  AddInt(Result, 'right', lLeft + lWidth);
-  AddInt(Result, 'bottom', lTop + lHeight);
-  AddInt(Result, 'width', lWidth);
-  AddInt(Result, 'height', lHeight);
-end;
-
 function TryVariantToInteger(const aValue: OleVariant; out aInteger: Integer): Boolean;
 begin
   aInteger := 0;
@@ -1646,25 +1778,6 @@ begin
     (lFragment.Get_BoundingRectangle(aValue) = S_OK);
 end;
 
-procedure AddProviderVclInfo(aJson: TJSONObject; const aInfo: IAccessibilityVclControlProviderInfo);
-var
-  lControl: TControl;
-begin
-  if aInfo = nil then
-  begin
-    Exit;
-  end;
-
-  lControl := aInfo.Control;
-  if lControl = nil then
-  begin
-    Exit;
-  end;
-
-  aJson.AddPair('vclName', lControl.Name);
-  aJson.AddPair('vclClassName', lControl.ClassName);
-end;
-
 function RedactBridgeControlText(aControl: TControl; const aText: string; aMasked: Boolean): string;
 begin
   Result := TAccessibilityEditProtection.ProtectText(aControl, aText,
@@ -1678,15 +1791,605 @@ begin
     not TAccessibilityEditProtection.CanReadMaskedText(aRequestAllowsValue), aAllowSafeText));
 end;
 
-function ProviderNodeJson(const aProvider: IRawElementProviderSimple; aDepth: Integer; aMaxDepth: Integer;
-  aMaxChildren: Integer; aDetail: TAccessibilityAgentBridgeMapDetail; var aNodeCount: Integer;
-  aIncludeMaskedText: Boolean = False): TJSONObject;
+function BridgeClassHash(aClass: TClass; aMask: NativeUInt): NativeUInt; inline;
+begin
+  Result := ((NativeUInt(aClass) shr 4) xor (NativeUInt(aClass) shr 12)) and aMask;
+end;
+
+procedure GrowBridgeClassMetaTable;
+var
+  i: Integer;
+  lNewBuckets: TArray<TBridgeClassMeta>;
+  lNewCap: Integer;
+  lNewMask: NativeUInt;
+  lSlot: NativeUInt;
+begin
+  lNewCap := Length(gBridgeClassMetaBuckets) * 2;
+  if lNewCap < 64 then
+  begin
+    lNewCap := 64;
+  end;
+  SetLength(lNewBuckets, lNewCap);
+  lNewMask := NativeUInt(lNewCap - 1);
+  for i := 0 to High(gBridgeClassMetaBuckets) do
+  begin
+    if gBridgeClassMetaBuckets[i].ControlClass <> nil then
+    begin
+      lSlot := BridgeClassHash(gBridgeClassMetaBuckets[i].ControlClass, lNewMask);
+      while lNewBuckets[lSlot].ControlClass <> nil do
+      begin
+        lSlot := (lSlot + 1) and lNewMask;
+      end;
+      lNewBuckets[lSlot] := gBridgeClassMetaBuckets[i];
+    end;
+  end;
+  gBridgeClassMetaBuckets := lNewBuckets;
+  gBridgeClassMetaMask := lNewMask;
+end;
+
+function GetBridgeClassMeta(aControl: TControl): PBridgeClassMeta;
+var
+  lClass: TClass;
+  lSlot: NativeUInt;
+begin
+  lClass := aControl.ClassType;
+  if Length(gBridgeClassMetaBuckets) > 0 then
+  begin
+    lSlot := BridgeClassHash(lClass, gBridgeClassMetaMask);
+    while gBridgeClassMetaBuckets[lSlot].ControlClass <> nil do
+    begin
+      if gBridgeClassMetaBuckets[lSlot].ControlClass = lClass then
+      begin
+        Exit(@gBridgeClassMetaBuckets[lSlot]);
+      end;
+      lSlot := (lSlot + 1) and gBridgeClassMetaMask;
+    end;
+  end;
+
+  if (Length(gBridgeClassMetaBuckets) = 0) or ((gBridgeClassMetaCount + 1) * 4 >= Length(gBridgeClassMetaBuckets) * 3) then
+  begin
+    GrowBridgeClassMetaTable;
+  end;
+
+  lSlot := BridgeClassHash(lClass, gBridgeClassMetaMask);
+  while gBridgeClassMetaBuckets[lSlot].ControlClass <> nil do
+  begin
+    lSlot := (lSlot + 1) and gBridgeClassMetaMask;
+  end;
+
+  Result := @gBridgeClassMetaBuckets[lSlot];
+  Result.ControlClass := lClass;
+  Result.ClassNameText := aControl.ClassName;
+  Result.ControlTypeId := NativeUiaControlTypeId(aControl);
+  Result.ControlTypeName := NativeUiaControlTypeName(Result.ControlTypeId);
+  Result.Flags := [];
+  if aControl is TWinControl then
+  begin
+    Include(Result.Flags, bcfWinControl);
+  end;
+  if aControl is TCustomForm then
+  begin
+    Include(Result.Flags, bcfCustomForm);
+  end;
+  if aControl is TCustomPanel then
+  begin
+    Include(Result.Flags, bcfCustomPanel);
+  end;
+  if aControl is TCustomEdit then
+  begin
+    Include(Result.Flags, bcfCustomEdit);
+  end;
+  if aControl is TStringGrid then
+  begin
+    Include(Result.Flags, bcfStringGrid);
+  end;
+  if aControl is TTabSheet then
+  begin
+    Include(Result.Flags, bcfTabSheet);
+  end;
+
+  if ControlHasDirectCaption(aControl) then
+  begin
+    Result.CaptionKind := bckDirect;
+  end else if ControlHasKnownEmptyCaption(aControl) then
+  begin
+    Result.CaptionKind := bckEmpty;
+  end else begin
+    Result.CaptionKind := bckRtti;
+  end;
+
+  if (aControl is TCustomEdit) or (aControl is TCustomMemo) or (aControl is TCustomComboBox) then
+  begin
+    Result.TextKind := btkEdit;
+  end else if ControlHasKnownEmptyText(aControl) then
+  begin
+    Result.TextKind := btkEmpty;
+  end else begin
+    Result.TextKind := btkRtti;
+  end;
+
+  if aControl is TCustomCheckBox then
+  begin
+    Result.StateKind := bskCheckBox;
+  end else if aControl is TRadioButton then
+  begin
+    Result.StateKind := bskRadioButton;
+  end else if aControl is TCustomListBox then
+  begin
+    Result.StateKind := bskListBox;
+  end else if aControl is TCustomComboBox then
+  begin
+    Result.StateKind := bskComboBox;
+  end else if aControl is TPageControl then
+  begin
+    Result.StateKind := bskPageControl;
+  end else begin
+    Result.StateKind := bskNone;
+  end;
+
+  Inc(gBridgeClassMetaCount);
+end;
+
+function ReadMetaCaption(aControl: TControl; aMeta: PBridgeClassMeta): string;
+begin
+  case aMeta.CaptionKind of
+    bckDirect:
+      Exit(TAccessibilityText.Clean(TAgentBridgeControlAccess(aControl).Caption));
+    bckEmpty:
+      Exit('');
+  else
+    if not aMeta.HasCaptionProp then
+    begin
+      TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
+      aMeta.CaptionProp := GetPropInfo(aControl.ClassInfo, 'Caption');
+      aMeta.HasCaptionProp := True;
+    end;
+    if aMeta.CaptionProp = nil then
+    begin
+      Exit('');
+    end;
+    Result := TAccessibilityText.Clean(GetStrProp(aControl, aMeta.CaptionProp));
+  end;
+end;
+
+function ReadMetaText(aControl: TControl; aMeta: PBridgeClassMeta): string;
+begin
+  case aMeta.TextKind of
+    btkEdit:
+      Exit(TAccessibilityEditProtection.ReadEditText(aControl));
+    btkEmpty:
+      Exit('');
+  else
+    if not aMeta.HasTextProp then
+    begin
+      TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
+      aMeta.TextProp := GetPropInfo(aControl.ClassInfo, 'Text');
+      aMeta.HasTextProp := True;
+    end;
+    if aMeta.TextProp = nil then
+    begin
+      Exit('');
+    end;
+    Result := GetStrProp(aControl, aMeta.TextProp);
+  end;
+end;
+
+procedure AppendJsonString(aBuilder: TStringBuilder; const aValue: string);
+const
+  cHexDigits: array[0..15] of Char = '0123456789ABCDEF';
+var
+  lCh: Char;
+  lCode: Word;
+  lEnd: PChar;
+  lPtr: PChar;
+  lRunStart: PChar;
+begin
+  aBuilder.Append('"');
+  if aValue <> '' then
+  begin
+    lPtr := PChar(aValue);
+    lEnd := lPtr + Length(aValue);
+    lRunStart := lPtr;
+    while lPtr < lEnd do
+    begin
+      lCh := lPtr^;
+      if (lCh = '"') or (lCh = '\') or (Ord(lCh) < 32) then
+      begin
+        if lPtr > lRunStart then
+        begin
+          aBuilder.Append(lRunStart, 0, lPtr - lRunStart);
+        end;
+        case lCh of
+          '"':
+            aBuilder.Append('\"');
+          '\':
+            aBuilder.Append('\\');
+          #8:
+            aBuilder.Append('\b');
+          #9:
+            aBuilder.Append('\t');
+          #10:
+            aBuilder.Append('\n');
+          #12:
+            aBuilder.Append('\f');
+          #13:
+            aBuilder.Append('\r');
+        else
+          lCode := Ord(lCh);
+          aBuilder.Append('\u00');
+          aBuilder.Append(cHexDigits[(lCode shr 4) and $F]);
+          aBuilder.Append(cHexDigits[lCode and $F]);
+        end;
+        Inc(lPtr);
+        lRunStart := lPtr;
+      end else begin
+        Inc(lPtr);
+      end;
+    end;
+    if lPtr > lRunStart then
+    begin
+      aBuilder.Append(lRunStart, 0, lPtr - lRunStart);
+    end;
+  end;
+  aBuilder.Append('"');
+end;
+
+procedure AppendJsonBool(aBuilder: TStringBuilder; aValue: Boolean); inline;
+begin
+  if aValue then
+  begin
+    aBuilder.Append('true');
+  end else begin
+    aBuilder.Append('false');
+  end;
+end;
+
+procedure AppendJsonRect(aBuilder: TStringBuilder; const aRect: TRect);
+begin
+  aBuilder.Append('{"left":');
+  aBuilder.Append(aRect.Left);
+  aBuilder.Append(',"top":');
+  aBuilder.Append(aRect.Top);
+  aBuilder.Append(',"right":');
+  aBuilder.Append(aRect.Right);
+  aBuilder.Append(',"bottom":');
+  aBuilder.Append(aRect.Bottom);
+  aBuilder.Append(',"width":');
+  aBuilder.Append(aRect.Right - aRect.Left);
+  aBuilder.Append(',"height":');
+  aBuilder.Append(aRect.Bottom - aRect.Top);
+  aBuilder.Append('}');
+end;
+
+procedure AppendControlCaptureJson(aBuilder: TStringBuilder; const aControl: TAgentBridgeControlCapture);
+var
+  i: Integer;
+  j: Integer;
+  lHasStateField: Boolean;
+begin
+  aBuilder.Append('{"ref":');
+  AppendJsonString(aBuilder, aControl.Ref);
+  if aControl.ParentRef <> '' then
+  begin
+    aBuilder.Append(',"parentRef":');
+    AppendJsonString(aBuilder, aControl.ParentRef);
+  end;
+  aBuilder.Append(',"depth":');
+  aBuilder.Append(aControl.Depth);
+  aBuilder.Append(',"name":');
+  AppendJsonString(aBuilder, aControl.Name);
+  aBuilder.Append(',"className":');
+  AppendJsonString(aBuilder, aControl.ClassName);
+  aBuilder.Append(',"uiaControlTypeId":');
+  aBuilder.Append(aControl.ControlTypeId);
+  aBuilder.Append(',"uiaControlType":');
+  AppendJsonString(aBuilder, aControl.ControlTypeName);
+  aBuilder.Append(',"visible":');
+  AppendJsonBool(aBuilder, aControl.Visible);
+  aBuilder.Append(',"enabled":');
+  AppendJsonBool(aBuilder, aControl.Enabled);
+  aBuilder.Append(',"focused":');
+  AppendJsonBool(aBuilder, aControl.Focused);
+  aBuilder.Append(',"tabStop":');
+  AppendJsonBool(aBuilder, aControl.TabStop);
+  aBuilder.Append(',"tabOrder":');
+  aBuilder.Append(aControl.TabOrder);
+  aBuilder.Append(',"handle":');
+  aBuilder.Append(aControl.Handle);
+  aBuilder.Append(',"screenRect":');
+  AppendJsonRect(aBuilder, aControl.ScreenRect);
+  aBuilder.Append(',"targetPoints":{"center":{"x":');
+  aBuilder.Append(aControl.ScreenRect.Left + ((aControl.ScreenRect.Right - aControl.ScreenRect.Left) div 2));
+  aBuilder.Append(',"y":');
+  aBuilder.Append(aControl.ScreenRect.Top + ((aControl.ScreenRect.Bottom - aControl.ScreenRect.Top) div 2));
+  aBuilder.Append('}}');
+
+  if aControl.HasFullState and not aControl.StateOmitted then
+  begin
+    if aControl.HasIsPassword then
+    begin
+      aBuilder.Append(',"isPassword":');
+      AppendJsonBool(aBuilder, aControl.IsPassword);
+    end;
+    aBuilder.Append(',"caption":');
+    AppendJsonString(aBuilder, aControl.Caption);
+    aBuilder.Append(',"value":');
+    AppendJsonString(aBuilder, aControl.Value);
+    aBuilder.Append(',"hint":');
+    AppendJsonString(aBuilder, aControl.Hint);
+    aBuilder.Append(',"accessibleName":');
+    AppendJsonString(aBuilder, aControl.AccessibleName);
+    aBuilder.Append(',"helpText":');
+    AppendJsonString(aBuilder, aControl.HelpText);
+    aBuilder.Append(',"state":{');
+    lHasStateField := False;
+    case aControl.StateKind of
+      bskCheckBox:
+        begin
+          aBuilder.Append('"checked":');
+          AppendJsonBool(aBuilder, aControl.StateChecked);
+          aBuilder.Append(',"toggleState":');
+          AppendJsonString(aBuilder, aControl.StateToggleName);
+          lHasStateField := True;
+        end;
+      bskRadioButton:
+        begin
+          aBuilder.Append('"selected":');
+          AppendJsonBool(aBuilder, aControl.StateSelected);
+          lHasStateField := True;
+        end;
+      bskListBox, bskComboBox:
+        begin
+          aBuilder.Append('"itemCount":');
+          aBuilder.Append(aControl.StateItemCount);
+          aBuilder.Append(',"itemIndex":');
+          aBuilder.Append(aControl.StateItemIndex);
+          aBuilder.Append(',"selectedText":');
+          AppendJsonString(aBuilder, aControl.StateSelectedText);
+          lHasStateField := True;
+        end;
+      bskPageControl:
+        begin
+          aBuilder.Append('"activePageIndex":');
+          aBuilder.Append(aControl.StateActivePageIndex);
+          aBuilder.Append(',"activePageName":');
+          AppendJsonString(aBuilder, aControl.StateActivePageName);
+          aBuilder.Append(',"activePageCaption":');
+          AppendJsonString(aBuilder, aControl.StateActivePageCaption);
+          lHasStateField := True;
+        end;
+    end;
+    if aControl.HasGridSnapshot then
+    begin
+      if lHasStateField then
+      begin
+        aBuilder.Append(',');
+      end;
+      aBuilder.Append('"columns":[');
+      for i := 0 to High(aControl.GridSnapshot.Columns) do
+      begin
+        if i > 0 then
+        begin
+          aBuilder.Append(',');
+        end;
+        AppendJsonString(aBuilder, aControl.GridSnapshot.Columns[i]);
+      end;
+      aBuilder.Append('],"rows":[');
+      for i := 0 to High(aControl.GridSnapshot.Rows) do
+      begin
+        if i > 0 then
+        begin
+          aBuilder.Append(',');
+        end;
+        aBuilder.Append('[');
+        for j := 0 to High(aControl.GridSnapshot.Rows[i]) do
+        begin
+          if j > 0 then
+          begin
+            aBuilder.Append(',');
+          end;
+          AppendJsonString(aBuilder, aControl.GridSnapshot.Rows[i][j]);
+        end;
+        aBuilder.Append(']');
+      end;
+      aBuilder.Append('],"currentRow":');
+      aBuilder.Append(aControl.GridSnapshot.CurrentRow);
+    end;
+    aBuilder.Append('}');
+  end;
+
+  if aControl.HasGuide then
+  begin
+    aBuilder.Append(',"guide":');
+    AppendJsonString(aBuilder, aControl.Guide);
+  end;
+  aBuilder.Append('}');
+end;
+
+procedure AppendProviderNodeCaptureJson(aBuilder: TStringBuilder; const aNodes: TArray<TAgentBridgeProviderNodeCapture>;
+  aIndex: Integer);
+var
+  i: Integer;
+  lNode: ^TAgentBridgeProviderNodeCapture;
+begin
+  lNode := @aNodes[aIndex];
+  aBuilder.Append('{"depth":');
+  aBuilder.Append(lNode.Depth);
+  aBuilder.Append(',"screenRect":');
+  AppendJsonRect(aBuilder, lNode.ScreenRect);
+  aBuilder.Append(',"uiaControlTypeId":');
+  aBuilder.Append(lNode.ControlTypeId);
+  aBuilder.Append(',"uiaControlType":');
+  AppendJsonString(aBuilder, lNode.ControlTypeName);
+  aBuilder.Append(',"handle":');
+  aBuilder.Append(lNode.Handle);
+  if lNode.HasFullDetail then
+  begin
+    aBuilder.Append(',"name":');
+    AppendJsonString(aBuilder, lNode.Name);
+    aBuilder.Append(',"automationId":');
+    AppendJsonString(aBuilder, lNode.AutomationId);
+    aBuilder.Append(',"className":');
+    AppendJsonString(aBuilder, lNode.ClassName);
+    aBuilder.Append(',"frameworkId":');
+    AppendJsonString(aBuilder, lNode.FrameworkId);
+    aBuilder.Append(',"helpText":');
+    AppendJsonString(aBuilder, lNode.HelpText);
+    if lNode.HasIsPassword then
+    begin
+      aBuilder.Append(',"isPassword":');
+      AppendJsonBool(aBuilder, lNode.IsPassword);
+    end;
+    aBuilder.Append(',"value":');
+    AppendJsonString(aBuilder, lNode.Value);
+    if lNode.HasVclInfo then
+    begin
+      aBuilder.Append(',"vclName":');
+      AppendJsonString(aBuilder, lNode.VclName);
+      aBuilder.Append(',"vclClassName":');
+      AppendJsonString(aBuilder, lNode.VclClassName);
+    end;
+  end;
+  aBuilder.Append(',"children":[');
+  for i := 0 to High(lNode.ChildIndices) do
+  begin
+    if i > 0 then
+    begin
+      aBuilder.Append(',');
+    end;
+    AppendProviderNodeCaptureJson(aBuilder, aNodes, lNode.ChildIndices[i]);
+  end;
+  aBuilder.Append('],"childCount":');
+  aBuilder.Append(lNode.ChildCount);
+  aBuilder.Append(',"childrenTruncated":');
+  AppendJsonBool(aBuilder, lNode.ChildrenTruncated);
+  if lNode.DepthTruncated then
+  begin
+    aBuilder.Append(',"depthTruncated":true');
+  end;
+  aBuilder.Append('}');
+end;
+
+function TAgentBridgePreparedResponse.EstimatedCapacity: Integer;
+begin
+  Result := 1024;
+end;
+
+function TAgentBridgeFormMapPayload.EstimatedCapacity: Integer;
+begin
+  if Detail = abmdFull then
+  begin
+    Result := 1024 + (ControlCount + 1) * 448;
+  end else begin
+    Result := 1024 + (ControlCount + 1) * 288;
+  end;
+end;
+
+procedure TAgentBridgeFormMapPayload.WriteBody(aBuilder: TStringBuilder);
+var
+  i: Integer;
+begin
+  aBuilder.Append('"ok":true,"cmd":"form.map","protocolVersion":');
+  aBuilder.Append(cAgentBridgeProtocolVersion);
+  aBuilder.Append(',"includeAccessibility":');
+  AppendJsonBool(aBuilder, IncludeAccessibility);
+  aBuilder.Append(',"visibleOnly":');
+  AppendJsonBool(aBuilder, VisibleOnly);
+  aBuilder.Append(',"detail":');
+  AppendJsonString(aBuilder, MapDetailName(Detail));
+  aBuilder.Append(',"snapshotId":');
+  aBuilder.Append(SnapshotId);
+  aBuilder.Append(',"refModel":"snapshot","maxDepth":');
+  aBuilder.Append(MaxDepth);
+  aBuilder.Append(',"maxChildren":');
+  aBuilder.Append(MaxChildren);
+  aBuilder.Append(',"maxControls":');
+  aBuilder.Append(MaxControls);
+  aBuilder.Append(',"controlCount":');
+  aBuilder.Append(ControlCount);
+  aBuilder.Append(',"depthTruncated":');
+  AppendJsonBool(aBuilder, DepthTruncated);
+  aBuilder.Append(',"childrenTruncated":');
+  AppendJsonBool(aBuilder, ChildrenTruncated);
+  aBuilder.Append(',"controlsTruncated":');
+  AppendJsonBool(aBuilder, ControlsTruncated);
+  aBuilder.Append(',"form":');
+  AppendControlCaptureJson(aBuilder, Root);
+  aBuilder.Append(',"controls":[');
+  for i := 0 to Pred(ControlCount) do
+  begin
+    if i > 0 then
+    begin
+      aBuilder.Append(',');
+    end;
+    AppendControlCaptureJson(aBuilder, Controls[i]);
+  end;
+  aBuilder.Append(']');
+end;
+
+function TAgentBridgeControlInfoPayload.EstimatedCapacity: Integer;
+begin
+  Result := 1024;
+end;
+
+procedure TAgentBridgeControlInfoPayload.WriteBody(aBuilder: TStringBuilder);
+begin
+  aBuilder.Append('"ok":true,"cmd":"control.info","protocolVersion":');
+  aBuilder.Append(cAgentBridgeProtocolVersion);
+  aBuilder.Append(',"includeAccessibility":');
+  AppendJsonBool(aBuilder, IncludeAccessibility);
+  aBuilder.Append(',"detail":');
+  AppendJsonString(aBuilder, MapDetailName(Detail));
+  aBuilder.Append(',"snapshotId":');
+  aBuilder.Append(SnapshotId);
+  aBuilder.Append(',"control":');
+  AppendControlCaptureJson(aBuilder, Control);
+end;
+
+function TAgentBridgeProviderMapPayload.EstimatedCapacity: Integer;
+begin
+  if Detail = abmdFull then
+  begin
+    Result := 1024 + NodeCount * 384;
+  end else begin
+    Result := 1024 + NodeCount * 224;
+  end;
+end;
+
+procedure TAgentBridgeProviderMapPayload.WriteBody(aBuilder: TStringBuilder);
+begin
+  aBuilder.Append('"ok":true,"cmd":"provider.map","protocolVersion":');
+  aBuilder.Append(cAgentBridgeProtocolVersion);
+  aBuilder.Append(',"source":"maxlogic-provider","providerTreeSource":');
+  AppendJsonString(aBuilder, ProviderTreeSource);
+  aBuilder.Append(',"detail":');
+  AppendJsonString(aBuilder, MapDetailName(Detail));
+  aBuilder.Append(',"maxDepth":');
+  aBuilder.Append(MaxDepth);
+  aBuilder.Append(',"maxChildren":');
+  aBuilder.Append(MaxChildren);
+  aBuilder.Append(',"nodeCount":');
+  aBuilder.Append(NodeCount);
+  aBuilder.Append(',"root":');
+  if NodeCount > 0 then
+  begin
+    AppendProviderNodeCaptureJson(aBuilder, Nodes, 0);
+  end else begin
+    aBuilder.Append('null');
+  end;
+end;
+
+function CaptureProviderNode(const aProvider: IRawElementProviderSimple; aDepth: Integer; aMaxDepth: Integer;
+  aMaxChildren: Integer; aDetail: TAccessibilityAgentBridgeMapDetail; var aNodes: TArray<TAgentBridgeProviderNodeCapture>;
+  var aNodeCount: Integer; aIncludeMaskedText: Boolean = False): Integer;
 var
   i: Integer;
   lChild: IRawElementProviderSimple;
   lChildAccess: IAccessibilityProviderChildAccess;
   lChildCount: Integer;
-  lChildren: TJSONArray;
+  lChildIndex: Integer;
+  lChildIndices: TArray<Integer>;
+  lChildSlot: Integer;
   lControl: TControl;
   lControlTypeId: Integer;
   lDirectAccess: IAccessibilityProviderDirectAccess;
@@ -1694,170 +2397,184 @@ var
   lGridCell: IAccessibilityGridCellText;
   lHwnd: HWND;
   lIsPassword: Boolean;
-  lRect: UiaRect;
+  lLeft: Integer;
+  lLimit: Integer;
   lName: string;
+  lNode: TAgentBridgeProviderNodeCapture;
+  lRect: UiaRect;
   lText: string;
+  lTop: Integer;
   lVclInfo: IAccessibilityVclControlProviderInfo;
 begin
+  Result := aNodeCount;
   Inc(aNodeCount);
-  Result := TJSONObject.Create;
-  try
-    AddInt(Result, 'depth', aDepth);
-
-    Supports(aProvider, IAccessibilityProviderDirectAccess, lDirectAccess);
-    Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess);
-    if aDetail = abmdFull then
+  if aNodeCount > Length(aNodes) then
+  begin
+    if Length(aNodes) = 0 then
     begin
-      Supports(aProvider, IAccessibilityVclControlProviderInfo, lVclInfo);
-    end;
-
-    if TryProviderBoundingRectangle(aProvider, lGeometryAccess, lRect) then
-    begin
-      Result.AddPair('screenRect', UiaRectJson(lRect));
+      SetLength(aNodes, 64);
     end else begin
-      Result.AddPair('screenRect', RectJson(Rect(0, 0, 0, 0)));
+      SetLength(aNodes, Length(aNodes) * 2);
     end;
+  end;
 
-    if TryProviderIntegerProperty(aProvider, lDirectAccess, UIA_ControlTypePropertyId, lControlTypeId) then
+  lNode := Default(TAgentBridgeProviderNodeCapture);
+  lNode.Depth := aDepth;
+  lNode.HasFullDetail := aDetail = abmdFull;
+
+  Supports(aProvider, IAccessibilityProviderDirectAccess, lDirectAccess);
+  Supports(aProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess);
+  if aDetail = abmdFull then
+  begin
+    Supports(aProvider, IAccessibilityVclControlProviderInfo, lVclInfo);
+  end;
+
+  if TryProviderBoundingRectangle(aProvider, lGeometryAccess, lRect) then
+  begin
+    lLeft := Round(lRect.Left);
+    lTop := Round(lRect.Top);
+    lNode.ScreenRect := Rect(lLeft, lTop, lLeft + Round(lRect.Width), lTop + Round(lRect.Height));
+  end else begin
+    lNode.ScreenRect := Rect(0, 0, 0, 0);
+  end;
+
+  if TryProviderIntegerProperty(aProvider, lDirectAccess, UIA_ControlTypePropertyId, lControlTypeId) then
+  begin
+    lNode.ControlTypeId := lControlTypeId;
+    lNode.ControlTypeName := NativeUiaControlTypeName(lControlTypeId);
+  end else begin
+    lNode.ControlTypeId := UIA_CustomControlTypeId;
+    lNode.ControlTypeName := NativeUiaControlTypeName(UIA_CustomControlTypeId);
+  end;
+
+  if TryProviderNativeWindowHandle(lDirectAccess, lHwnd) then
+  begin
+    lNode.Handle := UInt64(NativeUInt(lHwnd)); //PALOFF WARN63 explicit handle-width conversion
+  end else begin
+    lNode.Handle := 0;
+  end;
+
+  if aDetail = abmdFull then
+  begin
+    // A grid description can change the cell policy. Read the Name before sampling that policy.
+    TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lName);
+    lControl := nil;
+    if lVclInfo <> nil then
     begin
-      AddInt(Result, 'uiaControlTypeId', lControlTypeId);
-      Result.AddPair('uiaControlType', NativeUiaControlTypeName(lControlTypeId));
+      lControl := lVclInfo.Control;
+    end;
+    lIsPassword := Supports(aProvider, IAccessibilityGridCellText, lGridCell) and lGridCell.HasMaskedCellValue;
+    if not lIsPassword then
+    begin
+      lGridCell := nil;
+      lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
+    end;
+    if lGridCell <> nil then
+    begin
+      lNode.Name := TAccessibilityEditProtection.ProtectText(nil, lName,
+        lIsPassword and not TAccessibilityEditProtection.ProcessAllowsReadback, False);
     end else begin
-      AddInt(Result, 'uiaControlTypeId', UIA_CustomControlTypeId);
-      Result.AddPair('uiaControlType', NativeUiaControlTypeName(UIA_CustomControlTypeId));
+      lNode.Name := TAccessibilityEditProtection.ProtectText(lControl, lName,
+        lIsPassword and not TAccessibilityEditProtection.ProcessAllowsReadback, True);
     end;
 
-    if TryProviderNativeWindowHandle(lDirectAccess, lHwnd) then
+    TryProviderStringProperty(aProvider, lDirectAccess, UIA_AutomationIdPropertyId, lNode.AutomationId);
+    TryProviderStringProperty(aProvider, lDirectAccess, UIA_ClassNamePropertyId, lNode.ClassName);
+    TryProviderStringProperty(aProvider, lDirectAccess, UIA_FrameworkIdPropertyId, lNode.FrameworkId);
+    if TryProviderStringProperty(aProvider, lDirectAccess, UIA_HelpTextPropertyId, lText) then
     begin
-      AddUInt(Result, 'handle', UInt64(NativeUInt(lHwnd))); //PALOFF WARN63 explicit handle-width conversion
-    end else begin
-      AddUInt(Result, 'handle', 0);
+      lNode.HelpText := TAccessibilityEditProtection.ProtectText(lControl, lText,
+        lIsPassword and not TAccessibilityEditProtection.ProcessAllowsReadback, True);
     end;
 
-    if aDetail = abmdFull then
+    if lIsPassword or (lControl is TCustomEdit) then
     begin
-      // A grid description can change the cell policy. Read the Name before sampling that policy.
-      TryProviderStringProperty(aProvider, lDirectAccess, UIA_NamePropertyId, lName);
-      lControl := nil;
-      if lVclInfo <> nil then
+      lNode.HasIsPassword := True;
+      lNode.IsPassword := lIsPassword;
+    end;
+    if lIsPassword then
+    begin
+      lText := '';
+      if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
       begin
-        lControl := lVclInfo.Control;
-      end;
-      lIsPassword := Supports(aProvider, IAccessibilityGridCellText, lGridCell) and lGridCell.HasMaskedCellValue;
-      if not lIsPassword then
-      begin
-        lGridCell := nil;
-        lIsPassword := TAccessibilityEditProtection.IsMasked(lControl);
-      end;
-      if lGridCell <> nil then
-      begin
-        AddBridgeControlText(Result, 'name', lName, nil, lIsPassword);
-      end else begin
-        AddBridgeControlText(Result, 'name', lName, lControl, lIsPassword, True);
-      end;
-
-      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_AutomationIdPropertyId, lText) then
-      begin
-        Result.AddPair('automationId', lText);
-      end else begin
-        Result.AddPair('automationId', '');
-      end;
-
-      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_ClassNamePropertyId, lText) then
-      begin
-        Result.AddPair('className', lText);
-      end else begin
-        Result.AddPair('className', '');
-      end;
-
-      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_FrameworkIdPropertyId, lText) then
-      begin
-        Result.AddPair('frameworkId', lText);
-      end else begin
-        Result.AddPair('frameworkId', '');
-      end;
-
-      if TryProviderStringProperty(aProvider, lDirectAccess, UIA_HelpTextPropertyId, lText) then
-      begin
-        AddBridgeControlText(Result, 'helpText', lText, lControl, lIsPassword, True);
-      end else begin
-        Result.AddPair('helpText', '');
-      end;
-
-      if lIsPassword or (lControl is TCustomEdit) then
-      begin
-        AddBool(Result, 'isPassword', lIsPassword);
-      end;
-      if lIsPassword then
-      begin
-        lText := '';
-        if aIncludeMaskedText or TAccessibilityEditProtection.ProcessAllowsReadback then
+        if lGridCell <> nil then
         begin
-          if lGridCell <> nil then
-          begin
-            lText := lGridCell.ReadCellText(aIncludeMaskedText);
-          end else begin
-            lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
-          end;
+          lText := lGridCell.ReadCellText(aIncludeMaskedText);
+        end else begin
+          lText := TAccessibilityEditProtection.ReadMaskedEditText(lControl);
         end;
-      end else if not TryProviderValueText(lDirectAccess, lText) then
-      begin
-        lText := '';
       end;
-      AddBridgeControlText(Result, 'value', lText, lControl, lIsPassword, False, aIncludeMaskedText);
-
-      AddProviderVclInfo(Result, lVclInfo);
-    end;
-
-    lChildren := TJSONArray.Create;
-    Result.AddPair('children', lChildren);
-    lChildCount := 0;
-    if aDepth >= aMaxDepth then
+    end else if not TryProviderValueText(lDirectAccess, lText) then
     begin
-      AddInt(Result, 'childCount', lChildCount);
-      AddBool(Result, 'childrenTruncated', False);
-      AddBool(Result, 'depthTruncated', True);
-      Exit;
+      lText := '';
     end;
+    lNode.Value := TAccessibilityEditProtection.ProtectText(lControl, lText,
+      lIsPassword and not TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText), False);
 
-    if not Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess) or
-      (lChildAccess.DirectChildCount(lChildCount) <> S_OK) then
+    if lControl <> nil then
     begin
-      lChildCount := 0;
-      AddInt(Result, 'childCount', lChildCount);
-      AddBool(Result, 'childrenTruncated', False);
-      Exit;
+      lNode.HasVclInfo := True;
+      lNode.VclName := lControl.Name;
+      lNode.VclClassName := lControl.ClassName;
     end;
+  end;
 
-    AddInt(Result, 'childCount', lChildCount);
-    AddBool(Result, 'childrenTruncated', lChildCount > aMaxChildren);
+  if aDepth >= aMaxDepth then
+  begin
+    lNode.ChildCount := 0;
+    lNode.ChildrenTruncated := False;
+    lNode.DepthTruncated := True;
+    aNodes[Result] := lNode;
+    Exit;
+  end;
 
-    for i := 0 to Pred(lChildCount) do
+  if not Supports(aProvider, IAccessibilityProviderChildAccess, lChildAccess) or
+    (lChildAccess.DirectChildCount(lChildCount) <> S_OK) then
+  begin
+    lNode.ChildCount := 0;
+    lNode.ChildrenTruncated := False;
+    aNodes[Result] := lNode;
+    Exit;
+  end;
+
+  lNode.ChildCount := lChildCount;
+  lNode.ChildrenTruncated := lChildCount > aMaxChildren;
+  aNodes[Result] := lNode;
+
+  lLimit := lChildCount;
+  if lLimit > aMaxChildren then
+  begin
+    lLimit := aMaxChildren;
+  end;
+  if lLimit > 0 then
+  begin
+    SetLength(lChildIndices, lLimit);
+    lChildSlot := 0;
+    for i := 0 to Pred(lLimit) do
     begin
-      if i >= aMaxChildren then
-      begin
-        Break;
-      end;
-
       if (lChildAccess.DirectChildAt(i, lChild) = S_OK) and (lChild <> nil) then
       begin
-        lChildren.AddElement(ProviderNodeJson(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodeCount,
-          aIncludeMaskedText));
+        lChildIndex := CaptureProviderNode(lChild, Succ(aDepth), aMaxDepth, aMaxChildren, aDetail, aNodes, aNodeCount,
+          aIncludeMaskedText);
+        lChildIndices[lChildSlot] := lChildIndex;
+        Inc(lChildSlot);
       end;
     end;
-  except
-    // Application property getters can raise; the caller then receives no object to free.
-    Result.Free;
-    raise;
+    if lChildSlot <> lLimit then
+    begin
+      SetLength(lChildIndices, lChildSlot);
+    end;
+    aNodes[Result].ChildIndices := lChildIndices;
   end;
 end;
 
 class function TAccessibilityAgentBridgeInternals.SerializeProviderNode(const aProvider: IRawElementProviderSimple;
   aFullDetail: Boolean; aMaxDepth: Integer; aMaxChildren: Integer): string;
 var
+  lBuilder: TStringBuilder;
   lDetail: TAccessibilityAgentBridgeMapDetail;
   lNodeCount: Integer; //PALOFF WARN5 recursion updates the shared count
-  lRoot: TJSONObject;
+  lNodes: TArray<TAgentBridgeProviderNodeCapture>;
 begin
   if aFullDetail then
   begin
@@ -1867,8 +2584,14 @@ begin
   end;
 
   lNodeCount := 0;
-  lRoot := ProviderNodeJson(aProvider, 0, aMaxDepth, aMaxChildren, lDetail, lNodeCount);
-  Result := JsonObjectToString(lRoot);
+  CaptureProviderNode(aProvider, 0, aMaxDepth, aMaxChildren, lDetail, lNodes, lNodeCount);
+  lBuilder := TStringBuilder.Create(512 + lNodeCount * 256);
+  try
+    AppendProviderNodeCaptureJson(lBuilder, lNodes, 0);
+    Result := lBuilder.ToString;
+  finally
+    lBuilder.Free;
+  end;
 end;
 
 function CheckBoxStateName(aState: Integer; aChecked: Boolean): string;
@@ -1988,56 +2711,92 @@ begin
   Result := gBridgeState;
 end;
 
-function TAccessibilityAgentBridgeState.BuildControlInfo(aControl: TControl; aIncludeAccessibility: Boolean;
-  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
+function SnapshotRegisteredGridReaders: TArray<TAgentBridgeGridReader>;
+begin
+  Result := nil;
+  if (gGridReaderCount = 0) or (gCommandsLock = nil) then
+  begin
+    Exit;
+  end;
+  System.TMonitor.Enter(gCommandsLock);
+  try
+    if (gGridReaders <> nil) and (gGridReaders.Count > 0) then
+    begin
+      Result := gGridReaders.ToArray;
+    end;
+  finally
+    System.TMonitor.Exit(gCommandsLock);
+  end;
+end;
+
+function TryReadGridSnapshotWithReaders(aControl: TControl; aIncludeMaskedText: Boolean;
+  const aReaders: TArray<TAgentBridgeGridReader>; out aSnapshot: TAgentBridgeGridSnapshot): Boolean;
 var
-  lControl: TJSONObject;
+  i: Integer;
+begin
+  Result := False;
+  aSnapshot := Default(TAgentBridgeGridSnapshot);
+  if (aControl = nil) or (Length(aReaders) = 0) then
+  begin
+    Exit;
+  end;
+
+  for i := 0 to High(aReaders) do
+  begin
+    if Assigned(aReaders[i]) and aReaders[i](aControl, aIncludeMaskedText, aSnapshot) then
+    begin
+      Exit(True);
+    end;
+  end;
+end;
+
+function TAccessibilityAgentBridgeState.BuildControlInfoPrepared(aControl: TControl; aIncludeAccessibility: Boolean;
+  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TAgentBridgeControlInfoPayload;
+var
   lFocusedHandle: HWND;
   lForm: TCustomForm;
+  lGridReaders: TArray<TAgentBridgeGridReader>;
   lIncludeAccessibility: Boolean;
   lRect: TRect;
-  lResponse: TJSONObject;
-  lRttiCache: TAgentBridgeRttiPropertyCache;
-  lTree: IAccessibilityScanTree;
-  lRef: string;
+  lSingleNode: IAccessibilityScanNode;
 begin
-  lRttiCache := TAgentBridgeRttiPropertyCache.Create;
-  try
-    lTree := nil;
-    lIncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
-    if lIncludeAccessibility then
+  lSingleNode := nil;
+  lIncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
+  if lIncludeAccessibility then
+  begin
+    if aControl is TCustomForm then
     begin
-      if aControl is TCustomForm then
-      begin
-        lForm := TCustomForm(aControl);
-      end else begin
-        lForm := GetParentForm(aControl, False);
-      end;
-
-      if lForm <> nil then
-      begin
-        lTree := TAccessibilityScanner.ScanForm(lForm);
-      end else begin
-        lIncludeAccessibility := False;
-      end;
+      lForm := TCustomForm(aControl);
+    end else begin
+      lForm := GetParentForm(aControl, False);
     end;
 
-    lRect := ControlScreenRectFromSnapshot(aControl);
-    TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
-    lFocusedHandle := GetFocus;
-    lControl := ControlJson(aControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache, lRef,
-      aIncludeMaskedText);
-    lResponse := TJSONObject.Create;
-    AddBool(lResponse, 'ok', True);
-    lResponse.AddPair('cmd', 'control.info');
-    AddInt(lResponse, 'protocolVersion', cAgentBridgeProtocolVersion);
-    AddBool(lResponse, 'includeAccessibility', lIncludeAccessibility);
-    lResponse.AddPair('detail', MapDetailName(aDetail));
-    AddUInt(lResponse, 'snapshotId', fSnapshotId);
-    lResponse.AddPair('control', lControl);
-    Result := lResponse;
-  finally
-    lRttiCache.Free;
+    if lForm <> nil then
+    begin
+      lSingleNode := TAccessibilityScannerInternals.ScanSingleControl(lForm, aControl);
+    end else begin
+      lIncludeAccessibility := False;
+    end;
+  end;
+
+  lRect := ControlScreenRectFromSnapshot(aControl);
+  TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
+  lFocusedHandle := GetFocus;
+  if aDetail = abmdFull then
+  begin
+    lGridReaders := SnapshotRegisteredGridReaders;
+  end;
+
+  Result := TAgentBridgeControlInfoPayload.Create;
+  try
+    Result.IncludeAccessibility := lIncludeAccessibility;
+    Result.Detail := aDetail;
+    Result.SnapshotId := fSnapshotId;
+    CaptureControlRecord(aControl, '', 0, lRect, nil, lSingleNode, aDetail, lFocusedHandle, lGridReaders,
+      aIncludeMaskedText, Result.Control);
+  except
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -2144,6 +2903,7 @@ begin
   fObservedControls := TList<TComponent>.Create;
   fRefsByControl := TDictionary<TControl, string>.Create;
   fScreenRectsByControl := TDictionary<TControl, TRect>.Create;
+  fSnapshotRefPrefix := '@s0a';
 end;
 
 destructor TAccessibilityAgentBridgeState.Destroy;
@@ -2173,6 +2933,227 @@ begin
   end;
 end;
 
+procedure TAccessibilityAgentBridgeState.CaptureControlRecord(aControl: TControl; const aParentRef: string;
+  aDepth: Integer; const aScreenRect: TRect; const aTree: IAccessibilityScanTree;
+  const aSingleNode: IAccessibilityScanNode; aDetail: TAccessibilityAgentBridgeMapDetail; aFocusedHandle: HWND;
+  const aGridReaders: TArray<TAgentBridgeGridReader>; aIncludeMaskedText: Boolean;
+  out aCapture: TAgentBridgeControlCapture);
+var
+  lAccessibleName: string;
+  lCaption: string;
+  lCellIsPassword: Boolean;
+  lCheckBox: TCustomCheckBox;
+  lComboBox: TCustomComboBox;
+  lGrid: TStringGrid;
+  lGridRow: Integer;
+  lIsPassword: Boolean;
+  lListBox: TCustomListBox;
+  lMeta: PBridgeClassMeta;
+  lNode: IAccessibilityScanNode;
+  lPageControl: TPageControl;
+  lProcessAllowsReadback: Boolean;
+  lProtectValue: Boolean;
+  lRadioButton: TRadioButton;
+  lStoredCol: Integer;
+  lText: string;
+  lValue: string;
+  lWindowHandle: HWND;
+begin
+  aCapture := Default(TAgentBridgeControlCapture);
+  aCapture.Ref := RegisterControl(aControl);
+  fScreenRectsByControl.AddOrSetValue(aControl, aScreenRect);
+  aCapture.ParentRef := aParentRef;
+  aCapture.Depth := aDepth;
+
+  lMeta := GetBridgeClassMeta(aControl);
+  aCapture.Name := aControl.Name;
+  aCapture.ClassName := lMeta.ClassNameText;
+  aCapture.ControlTypeId := lMeta.ControlTypeId;
+  aCapture.ControlTypeName := lMeta.ControlTypeName;
+  aCapture.Visible := aControl.Visible;
+  aCapture.Enabled := aControl.Enabled;
+
+  lWindowHandle := 0;
+  if bcfWinControl in lMeta.Flags then
+  begin
+    if TWinControl(aControl).HandleAllocated then
+    begin
+      lWindowHandle := TAgentBridgeWinControlAccess(aControl).WindowHandle;
+    end;
+    aCapture.Focused := (lWindowHandle <> 0) and (lWindowHandle = aFocusedHandle);
+    aCapture.TabStop := TWinControl(aControl).TabStop;
+    aCapture.TabOrder := TWinControl(aControl).TabOrder;
+    aCapture.Handle := UInt64(NativeUInt(lWindowHandle)); //PALOFF WARN63 explicit handle-width conversion
+  end else begin
+    aCapture.TabOrder := -1;
+  end;
+  aCapture.ScreenRect := aScreenRect;
+
+  if aDetail <> abmdFull then
+  begin
+    Exit;
+  end;
+
+  aCapture.HasFullState := True;
+  if aSingleNode <> nil then
+  begin
+    lNode := aSingleNode;
+  end else if aTree <> nil then
+  begin
+    lNode := aTree.FindNode(aControl);
+  end else begin
+    lNode := nil;
+  end;
+
+  lIsPassword := TAccessibilityEditProtection.ReadMaskAndName(aControl, lNode, lAccessibleName);
+  lCellIsPassword := False;
+  lGrid := nil;
+  lGridRow := 0;
+  lStoredCol := 0;
+  if bcfStringGrid in lMeta.Flags then
+  begin
+    lGrid := TStringGrid(aControl);
+    if TAccessibilityGridText.IsTmsGrid(lGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lGrid) then
+    begin
+      lGrid := nil;
+    end else begin
+      lGridRow := lGrid.Row;
+      lStoredCol := TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col);
+      lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGridRow);
+      if not fRefsByControl.ContainsKey(aControl) then
+      begin
+        aCapture.StateOmitted := True;
+        Exit;
+      end;
+    end;
+  end else if (Length(aGridReaders) > 0) and
+    TryReadGridSnapshotWithReaders(aControl, aIncludeMaskedText, aGridReaders, aCapture.GridSnapshot) then
+  begin
+    aCapture.HasGridSnapshot := True;
+    lCellIsPassword := aCapture.GridSnapshot.HasMaskedCells;
+  end;
+
+  if lIsPassword or lCellIsPassword or (bcfCustomEdit in lMeta.Flags) then
+  begin
+    aCapture.HasIsPassword := True;
+    aCapture.IsPassword := lIsPassword or lCellIsPassword;
+  end;
+
+  lProcessAllowsReadback := TAccessibilityEditProtection.ProcessAllowsReadback;
+  lCaption := '';
+  if not lIsPassword or lProcessAllowsReadback then
+  begin
+    lCaption := ReadMetaCaption(aControl, lMeta);
+  end;
+  aCapture.Caption := TAccessibilityEditProtection.ProtectText(aControl, lCaption,
+    lIsPassword and not lProcessAllowsReadback, False);
+
+  if aCapture.HasGridSnapshot then
+  begin
+    aCapture.Value := aCapture.GridSnapshot.TabText;
+  end else begin
+    lValue := '';
+    if lGrid <> nil then
+    begin
+      if (not lCellIsPassword or TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText)) and
+        (lStoredCol >= 0) and (lStoredCol < lGrid.ColCount) and (lGridRow >= 0) and (lGridRow < lGrid.RowCount) then
+      begin
+        lValue := lGrid.Cells[lStoredCol, lGridRow];
+      end;
+    end else if not lIsPassword then
+    begin
+      lValue := ReadMetaText(aControl, lMeta);
+    end else if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
+    begin
+      lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
+    end;
+    lProtectValue := (lIsPassword or lCellIsPassword) and
+      not TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText);
+    aCapture.Value := TAccessibilityEditProtection.ProtectText(aControl, lValue, lProtectValue, False);
+  end;
+
+  aCapture.Hint := TAccessibilityEditProtection.ProtectText(aControl, TAccessibilityText.Clean(aControl.Hint),
+    lIsPassword and not lProcessAllowsReadback, True);
+  aCapture.AccessibleName := TAccessibilityEditProtection.ProtectText(aControl, lAccessibleName,
+    lIsPassword and not lProcessAllowsReadback, True);
+  if lNode <> nil then
+  begin
+    aCapture.HelpText := TAccessibilityEditProtection.ProtectText(aControl, lNode.HelpText,
+      lIsPassword and not lProcessAllowsReadback, True);
+  end;
+
+  aCapture.StateKind := lMeta.StateKind;
+  case lMeta.StateKind of
+    bskCheckBox:
+      begin
+        lCheckBox := TCustomCheckBox(aControl);
+        aCapture.StateChecked := TAgentBridgeCheckBoxAccess(lCheckBox).Checked;
+        aCapture.StateToggleName := CheckBoxStateName(Ord(TAgentBridgeCheckBoxAccess(lCheckBox).State),
+          aCapture.StateChecked);
+      end;
+    bskRadioButton:
+      begin
+        lRadioButton := TRadioButton(aControl);
+        aCapture.StateSelected := lRadioButton.Checked;
+      end;
+    bskListBox:
+      begin
+        lListBox := TCustomListBox(aControl);
+        aCapture.StateItemCount := 0;
+        aCapture.StateItemIndex := -1;
+        lText := '';
+        if lListBox.HandleAllocated then
+        begin
+          aCapture.StateItemCount := lListBox.Items.Count;
+          aCapture.StateItemIndex := lListBox.ItemIndex;
+          if (not lIsPassword or lProcessAllowsReadback) and
+            (aCapture.StateItemIndex >= 0) and (aCapture.StateItemIndex < aCapture.StateItemCount) then
+          begin
+            lText := TAccessibilityText.Clean(lListBox.Items[aCapture.StateItemIndex]);
+          end;
+        end;
+        aCapture.StateSelectedText := TAccessibilityEditProtection.ProtectText(aControl, lText,
+          lIsPassword and not lProcessAllowsReadback, False);
+      end;
+    bskComboBox:
+      begin
+        lComboBox := TCustomComboBox(aControl);
+        aCapture.StateItemCount := 0;
+        aCapture.StateItemIndex := -1;
+        if lComboBox.HandleAllocated then
+        begin
+          aCapture.StateItemCount := lComboBox.Items.Count;
+          aCapture.StateItemIndex := lComboBox.ItemIndex;
+        end;
+        lText := '';
+        if not lIsPassword or lProcessAllowsReadback then
+        begin
+          if (aCapture.StateItemIndex >= 0) and (aCapture.StateItemIndex < aCapture.StateItemCount) then
+          begin
+            lText := TAccessibilityText.Clean(lComboBox.Items[aCapture.StateItemIndex]);
+          end else begin
+            lText := TAccessibilityText.Clean(ReadMetaText(lComboBox, lMeta));
+          end;
+        end;
+        aCapture.StateSelectedText := TAccessibilityEditProtection.ProtectText(aControl, lText,
+          lIsPassword and not lProcessAllowsReadback, False);
+      end;
+    bskPageControl:
+      begin
+        lPageControl := TPageControl(aControl);
+        aCapture.StateActivePageIndex := lPageControl.ActivePageIndex;
+        if lPageControl.ActivePage <> nil then
+        begin
+          aCapture.StateActivePageName := lPageControl.ActivePage.Name;
+          aCapture.StateActivePageCaption := TAccessibilityEditProtection.ProtectText(lPageControl.ActivePage,
+            TAccessibilityText.Clean(lPageControl.ActivePage.Caption),
+            (lIsPassword or TAccessibilityEditProtection.IsMasked(lPageControl.ActivePage)) and
+            not lProcessAllowsReadback, False);
+        end;
+      end;
+  end;
+end;
+
 procedure TAccessibilityAgentBridgeState.AddChildControls(aParent: TWinControl; const aParentRef: string;
   aDepth: Integer; const aParentClientOrigin: TPoint; var aContext: TAgentBridgeFormMapContext);
 var
@@ -2180,8 +3161,10 @@ var
   lChild: TControl;
   lChildClientOrigin: TPoint;
   lChildCount: Integer;
+  lChildIndex: Integer;
   lChildRef: string;
   lChildRect: TRect;
+  lNewCapacity: Integer;
 begin
   if aDepth > aContext.MaxDepth then
   begin
@@ -2210,10 +3193,22 @@ begin
     end;
 
     Inc(lChildCount);
+    lChildIndex := aContext.ControlCount;
     Inc(aContext.ControlCount);
+    if aContext.ControlCount > aContext.ControlsCapacity then
+    begin
+      lNewCapacity := aContext.ControlsCapacity * 2;
+      if lNewCapacity < 64 then
+      begin
+        lNewCapacity := 64;
+      end;
+      SetLength(aContext.Controls, lNewCapacity);
+      aContext.ControlsCapacity := lNewCapacity;
+    end;
     lChildRect := ControlScreenRectFromParentOrigin(lChild, aParentClientOrigin);
-    aContext.Controls.AddElement(ControlJson(lChild, aParentRef, aDepth, lChildRect, aContext.Tree, aContext.Detail,
-      aContext.FocusedHandle, aContext.RttiCache, lChildRef, aContext.IncludeMaskedText));
+    CaptureControlRecord(lChild, aParentRef, aDepth, lChildRect, aContext.Tree, nil, aContext.Detail,
+      aContext.FocusedHandle, aContext.GridReaders, aContext.IncludeMaskedText, aContext.Controls[lChildIndex]);
+    lChildRef := aContext.Controls[lChildIndex].Ref;
     if not fControlsByRef.ContainsKey(lChildRef) then
     begin
       aContext.ChildrenTruncated := True;
@@ -2238,35 +3233,8 @@ end;
 
 function TryReadRegisteredGridSnapshot(aControl: TControl; aIncludeMaskedText: Boolean;
   out aSnapshot: TAgentBridgeGridSnapshot): Boolean;
-var
-  i: Integer;
-  lReaders: TArray<TAgentBridgeGridReader>;
 begin
-  Result := False;
-  aSnapshot := Default(TAgentBridgeGridSnapshot);
-  if (aControl = nil) or (gCommandsLock = nil) then
-  begin
-    Exit;
-  end;
-
-  System.TMonitor.Enter(gCommandsLock);
-  try
-    if (gGridReaders = nil) or (gGridReaders.Count = 0) then
-    begin
-      Exit;
-    end;
-    lReaders := gGridReaders.ToArray;
-  finally
-    System.TMonitor.Exit(gCommandsLock);
-  end;
-
-  for i := 0 to High(lReaders) do
-  begin
-    if Assigned(lReaders[i]) and lReaders[i](aControl, aIncludeMaskedText, aSnapshot) then
-    begin
-      Exit(True);
-    end;
-  end;
+  Result := TryReadGridSnapshotWithReaders(aControl, aIncludeMaskedText, SnapshotRegisteredGridReaders, aSnapshot);
 end;
 
 procedure AddGridSnapshotToState(aState: TJSONObject; const aSnapshot: TAgentBridgeGridSnapshot);
@@ -2530,95 +3498,95 @@ begin
   aJson.AddPair('targetPoints', lTargetPoints);
 end;
 
-function FormMapResponse(aRoot: TJSONObject; const aContext: TAgentBridgeFormMapContext): TJSONObject;
-begin
-  Result := TJSONObject.Create;
-  AddBool(Result, 'ok', True);
-  Result.AddPair('cmd', 'form.map');
-  AddInt(Result, 'protocolVersion', cAgentBridgeProtocolVersion);
-  AddBool(Result, 'includeAccessibility', aContext.IncludeAccessibility);
-  AddBool(Result, 'visibleOnly', aContext.VisibleOnly);
-  Result.AddPair('detail', MapDetailName(aContext.Detail));
-  AddUInt(Result, 'snapshotId', aContext.SnapshotId);
-  Result.AddPair('refModel', 'snapshot');
-  AddInt(Result, 'maxDepth', aContext.MaxDepth);
-  AddInt(Result, 'maxChildren', aContext.MaxChildren);
-  AddInt(Result, 'maxControls', aContext.MaxControls);
-  AddInt(Result, 'controlCount', aContext.ControlCount);
-  AddBool(Result, 'depthTruncated', aContext.DepthTruncated);
-  AddBool(Result, 'childrenTruncated', aContext.ChildrenTruncated);
-  AddBool(Result, 'controlsTruncated', aContext.ControlsTruncated);
-  Result.AddPair('form', aRoot);
-  Result.AddPair('controls', aContext.Controls);
-end;
-
-function TAccessibilityAgentBridgeState.BuildFormMap(aForm: TCustomForm; aIncludeAccessibility: Boolean;
+function TAccessibilityAgentBridgeState.BuildFormMapPrepared(aForm: TCustomForm; aIncludeAccessibility: Boolean;
   aVisibleOnly: Boolean; aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
-  aMaxControls: Integer; aIncludeMaskedText: Boolean): TJSONObject;
+  aMaxControls: Integer; aIncludeMaskedText: Boolean): TAgentBridgeFormMapPayload;
 var
   lContext: TAgentBridgeFormMapContext;
   lFormClientOrigin: TPoint;
   lFormRef: string;
   lGuide: string;
-  lRttiCache: TAgentBridgeRttiPropertyCache;
-  lRoot: TJSONObject;
+  lInitialCapacity: Integer;
   lRootRect: TRect;
 begin
-  lRttiCache := TAgentBridgeRttiPropertyCache.Create;
+  InvalidateSnapshot;
+  fForm := aForm;
+  fNextRefIndex := 0;
+  lContext := Default(TAgentBridgeFormMapContext);
+  lContext.Detail := aDetail;
+  lContext.IncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
+  lContext.IncludeMaskedText := aIncludeMaskedText;
+  lContext.MaxChildren := aMaxChildren;
+  lContext.MaxControls := aMaxControls;
+  lContext.MaxDepth := aMaxDepth;
+  lContext.SnapshotId := fSnapshotId;
+  lContext.VisibleOnly := aVisibleOnly;
+  if aDetail = abmdFull then
+  begin
+    lContext.GridReaders := SnapshotRegisteredGridReaders;
+  end;
+  if lContext.IncludeAccessibility then
+  begin
+    lContext.Tree := TAccessibilityScanner.ScanForm(aForm);
+  end;
+
+  lRootRect := ControlScreenRect(aForm);
+  TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
+  lContext.FocusedHandle := GetFocus;
+
+  Result := TAgentBridgeFormMapPayload.Create;
   try
-    InvalidateSnapshot;
-    fForm := aForm;
-    fNextRefIndex := 0;
-    lContext := Default(TAgentBridgeFormMapContext);
-    lContext.Detail := aDetail;
-    lContext.IncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
-    lContext.IncludeMaskedText := aIncludeMaskedText;
-    lContext.MaxChildren := aMaxChildren;
-    lContext.MaxControls := aMaxControls;
-    lContext.MaxDepth := aMaxDepth;
-    lContext.RttiCache := lRttiCache;
-    lContext.SnapshotId := fSnapshotId;
-    lContext.VisibleOnly := aVisibleOnly;
-    if lContext.IncludeAccessibility then
+    CaptureControlRecord(aForm, '', 0, lRootRect, lContext.Tree, nil, lContext.Detail, lContext.FocusedHandle,
+      lContext.GridReaders, lContext.IncludeMaskedText, Result.Root);
+    lFormRef := Result.Root.Ref;
+    if TryReadFormAgentGuide(aForm, lGuide) then
     begin
-      lContext.Tree := TAccessibilityScanner.ScanForm(aForm);
+      Result.Root.HasGuide := True;
+      Result.Root.Guide := lGuide;
     end;
 
-    lRootRect := ControlScreenRect(aForm);
-    TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
-    lContext.FocusedHandle := GetFocus;
-    lRoot := ControlJson(aForm, '', 0, lRootRect, lContext.Tree, lContext.Detail, lContext.FocusedHandle,
-      lContext.RttiCache, lFormRef, lContext.IncludeMaskedText);
-    try
-      if TryReadFormAgentGuide(aForm, lGuide) then
-      begin
-        lRoot.AddPair('guide', lGuide);
-      end;
-      lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
-      lContext.Controls := TJSONArray.Create;
-      AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
-    except
-      // A child's property getter can raise; free the partial map before the error response is built.
-      lContext.Controls.Free;
-      lRoot.Free;
-      raise;
+    lInitialCapacity := aForm.ComponentCount;
+    if lInitialCapacity < 32 then
+    begin
+      lInitialCapacity := 32;
     end;
-    Result := FormMapResponse(lRoot, lContext);
-  finally
-    lRttiCache.Free;
+    if lInitialCapacity > aMaxControls then
+    begin
+      lInitialCapacity := aMaxControls;
+    end;
+    SetLength(lContext.Controls, lInitialCapacity);
+    lContext.ControlsCapacity := lInitialCapacity;
+
+    lFormClientOrigin := ControlClientOriginForChildren(aForm, lRootRect);
+    AddChildControls(aForm, lFormRef, 1, lFormClientOrigin, lContext);
+
+    Result.IncludeAccessibility := lContext.IncludeAccessibility;
+    Result.VisibleOnly := lContext.VisibleOnly;
+    Result.Detail := lContext.Detail;
+    Result.SnapshotId := lContext.SnapshotId;
+    Result.MaxDepth := lContext.MaxDepth;
+    Result.MaxChildren := lContext.MaxChildren;
+    Result.MaxControls := lContext.MaxControls;
+    Result.ControlCount := lContext.ControlCount;
+    Result.DepthTruncated := lContext.DepthTruncated;
+    Result.ChildrenTruncated := lContext.ChildrenTruncated;
+    Result.ControlsTruncated := lContext.ControlsTruncated;
+    Result.Controls := lContext.Controls;
+  except
+    Result.Free;
+    raise;
   end;
 end;
 
-function TAccessibilityAgentBridgeState.BuildProviderMap(aForm: TCustomForm; aDetail: TAccessibilityAgentBridgeMapDetail;
-  aMaxDepth: Integer; aMaxChildren: Integer; aIncludeMaskedText: Boolean): TJSONObject;
+function TAccessibilityAgentBridgeState.BuildProviderMapPrepared(aForm: TCustomForm;
+  aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
+  aIncludeMaskedText: Boolean): TAgentBridgeProviderMapPayload;
 var
   lNodeCount: Integer;
   lOwnsProvider: Boolean;
   lProvider: IAccessibilityProviderNode;
   lProviderSource: string;
   lRawProvider: IRawElementProviderSimple;
-  lResponse: TJSONObject;
-  lRoot: TJSONObject;
 begin
   lProvider := nil;
   lOwnsProvider := False;
@@ -2631,27 +3599,26 @@ begin
     lProviderSource := 'transient';
     lOwnsProvider := True;
   end;
+  Result := TAgentBridgeProviderMapPayload.Create;
   try
-    lNodeCount := 0;
-    lRoot := ProviderNodeJson(lRawProvider, 0, aMaxDepth, aMaxChildren, aDetail, lNodeCount, aIncludeMaskedText);
-
-    lResponse := TJSONObject.Create;
-    AddBool(lResponse, 'ok', True);
-    lResponse.AddPair('cmd', 'provider.map');
-    AddInt(lResponse, 'protocolVersion', cAgentBridgeProtocolVersion);
-    lResponse.AddPair('source', 'maxlogic-provider');
-    lResponse.AddPair('providerTreeSource', lProviderSource);
-    lResponse.AddPair('detail', MapDetailName(aDetail));
-    AddInt(lResponse, 'maxDepth', aMaxDepth);
-    AddInt(lResponse, 'maxChildren', aMaxChildren);
-    AddInt(lResponse, 'nodeCount', lNodeCount);
-    lResponse.AddPair('root', lRoot);
-    Result := lResponse;
-  finally
-    if lOwnsProvider and (lProvider <> nil) then
-    begin
-      lProvider.Disconnect;
+    try
+      lNodeCount := 0;
+      CaptureProviderNode(lRawProvider, 0, aMaxDepth, aMaxChildren, aDetail, Result.Nodes, lNodeCount,
+        aIncludeMaskedText);
+      Result.ProviderTreeSource := lProviderSource;
+      Result.Detail := aDetail;
+      Result.MaxDepth := aMaxDepth;
+      Result.MaxChildren := aMaxChildren;
+      Result.NodeCount := lNodeCount;
+    finally
+      if lOwnsProvider and (lProvider <> nil) then
+      begin
+        lProvider.Disconnect;
+      end;
     end;
+  except
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -2659,7 +3626,7 @@ procedure TAccessibilityAgentBridgeState.ClearSnapshot;
 var
   i: Integer;
 begin
-  for i := 0 to Pred(fObservedControls.Count) do
+  for i := Pred(fObservedControls.Count) downto 0 do
   begin
     fObservedControls[i].RemoveFreeNotification(Self);
   end;
@@ -2676,6 +3643,7 @@ procedure TAccessibilityAgentBridgeState.InvalidateSnapshot;
 begin
   ClearSnapshot;
   Inc(fSnapshotId);
+  fSnapshotRefPrefix := '@s' + UIntToStr(fSnapshotId) + 'a';
 end;
 
 function TAccessibilityAgentBridgeState.ControlAtScreenPoint(aParent: TWinControl; const aPoint: TPoint): TControl;
@@ -2757,8 +3725,7 @@ function TAccessibilityAgentBridgeState.ControlJson(aControl: TControl; const aP
   aIncludeMaskedText: Boolean): TJSONObject;
 begin
   aRef := RegisterControl(aControl);
-  fScreenRectsByControl.Remove(aControl);
-  fScreenRectsByControl.Add(aControl, aScreenRect);
+  fScreenRectsByControl.AddOrSetValue(aControl, aScreenRect);
   Result := TJSONObject.Create;
   try
     Result.AddPair('ref', aRef);
@@ -2862,10 +3829,12 @@ begin
   Result := ControlScreenRect(aControl);
 end;
 
-function TAccessibilityAgentBridgeState.Execute(aRequest: TJSONObject): TJSONObject;
+function TAccessibilityAgentBridgeState.Execute(aRequest: TJSONObject;
+  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
 var
   lCommand: string;
 begin
+  aPrepared := nil;
   lCommand := RequestString(aRequest, 'cmd');
   if lCommand = 'hello' then
   begin
@@ -2878,16 +3847,16 @@ begin
     Result := ExecuteWindowInfo(aRequest);
   end else if lCommand = 'form.map' then
   begin
-    Result := ExecuteFormMap(aRequest);
+    Result := ExecuteFormMapPrepared(aRequest, aPrepared);
   end else if lCommand = 'form.layoutCheck' then
   begin
     Result := ExecuteFormLayoutCheck(aRequest);
   end else if lCommand = 'provider.map' then
   begin
-    Result := ExecuteProviderMap(aRequest);
+    Result := ExecuteProviderMapPrepared(aRequest, aPrepared);
   end else if lCommand = 'control.info' then
   begin
-    Result := ExecuteControlInfo(aRequest);
+    Result := ExecuteControlInfoPrepared(aRequest, aPrepared);
   end else if lCommand = 'control.resolve' then
   begin
     Result := ExecuteControlResolve(aRequest);
@@ -3266,17 +4235,20 @@ begin
   Result := SuccessMutation('control.click', 'synthetic-vcl-mouse-messages', True);
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteControlInfo(aRequest: TJSONObject): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteControlInfoPrepared(aRequest: TJSONObject;
+  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
 var
   lControl: TControl;
 begin
+  aPrepared := nil;
   if not ResolveControl(aRequest, lControl) then
   begin
     Exit(Failure('stale_ref', 'Control ref is unknown or no longer alive.'));
   end;
 
-  Result := BuildControlInfo(lControl, RequestBool(aRequest, 'includeAccessibility', False),
+  aPrepared := BuildControlInfoPrepared(lControl, RequestBool(aRequest, 'includeAccessibility', False),
     RequestMapDetail(aRequest), RequestIncludesMaskedText(aRequest));
+  Result := nil;
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
@@ -3926,7 +4898,7 @@ begin
         end;
       end;
 
-      if lChild is TWinControl then
+      if (lChild is TWinControl) and (TWinControl(lChild).ControlCount > 0) then
       begin
         CheckLayoutContainer(aForm, TWinControl(lChild), lChildPath, aPpi, aIsBaseline, aBitmap,
           aBaselineOverlaps, aFindings);
@@ -4349,36 +5321,43 @@ begin
   end;
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteFormMap(aRequest: TJSONObject): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteFormMapPrepared(aRequest: TJSONObject;
+  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
 var
   lForm: TCustomForm;
 begin
+  aPrepared := nil;
   lForm := ResolveForm(aRequest);
   if lForm = nil then
   begin
     Exit(Failure('form_not_found', 'Requested form was not found.'));
   end;
 
-  Result := BuildFormMap(lForm, RequestBool(aRequest, 'includeAccessibility', True),
+  aPrepared := BuildFormMapPrepared(lForm, RequestBool(aRequest, 'includeAccessibility', True),
     RequestBool(aRequest, 'visibleOnly', False), RequestMapDetail(aRequest),
     RequestBoundedInt(aRequest, 'maxDepth', cFormMapDefaultMaxDepth, 0, cFormMapMaximumMaxDepth),
     RequestBoundedInt(aRequest, 'maxChildren', cFormMapDefaultMaxChildren, 1, cFormMapMaximumMaxChildren),
     RequestBoundedInt(aRequest, 'maxControls', cFormMapDefaultMaxControls, 1, cFormMapMaximumMaxControls),
     RequestIncludesMaskedText(aRequest));
+  Result := nil;
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteProviderMap(aRequest: TJSONObject): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteProviderMapPrepared(aRequest: TJSONObject;
+  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
 var
   lForm: TCustomForm;
 begin
+  aPrepared := nil;
   lForm := ResolveForm(aRequest);
   if lForm = nil then
   begin
     Exit(Failure('form_not_found', 'Requested form was not found.'));
   end;
 
-  Result := BuildProviderMap(lForm, RequestMapDetail(aRequest), RequestBoundedInt(aRequest, 'maxDepth', 3, 0, 16),
-    RequestBoundedInt(aRequest, 'maxChildren', 200, 1, 2000), RequestIncludesMaskedText(aRequest));
+  aPrepared := BuildProviderMapPrepared(lForm, RequestMapDetail(aRequest),
+    RequestBoundedInt(aRequest, 'maxDepth', 3, 0, 16), RequestBoundedInt(aRequest, 'maxChildren', 200, 1, 2000),
+    RequestIncludesMaskedText(aRequest));
+  Result := nil;
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteFormsList: TJSONObject;
@@ -5661,9 +6640,14 @@ begin
     except
       on lError: Exception do
       begin
-        if lTarget is TControl then
+        // Target destruction during Click already transitioned the operation via Notification; do not touch freed lTarget.
+        if lQueuedOperation.Status <> abosRunning then
         begin
-          var lControl := lTarget as TControl;
+          Exit;
+        end;
+        if (lQueuedOperation.Target <> nil) and (lQueuedOperation.Target is TControl) then
+        begin
+          var lControl := TControl(lQueuedOperation.Target); //PALOFF STWA6 guarded by is TControl
           lQueuedOperation.MarkFailed('invoke_failed', lError.ClassName + ': ' +
             RedactBridgeControlText(lControl, lError.Message, TAccessibilityEditProtection.IsMasked(lControl)));
         end else begin
@@ -5689,7 +6673,7 @@ begin
     Exit;
   end;
 
-  Result := '@s' + UIntToStr(fSnapshotId) + 'a' + IntToStr(fNextRefIndex);
+  Result := fSnapshotRefPrefix + IntToStr(fNextRefIndex);
   Inc(fNextRefIndex);
   fControlsByRef.Add(Result, aControl);
   fRefsByControl.Add(aControl, Result);
@@ -5987,51 +6971,71 @@ begin
     (((aElapsedTicks mod TStopwatch.Frequency) * 1000) div TStopwatch.Frequency);
 end;
 
+procedure AppendBridgeTimingToBuilder(aBuilder: TStringBuilder; aHasLeadingFields: Boolean;
+  aRequestElapsedTicks: Int64; const aTicks: TAgentBridgeTimingTicks;
+  const aThreadIds: TAgentBridgeTimingThreadIds);
+begin
+  if aHasLeadingFields then
+  begin
+    aBuilder.Append(',');
+  end;
+  aBuilder.Append('"elapsedMs":');
+  aBuilder.Append(ElapsedMillisecondsFromTicks(aRequestElapsedTicks));
+  aBuilder.Append(',"elapsedTicks":');
+  aBuilder.Append(aRequestElapsedTicks);
+  aBuilder.Append(',"captureBuildElapsedMs":');
+  aBuilder.Append(ElapsedMillisecondsFromTicks(aTicks[btpCapture]));
+  aBuilder.Append(',"captureBuildElapsedTicks":');
+  aBuilder.Append(aTicks[btpCapture]);
+  aBuilder.Append(',"synchronizedElapsedMs":');
+  aBuilder.Append(ElapsedMillisecondsFromTicks(aTicks[btpSynchronized]));
+  aBuilder.Append(',"synchronizedElapsedTicks":');
+  aBuilder.Append(aTicks[btpSynchronized]);
+  aBuilder.Append(',"serializationElapsedMs":');
+  aBuilder.Append(ElapsedMillisecondsFromTicks(aTicks[btpSerialization]));
+  aBuilder.Append(',"serializationElapsedTicks":');
+  aBuilder.Append(aTicks[btpSerialization]);
+  aBuilder.Append(',"parseElapsedMs":');
+  aBuilder.Append(ElapsedMillisecondsFromTicks(aTicks[btpParse]));
+  aBuilder.Append(',"parseElapsedTicks":');
+  aBuilder.Append(aTicks[btpParse]);
+  aBuilder.Append(',"stopwatchFrequency":');
+  aBuilder.Append(TStopwatch.Frequency);
+  aBuilder.Append(',"parseThreadId":');
+  aBuilder.Append(aThreadIds[btpParse]);
+  aBuilder.Append(',"captureThreadId":');
+  aBuilder.Append(aThreadIds[btpCapture]);
+  aBuilder.Append(',"serializationThreadId":');
+  aBuilder.Append(aThreadIds[btpSerialization]);
+  aBuilder.Append('}');
+end;
+
 function AppendBridgeTiming(const aJson: string; aRequestElapsedTicks: Int64;
   const aTicks: TAgentBridgeTimingTicks; const aThreadIds: TAgentBridgeTimingThreadIds): string;
 var
-  lSeparator: string;
-  lTiming: string;
+  lBuilder: TStringBuilder;
 begin
-  if Length(aJson) < 2 then
-  begin
-    Exit(FailureResponse('serialization_error', 'Agent bridge response was not a JSON object.'));
-  end;
-  if aJson[Length(aJson)] <> '}' then
+  if (Length(aJson) < 2) or (aJson[Length(aJson)] <> '}') then
   begin
     Exit(FailureResponse('serialization_error', 'Agent bridge response was not a JSON object.'));
   end;
 
-  if aJson = '{}' then
-  begin
-    lSeparator := '';
-  end else begin
-    lSeparator := ',';
+  lBuilder := TStringBuilder.Create(Length(aJson) + 384);
+  try
+    lBuilder.Append(aJson, 0, Pred(Length(aJson)));
+    AppendBridgeTimingToBuilder(lBuilder, aJson <> '{}', aRequestElapsedTicks, aTicks, aThreadIds);
+    Result := lBuilder.ToString;
+  finally
+    lBuilder.Free;
   end;
-
-  lTiming := lSeparator +
-    '"elapsedMs":' + IntToStr(ElapsedMillisecondsFromTicks(aRequestElapsedTicks)) +
-    ',"elapsedTicks":' + IntToStr(aRequestElapsedTicks) +
-    ',"captureBuildElapsedMs":' + IntToStr(ElapsedMillisecondsFromTicks(aTicks[btpCapture])) +
-    ',"captureBuildElapsedTicks":' + IntToStr(aTicks[btpCapture]) +
-    ',"synchronizedElapsedMs":' + IntToStr(ElapsedMillisecondsFromTicks(aTicks[btpSynchronized])) +
-    ',"synchronizedElapsedTicks":' + IntToStr(aTicks[btpSynchronized]) +
-    ',"serializationElapsedMs":' + IntToStr(ElapsedMillisecondsFromTicks(aTicks[btpSerialization])) +
-    ',"serializationElapsedTicks":' + IntToStr(aTicks[btpSerialization]) +
-    ',"parseElapsedMs":' + IntToStr(ElapsedMillisecondsFromTicks(aTicks[btpParse])) +
-    ',"parseElapsedTicks":' + IntToStr(aTicks[btpParse]) +
-    ',"stopwatchFrequency":' + IntToStr(TStopwatch.Frequency) +
-    ',"parseThreadId":' + UIntToStr(aThreadIds[btpParse]) +
-    ',"captureThreadId":' + UIntToStr(aThreadIds[btpCapture]) +
-    ',"serializationThreadId":' + UIntToStr(aThreadIds[btpSerialization]) + '}';
-  Result := Copy(aJson, 1, Pred(Length(aJson))) + lTiming;
 end;
 
-function CaptureBridgeResponse(aRequest: TJSONObject; out aElapsedTicks: Int64;
-  out aThreadId: Cardinal): TJSONObject;
+function CaptureBridgeResponse(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse;
+  out aElapsedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
 var
   lStartedTicks: Int64;
 begin
+  aPrepared := nil;
   aThreadId := GetCurrentThreadId;
   lStartedTicks := TStopwatch.GetTimeStamp;
   try
@@ -6040,10 +7044,11 @@ begin
       Result := FailureJson('wrong_thread', 'Agent bridge commands must run on the VCL main thread.');
     end else begin
       try
-        Result := BridgeState.Execute(aRequest);
+        Result := BridgeState.Execute(aRequest, aPrepared);
       except
         on lException: Exception do
         begin
+          FreeAndNil(aPrepared);
           Result := FailureJson('exception', 'Agent bridge command failed (' + lException.ClassName + ').');
         end;
       end;
@@ -6052,9 +7057,38 @@ begin
     aElapsedTicks := TStopwatch.GetTimeStamp - lStartedTicks;
   end;
 
-  if Result = nil then
+  if (Result = nil) and (aPrepared = nil) then
   begin
     Result := FailureJson('exception', 'Agent bridge command produced no response.');
+  end;
+end;
+
+function SerializePreparedBridgeResponse(aPrepared: TAgentBridgePreparedResponse; aRequestStartedTicks: Int64;
+  var aTicks: TAgentBridgeTimingTicks; var aThreadIds: TAgentBridgeTimingThreadIds): string;
+var
+  lBuilder: TStringBuilder;
+  lStartedTicks: Int64;
+begin
+  aThreadIds[btpSerialization] := GetCurrentThreadId;
+  lStartedTicks := TStopwatch.GetTimeStamp;
+  lBuilder := TStringBuilder.Create(aPrepared.EstimatedCapacity + 384);
+  try
+    try
+      lBuilder.Append('{');
+      aPrepared.WriteBody(lBuilder);
+      aTicks[btpSerialization] := TStopwatch.GetTimeStamp - lStartedTicks;
+      AppendBridgeTimingToBuilder(lBuilder, True, TStopwatch.GetTimeStamp - aRequestStartedTicks, aTicks, aThreadIds);
+      Result := lBuilder.ToString;
+    except
+      on lException: Exception do
+      begin
+        aTicks[btpSerialization] := TStopwatch.GetTimeStamp - lStartedTicks;
+        Result := FailureResponse('serialization_error',
+          'Agent bridge serialization failed (' + lException.ClassName + ').');
+      end;
+    end;
+  finally
+    lBuilder.Free;
   end;
 end;
 
@@ -6153,7 +7187,8 @@ type
     function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
-    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+    function TakeResponse(out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
+      out aThreadId: Cardinal): TJSONObject;
   end;
 
   TAgentBridgeCapture = class(TInterfacedObject, IAgentBridgeCapture)
@@ -6163,6 +7198,7 @@ type
     fCaptureTicks: Int64;
     fCompleted: TEvent;
     fPipe: THandle;
+    fPrepared: TAgentBridgePreparedResponse;
     fRequest: TJSONObject;
     fResponse: TJSONObject;
     fState: Integer;
@@ -6178,7 +7214,8 @@ type
     function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
-    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+    function TakeResponse(out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
+      out aThreadId: Cardinal): TJSONObject;
   end;
 
 var
@@ -6207,6 +7244,9 @@ begin
   // started process. Callers that still hold the admission keep their own reference. Production code never calls this.
   // The bridge state stays when it still tracks a control or holds a queued or running operation, so the leak monitor
   // reports entries that outlive their test (for example a destroyed control left in the snapshot maps).
+  gBridgeClassMetaBuckets := nil;
+  gBridgeClassMetaCount := 0;
+  gBridgeClassMetaMask := 0;
   if (gBridgeState <> nil) and gBridgeState.IsIdle then
   begin
     FreeAndNil(gBridgeState);
@@ -6226,6 +7266,7 @@ begin
     if (gGridReaders <> nil) and (gGridReaders.Count = 0) then
     begin
       FreeAndNil(gGridReaders);
+      gGridReaderCount := 0;
     end;
   finally
     System.TMonitor.Exit(gCommandsLock);
@@ -6444,6 +7485,7 @@ begin
   // Covers a failure to queue Run. A queued Run holds its own reference and releases in its finally block.
   ReleaseAdmission;
   fCaptureException.Free;
+  fPrepared.Free;
   fResponse.Free;
   fRequest.Free;
   fCompleted.Free;
@@ -6514,7 +7556,7 @@ begin
     end;
     try
       lStartedTicks := TStopwatch.GetTimeStamp;
-      fResponse := CaptureBridgeResponse(fRequest, fCaptureTicks, fThreadId);
+      fResponse := CaptureBridgeResponse(fRequest, fPrepared, fCaptureTicks, fThreadId);
       fSynchronizedTicks := TStopwatch.GetTimeStamp - lStartedTicks; //PALOFF WARN52 same-width tick arithmetic
     except
       fCaptureException := AcquireExceptionObject;
@@ -6578,11 +7620,12 @@ begin
   end;
 end;
 
-function TAgentBridgeCapture.TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64;
-  out aThreadId: Cardinal): TJSONObject;
+function TAgentBridgeCapture.TakeResponse(out aPrepared: TAgentBridgePreparedResponse;
+  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
 var
   lException: TObject;
 begin
+  aPrepared := nil;
   if fCaptureException <> nil then
   begin
     lException := fCaptureException;
@@ -6592,12 +7635,15 @@ begin
   aCaptureTicks := fCaptureTicks;
   aSynchronizedTicks := fSynchronizedTicks;
   aThreadId := fThreadId;
+  aPrepared := fPrepared;
+  fPrepared := nil;
   Result := fResponse;
   fResponse := nil;
 end;
 
 function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle;
-  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+  out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
+  out aThreadId: Cardinal): TJSONObject;
 var
   lCapture: IAgentBridgeCapture;
   lFailureMessage: string;
@@ -6605,6 +7651,7 @@ var
   lValue: TJSONValue;
   lWaitMs: Int64;
 begin
+  aPrepared := nil;
   aCaptureTicks := 0;
   aSynchronizedTicks := 0;
   aThreadId := 0;
@@ -6657,7 +7704,7 @@ begin
       end;
       Exit(FailureJson('exception', lFailureMessage));
     end;
-    Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
+    Result := lCapture.TakeResponse(aPrepared, aCaptureTicks, aSynchronizedTicks, aThreadId);
   finally
     // Even an enqueue or wait exception must end use of the worker-owned handle.
     lCapture.CancelPending;
@@ -6668,6 +7715,7 @@ function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: 
   aStopHandle, aPipe: THandle): string;
 var
   lPhaseStartedTicks: Int64;
+  lPrepared: TAgentBridgePreparedResponse;
   lRequest: TJSONObject;
   lRequestStartedTicks: Int64;
   lResponse: TJSONObject;
@@ -6676,6 +7724,7 @@ var
 begin
   lThreadIds[btpSynchronized] := 0;
   lRequestStartedTicks := TStopwatch.GetTimeStamp;
+  lPrepared := nil;
   lResponse := nil;
   try
     lResponse := ParseBridgeRequest(aRequestJson, lRequest, lTicks[btpParse], lThreadIds[btpParse]);
@@ -6684,15 +7733,15 @@ begin
     begin
       if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
       begin
-        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lTicks[btpCapture],
+        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lPrepared, lTicks[btpCapture],
           lTicks[btpSynchronized], lThreadIds[btpCapture]);
-        if lResponse = nil then
+        if (lResponse = nil) and (lPrepared = nil) then
         begin
           Exit('');
         end;
       end else begin
         lPhaseStartedTicks := TStopwatch.GetTimeStamp;
-        lResponse := CaptureBridgeResponse(lRequest, lTicks[btpCapture], lThreadIds[btpCapture]);
+        lResponse := CaptureBridgeResponse(lRequest, lPrepared, lTicks[btpCapture], lThreadIds[btpCapture]);
         lTicks[btpSynchronized] := TStopwatch.GetTimeStamp - lPhaseStartedTicks; //PALOFF WARN52 same-width tick arithmetic
       end;
     end else begin
@@ -6701,9 +7750,15 @@ begin
       lTicks[btpSynchronized] := 0;
     end;
 
-    Result := SerializeBridgeResponse(lResponse, lTicks[btpSerialization], lThreadIds[btpSerialization]);
-    Result := AppendBridgeTiming(Result, TStopwatch.GetTimeStamp - lRequestStartedTicks, lTicks, lThreadIds);
+    if lPrepared <> nil then
+    begin
+      Result := SerializePreparedBridgeResponse(lPrepared, lRequestStartedTicks, lTicks, lThreadIds);
+    end else begin
+      Result := SerializeBridgeResponse(lResponse, lTicks[btpSerialization], lThreadIds[btpSerialization]);
+      Result := AppendBridgeTiming(Result, TStopwatch.GetTimeStamp - lRequestStartedTicks, lTicks, lThreadIds);
+    end;
   finally
+    lPrepared.Free;
     lResponse.Free;
     lRequest.Free;
   end;
@@ -6790,6 +7845,7 @@ begin
     if not gGridReaders.Contains(aReader) then
     begin
       gGridReaders.Add(aReader);
+      gGridReaderCount := gGridReaders.Count;
     end;
   finally
     System.TMonitor.Exit(gCommandsLock);
@@ -6839,6 +7895,7 @@ begin
     if (gGridReaders <> nil) and gGridReaders.Contains(aReader) then
     begin
       gGridReaders.Remove(aReader);
+      gGridReaderCount := gGridReaders.Count;
       Result := True;
     end;
   finally
@@ -6853,6 +7910,10 @@ initialization
 finalization
   gCaptureAdmission := nil;
   gCaptureAdmissionLock.Free;
+  gBridgeClassMetaBuckets := nil;
+  gBridgeClassMetaCount := 0;
+  gBridgeClassMetaMask := 0;
+  gGridReaderCount := 0;
   FreeAndNil(gGridReaders);
   FreeAndNil(gRegisteredCommands);
   FreeAndNil(gCommandsLock);

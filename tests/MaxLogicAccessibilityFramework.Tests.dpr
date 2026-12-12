@@ -32,6 +32,9 @@ uses
   MaxLogic.Accessibility.UiaClientHarness in 'src\MaxLogic.Accessibility.UiaClientHarness.pas',
   MaxLogic.Accessibility.VclAdapters.Tests in 'src\MaxLogic.Accessibility.VclAdapters.Tests.pas',
   AccessibilityDemoMainForm in '..\demos\AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm},
+  MaxLogic.Accessibility.AgentBridge.Capture in '..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas',
+  MaxLogic.Accessibility.AgentBridge.LayoutCheck in '..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas',
+  MaxLogic.Accessibility.AgentBridge.Properties in '..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas',
   MaxLogic.Accessibility.VclHelpers in '..\src\MaxLogic.Accessibility.VclHelpers.pas',
   MaxLogic.Accessibility.WindowHooks in '..\src\MaxLogic.Accessibility.WindowHooks.pas',
   MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';

@@ -317,12 +317,19 @@ type
     CanMaskStatic: Boolean;
   end;
 
+  TAccessibilityScanNode = class;
+
+  TScanChildEntry = record
+    Intf: IAccessibilityScanNode;
+    Node: TAccessibilityScanNode;
+  end;
+
   TAccessibilityScanNode = class(TInterfacedObject, IAccessibilityScanNode,
     IAccessibilityScanNodeLabelRelationship, IScannedNameForMask)
   private
     fAssociatedLabelControl: TControl;
-    fChildren: TList<IAccessibilityScanNode>;
-    fChildNodes: TArray<TAccessibilityScanNode>;
+    fChildCount: Integer;
+    fChildren: TArray<TScanChildEntry>;
     fControl: TControl;
     fEditNames: IScanEditNames;
     fHelpText: string;
@@ -332,8 +339,6 @@ type
     constructor Create(aControl: TControl; const aName: string; const aHelpText: string;
       aAssociatedLabelControl: TControl; const aEditNames: IScanEditNames = nil; aWatchName: Boolean = False);
     function AssociatedLabelControl: TControl;
-    destructor Destroy; override;
-    procedure AddChild(const aChild: IAccessibilityScanNode);
     procedure AddConcreteChild(aChild: TAccessibilityScanNode);
     function Child(aIndex: Integer): IAccessibilityScanNode;
     function ChildCount: Integer;
@@ -2461,37 +2466,18 @@ begin
   Result := fAssociatedLabelControl;
 end;
 
-destructor TAccessibilityScanNode.Destroy;
-begin
-  fChildren.Free;
-  inherited Destroy;
-end;
-
-procedure TAccessibilityScanNode.AddChild(const aChild: IAccessibilityScanNode);
-begin
-  if fChildren = nil then
-  begin
-    fChildren := TList<IAccessibilityScanNode>.Create;
-  end;
-  fChildren.Add(aChild);
-end;
-
 function TAccessibilityScanNode.Child(aIndex: Integer): IAccessibilityScanNode;
 begin
-  if fChildren = nil then
+  if (aIndex < 0) or (aIndex >= fChildCount) then
   begin
-    ErrorArgumentOutOfRange(aIndex, -1, Self);
+    ErrorArgumentOutOfRange(aIndex, fChildCount - 1, Self);
   end;
-  Result := fChildren[aIndex];
+  Result := fChildren[aIndex].Intf;
 end;
 
 function TAccessibilityScanNode.ChildCount: Integer;
 begin
-  if fChildren = nil then
-  begin
-    Exit(0);
-  end;
-  Result := fChildren.Count;
+  Result := fChildCount;
 end;
 
 function TAccessibilityScanNode.Control: TControl;
@@ -2529,19 +2515,21 @@ end;
 
 procedure TAccessibilityScanNode.AddConcreteChild(aChild: TAccessibilityScanNode);
 var
-  lCount: Integer;
+  lNewCapacity: Integer;
 begin
-  if fChildren = nil then
+  if fChildCount = Length(fChildren) then
   begin
-    fChildren := TList<IAccessibilityScanNode>.Create;
+    if fChildCount = 0 then
+    begin
+      lNewCapacity := 4;
+    end else begin
+      lNewCapacity := fChildCount * 2;
+    end;
+    SetLength(fChildren, lNewCapacity);
   end;
-  fChildren.Add(aChild);
-  lCount := fChildren.Count;
-  if Length(fChildNodes) < lCount then
-  begin
-    SetLength(fChildNodes, fChildren.Capacity);
-  end;
-  fChildNodes[lCount - 1] := aChild;
+  fChildren[fChildCount].Intf := aChild;
+  fChildren[fChildCount].Node := aChild;
+  Inc(fChildCount);
 end;
 
 constructor TAccessibilityScanTree.Create(aRootObject: TAccessibilityScanNode; const aRoot: IAccessibilityScanNode;
@@ -2591,12 +2579,9 @@ begin
     fFlattenedNodes[aFlatIndex] := lNodeIntf;
     Inc(aFlatIndex);
   end;
-  if aNode.fChildren <> nil then
+  for i := 0 to Pred(aNode.fChildCount) do
   begin
-    for i := 0 to Pred(aNode.fChildren.Count) do
-    begin
-      PopulateFromConcreteNode(aNode.fChildNodes[i], False, aFlatIndex);
-    end;
+    PopulateFromConcreteNode(aNode.fChildren[i].Node, False, aFlatIndex);
   end;
 end;
 

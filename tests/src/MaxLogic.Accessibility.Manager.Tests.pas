@@ -1346,18 +1346,6 @@ const
 type
   TWinControlAccess = class(TWinControl);
 
-  TInstalledFormMarkerStorageAccess = class(TComponent)
-  public
-    fHook: TObject;
-  end;
-
-  TFormWindowHookStorageAccess = class(TComponent)
-  public
-    fApi: IAccessibilityUiaApi;
-    fChildHooks: TList<TObject>;
-    fChildHooksByControl: TDictionary<Pointer, TObject>;
-  end;
-
   IFormInstallRecorder = interface(IAccessibilityFormInstaller)
     ['{89B798B7-0880-4AE5-B799-58E4EB14DF22}']
     function CountFor(aForm: TCustomForm): Integer;
@@ -15854,9 +15842,7 @@ var
   lDone: Boolean;
   lEdit: TReleasedControlStorageEdit;
   lForm: TForm;
-  lFormHook: TFormWindowHookStorageAccess;
   lLookup: IAccessibilityVclProviderLookup;
-  lMarker: TComponent;
   lMessage: TMessage;
   lReleasedAddress: Pointer;
   lRemovedNode: IAccessibilityProviderNode;
@@ -15880,11 +15866,7 @@ begin
     Assert.IsTrue(lLookup.TryFindProviderForControl(lEdit, lRemovedProvider));
     Assert.IsTrue(Supports(lRemovedProvider, IAccessibilityProviderNode, lRemovedNode));
     Assert.IsTrue(lForm.ComponentCount > lComponentCountBeforeInstall, 'installed marker component');
-    lMarker := lForm.Components[lComponentCountBeforeInstall];
-    lFormHook := TFormWindowHookStorageAccess(
-      TInstalledFormMarkerStorageAccess(lMarker).fHook); //PALOFF STWA6 test-only private layout mirror
-    Assert.AreEqual<NativeInt>(1, lFormHook.fChildHooks.Count, 'initial child hook count'); //PALOFF reviewed live hook-list mirror
-    Assert.AreEqual<NativeInt>(1, lFormHook.fChildHooksByControl.Count, 'initial child hook index count'); //PALOFF reviewed live hook-index mirror
+    Assert.AreEqual(1, TAccessibilityManagerInternals.ChildHookCount(lForm), 'initial child hook count');
 
     TReleasedControlStorageEdit.RetainNextInstanceStorage;
     lReleasedAddress := Pointer(lEdit);
@@ -15892,8 +15874,7 @@ begin
     lDone := True;
     Application.OnIdle(Application, lDone);
     Assert.IsTrue(lRemovedNode.IsDisconnected);
-    Assert.AreEqual<NativeInt>(0, lFormHook.fChildHooks.Count, 'released child hook count');
-    Assert.AreEqual<NativeInt>(0, lFormHook.fChildHooksByControl.Count, 'released child hook index count');
+    Assert.AreEqual(0, TAccessibilityManagerInternals.ChildHookCount(lForm), 'released child hook count');
 
     TReleasedControlStorageEdit.ReuseRetainedInstanceStorage;
     lEdit := TReleasedControlStorageEdit.Create(lForm);
@@ -15906,8 +15887,7 @@ begin
 
     Assert.IsTrue(lLookup.TryFindProviderForControl(lEdit, lCurrentProvider));
     Assert.IsFalse(lCurrentProvider = lRemovedProvider, 'replacement provider identity');
-    Assert.AreEqual<NativeInt>(1, lFormHook.fChildHooks.Count, 'replacement child hook count');
-    Assert.AreEqual<NativeInt>(1, lFormHook.fChildHooksByControl.Count, 'replacement child hook index count');
+    Assert.AreEqual(1, TAccessibilityManagerInternals.ChildHookCount(lForm), 'replacement child hook count');
     lMessage := Default(TMessage);
     lMessage.Msg := WM_SETFOCUS;
     lEdit.WindowProc(lMessage);

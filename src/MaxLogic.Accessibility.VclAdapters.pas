@@ -293,15 +293,10 @@ type
   IAccessibilityVclRootProvider = interface
     ['{28654175-22FB-4F34-BDE7-8D82E7087897}']
     procedure AddHitTestRoot(const aRoot: IRawElementProviderFragmentRoot);
-    procedure RegisterControlProvider(aControl: TControl; const aProvider: IRawElementProviderFragment);
+    procedure RegisterControlProvider(aControl: TControl; const aNode: IAccessibilityProviderNode);
   end;
 
   TExplicitTextAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
-  public
-    function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
-  end;
-
-  TPanelAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
   public
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
   end;
@@ -350,7 +345,6 @@ type
     fMaterializedTabSheets: THashSet<Pointer>;
     fNextRuntimeId: Integer;
     fProviderNodesByControl: TDictionary<Pointer, IAccessibilityProviderNode>;
-    fProvidersByControl: TDictionary<Pointer, IRawElementProviderFragment>;
     fRegistry: IAccessibilityAdapterRegistry;
     fRuntimeApi: IAccessibilityUiaApi;
     function AddMissingProviderChildren(const aParentProvider: IAccessibilityProviderNode;
@@ -376,7 +370,7 @@ type
       const aApi: IAccessibilityUiaApi);
     destructor Destroy; override;
     procedure AddHitTestRoot(const aRoot: IRawElementProviderFragmentRoot);
-    procedure RegisterControlProvider(aControl: TControl; const aProvider: IRawElementProviderFragment);
+    procedure RegisterControlProvider(aControl: TControl; const aNode: IAccessibilityProviderNode);
     function ReconcileProviderHierarchy(const aTree: IAccessibilityScanTree): Boolean;
     function TryFindProviderForControl(aControl: TControl; out aProvider: IRawElementProviderSimple): Boolean;
     function VclGeometryPartitionsHoverTargets: Boolean;
@@ -3104,7 +3098,7 @@ begin
     aProvider.AddChild(lChildProvider);
     if aRootProvider <> nil then
     begin
-      aRootProvider.RegisterControlProvider(aScanNode.Child(i).Control, lChildProvider.FragmentProvider);
+      aRootProvider.RegisterControlProvider(aScanNode.Child(i).Control, lChildProvider);
     end;
 
     lChildManagesOwnTree := Supports(lChildProvider.RawElementProvider, IRawElementProviderFragmentRoot,
@@ -3183,17 +3177,6 @@ begin
   end else begin
     Result := TAccessibilityControlInfo.Omit;
   end;
-end;
-
-function TPanelAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
-  TAccessibilityControlInfo;
-begin
-  if FallbackHasUsefulExplicitText(aControl, aFallback) or HasUsefulExplicitText(aControl) then
-  begin
-    Exit(TAccessibilityControlInfo.Include(aControl, aFallback.Name, aFallback.HelpText));
-  end;
-
-  Result := TAccessibilityControlInfo.Omit;
 end;
 
 function TNamedContainerAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
@@ -3657,7 +3640,7 @@ begin
       end;
       lChildProvider := CreateProviderForNode(aScanNode.Child(i), fRegistry, fNextRuntimeId, fRuntimeApi);
       lParentHierarchy.InsertChildAt(i, lChildProvider);
-      RegisterControlProvider(aScanNode.Child(i).Control, lChildProvider.FragmentProvider);
+      RegisterControlProvider(aScanNode.Child(i).Control, lChildProvider);
       lChildManagesOwnTree := Supports(lChildProvider.RawElementProvider,
         IRawElementProviderFragmentRoot, lChildHitTestRoot);
       if lChildManagesOwnTree then
@@ -3765,12 +3748,10 @@ begin
   fMaterializedTabSheets := THashSet<Pointer>.Create;
   fNextRuntimeId := 1;
   fProviderNodesByControl := TDictionary<Pointer, IAccessibilityProviderNode>.Create;
-  fProvidersByControl := TDictionary<Pointer, IRawElementProviderFragment>.Create;
 end;
 
 destructor TAccessibilityVclFormProviderRoot.Destroy;
 begin
-  fProvidersByControl.Free;
   fProviderNodesByControl.Free;
   fHitTestRoots.Free;
   fMaterializedTabSheets.Free;
@@ -3811,27 +3792,20 @@ begin
 end;
 
 procedure TAccessibilityVclFormProviderRoot.RegisterControlProvider(aControl: TControl;
-  const aProvider: IRawElementProviderFragment);
+  const aNode: IAccessibilityProviderNode);
 var
-  lNode: IAccessibilityProviderNode;
   lNodeInternal: IAccessibilityProviderNodeInternal;
 begin
-  if (aControl <> nil) and (aProvider <> nil) then
+  if (aControl <> nil) and (aNode <> nil) then
   begin
     if (aControl is TPageControl) or (aControl is TTabSheet) then
     begin
       fHasPageControls := True;
     end;
-    fProvidersByControl.AddOrSetValue(Pointer(aControl), aProvider);
-    if Supports(aProvider, IAccessibilityProviderNode, lNode) then
+    fProviderNodesByControl.AddOrSetValue(Pointer(aControl), aNode);
+    if not Supports(aNode, IAccessibilityProviderNodeInternal, lNodeInternal) or
+      not (lNodeInternal.ProviderObject is TAccessibilityVclControlProvider) then
     begin
-      fProviderNodesByControl.AddOrSetValue(Pointer(aControl), lNode);
-      if not Supports(lNode, IAccessibilityProviderNodeInternal, lNodeInternal) or
-        not (lNodeInternal.ProviderObject is TAccessibilityVclControlProvider) then
-      begin
-        fHasCustomProviders := True;
-      end;
-    end else begin
       fHasCustomProviders := True;
     end;
   end;
@@ -3957,7 +3931,6 @@ begin
         end;
       end;
       fProviderNodesByControl.Remove(lControlKey);
-      fProvidersByControl.Remove(lControlKey);
       Result := True;
     end;
   finally
@@ -4085,6 +4058,7 @@ function TAccessibilityVclFormProviderRoot.TryFindControlProvider(aControl: TCon
   out aProvider: IRawElementProviderFragment): Boolean;
 var
   lControl: TControl;
+  lNode: IAccessibilityProviderNode;
 begin
   aProvider := nil;
   Result := False;
@@ -4096,9 +4070,13 @@ begin
   lControl := aControl;
   while lControl <> nil do
   begin
-    if fProvidersByControl.TryGetValue(Pointer(lControl), aProvider) and (aProvider <> nil) then
+    if fProviderNodesByControl.TryGetValue(Pointer(lControl), lNode) and (lNode <> nil) then
     begin
-      Exit(True);
+      aProvider := lNode.FragmentProvider;
+      if aProvider <> nil then
+      begin
+        Exit(True);
+      end;
     end;
 
     lControl := lControl.Parent;
@@ -4129,11 +4107,6 @@ begin
     end;
 
     lWindow := lWindow.Parent;
-  end;
-
-  if lPageControl = nil then
-  begin
-    Exit;
   end;
 
   if (lPageControl = nil) or ((fForm <> nil) and not fForm.ContainsControl(lPageControl)) then
@@ -7232,6 +7205,7 @@ function TAccessibilityStringGridCellProvider.DoGetBoundingRectangle(out aValue:
 var
   lCellProbeCount: Integer;
   lCellRect: TRect;
+  lHasRect: Boolean;
   lMetricsEnabled: Boolean;
   lStopwatch: TStopwatch;
   lTopLeft: TPoint;
@@ -7244,44 +7218,23 @@ begin
   end;
 
   lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if not lMetricsEnabled then
+  lCellProbeCount := 0;
+  if lMetricsEnabled then
   begin
-    if fGrid is TStringGrid then
-    begin
-      if not TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect) then
-      begin
-        Exit;
-      end;
-    end else if not TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect) then
-    begin
-      Exit;
-    end;
-
-    lTopLeft := fGrid.ClientToScreen(lCellRect.TopLeft);
-    aValue.Left := lTopLeft.X;
-    aValue.Top := lTopLeft.Y;
-    aValue.Width := lCellRect.Width;
-    aValue.Height := lCellRect.Height;
-    Result := True;
-    Exit;
+    lStopwatch := TStopwatch.StartNew;
+    Inc(lCellProbeCount);
+  end else begin
+    lStopwatch := Default(TStopwatch);
   end;
 
-  lCellProbeCount := 0;
-  lStopwatch := TStopwatch.StartNew;
-
   try
-    if lMetricsEnabled then
-    begin
-      Inc(lCellProbeCount);
-    end;
-
     if fGrid is TStringGrid then
     begin
-      if not TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect) then
-      begin
-        Exit;
-      end;
-    end else if not TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect) then
+      lHasRect := TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect);
+    end else begin
+      lHasRect := TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
+    end;
+    if not lHasRect then
     begin
       Exit;
     end;
@@ -9430,7 +9383,7 @@ begin
   aRegistry.RegisterAdapter(TToolBar, TNamedContainerAdapter.Create);
   aRegistry.RegisterAdapter(TToolButton, TExplicitTextAdapter.Create);
   aRegistry.RegisterAdapter(TPageControl, TNamedContainerAdapter.Create);
-  aRegistry.RegisterAdapter(TCustomPanel, TPanelAdapter.Create);
+  aRegistry.RegisterAdapter(TCustomPanel, TExplicitTextAdapter.Create);
   aRegistry.RegisterAdapter(TCustomMemo, TMemoAdapter.Create);
   aRegistry.RegisterAdapter(TCustomListBox, TListBoxAdapter.Create);
   aRegistry.RegisterAdapter(TCustomStatusBar, TStatusBarAdapter.Create);

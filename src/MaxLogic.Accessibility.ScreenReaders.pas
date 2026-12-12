@@ -58,32 +58,42 @@ begin
   Result := fSignals <> [];
 end;
 
-class function TAccessibilityScreenReaderDetector.Detect: TAccessibilityScreenReaderDetection;
-var
-  lSystemEnabled: Boolean;
+function BuildScreenReaderDetection(aQuerySucceeded: Boolean; aSystemEnabled: Boolean;
+  aUiaClientsListening: Boolean): TAccessibilityScreenReaderDetection;
 begin
   Result := Default(TAccessibilityScreenReaderDetection);
-  lSystemEnabled := False;
-  Result.fSystemScreenReaderQuerySucceeded := TryQuerySystemScreenReaderParameter(lSystemEnabled);
-  if Result.fSystemScreenReaderQuerySucceeded then
+  Result.fSystemScreenReaderQuerySucceeded := aQuerySucceeded;
+  if aQuerySucceeded then
   begin
-    Result.fSystemScreenReaderParameter := lSystemEnabled;
-    if lSystemEnabled then
+    Result.fSystemScreenReaderParameter := aSystemEnabled;
+    if aSystemEnabled then
     begin
       Include(Result.fSignals, srsSystemScreenReaderParameter);
     end;
   end;
 
-  Result.fUiaClientsListening := MaxLogic.Accessibility.UIAutomationCore.UiaClientsAreListening <> BOOL(False);
-  if Result.fUiaClientsListening then
+  Result.fUiaClientsListening := aUiaClientsListening;
+  if aUiaClientsListening then
   begin
     Include(Result.fSignals, srsUiaClientListener);
   end;
 end;
 
+class function TAccessibilityScreenReaderDetector.Detect: TAccessibilityScreenReaderDetection;
+var
+  lQuerySucceeded: Boolean;
+  lSystemEnabled: Boolean;
+begin
+  lSystemEnabled := False;
+  lQuerySucceeded := TryQuerySystemScreenReaderParameter(lSystemEnabled);
+  Result := BuildScreenReaderDetection(lQuerySucceeded, lSystemEnabled,
+    MaxLogic.Accessibility.UIAutomationCore.UiaClientsAreListening <> BOOL(False));
+end;
+
 class function TAccessibilityScreenReaderDetector.Detect(
   const aProbe: IAccessibilityScreenReaderProbe): TAccessibilityScreenReaderDetection;
 var
+  lQuerySucceeded: Boolean;
   lSystemEnabled: Boolean;
 begin
   if aProbe = nil then
@@ -91,23 +101,9 @@ begin
     raise EArgumentException.Create('Screen-reader probe is required.');
   end;
 
-  Result := Default(TAccessibilityScreenReaderDetection);
   lSystemEnabled := False;
-  Result.fSystemScreenReaderQuerySucceeded := aProbe.TryGetSystemScreenReaderParameter(lSystemEnabled);
-  if Result.fSystemScreenReaderQuerySucceeded then
-  begin
-    Result.fSystemScreenReaderParameter := lSystemEnabled;
-    if lSystemEnabled then
-    begin
-      Include(Result.fSignals, srsSystemScreenReaderParameter);
-    end;
-  end;
-
-  Result.fUiaClientsListening := aProbe.UiaClientsAreListening;
-  if Result.fUiaClientsListening then
-  begin
-    Include(Result.fSignals, srsUiaClientListener);
-  end;
+  lQuerySucceeded := aProbe.TryGetSystemScreenReaderParameter(lSystemEnabled);
+  Result := BuildScreenReaderDetection(lQuerySucceeded, lSystemEnabled, aProbe.UiaClientsAreListening);
 end;
 
 class function TAccessibilityScreenReaderDetector.IsLikelyActive: Boolean;

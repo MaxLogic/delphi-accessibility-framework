@@ -176,8 +176,6 @@ type
     TextKind: TBridgeTextKind;
     TextProp: PPropInfo;
     StateKind: TBridgeStateKind;
-    AgentGuideProp: PPropInfo;
-    HasAgentGuideProp: Boolean;
     HasCaptionProp: Boolean;
     HasTextProp: Boolean;
   end;
@@ -251,7 +249,19 @@ type
   TAgentBridgePreparedResponse = class
   public
     function EstimatedCapacity: Integer; virtual;
+    function HasBodyFields: Boolean; virtual;
     procedure WriteBody(aBuilder: TStringBuilder); virtual; abstract;
+  end;
+
+  TAgentBridgeJsonPayload = class(TAgentBridgePreparedResponse)
+  private
+    fJson: TJSONObject;
+  public
+    constructor Create(aJson: TJSONObject);
+    destructor Destroy; override;
+    function EstimatedCapacity: Integer; override;
+    function HasBodyFields: Boolean; override;
+    procedure WriteBody(aBuilder: TStringBuilder); override;
   end;
 
   TAgentBridgeFormMapPayload = class(TAgentBridgePreparedResponse)
@@ -283,6 +293,16 @@ type
     procedure WriteBody(aBuilder: TStringBuilder); override;
   end;
 
+  TAgentBridgeControlsInfoPayload = class(TAgentBridgePreparedResponse)
+  public
+    Controls: TArray<TAgentBridgeControlCapture>;
+    Detail: TAccessibilityAgentBridgeMapDetail;
+    IncludeAccessibility: Boolean;
+    SnapshotId: UInt64;
+    function EstimatedCapacity: Integer; override;
+    procedure WriteBody(aBuilder: TStringBuilder); override;
+  end;
+
   TAgentBridgeProviderMapPayload = class(TAgentBridgePreparedResponse)
   public
     Detail: TAccessibilityAgentBridgeMapDetail;
@@ -295,13 +315,10 @@ type
     procedure WriteBody(aBuilder: TStringBuilder); override;
   end;
 
-  TAgentBridgeRttiPropertyCache = class
-  private
-    fPropsByClass: TObjectDictionary<NativeUInt, TDictionary<string, PPropInfo>>;
-  public
-    constructor Create;
-    destructor Destroy; override;
-    function Lookup(aObject: TObject; const aPropertyName: string): PPropInfo;
+  TSnapshotControlEntry = record
+    HasScreenRect: Boolean;
+    Ref: string;
+    ScreenRect: TRect;
   end;
 
   TAgentBridgeFormMapContext = record
@@ -331,21 +348,19 @@ type
   TAccessibilityAgentBridgeState = class(TComponent)
   private
     fControlsByRef: TDictionary<string, TControl>;
+    fEntriesByControl: TDictionary<TControl, TSnapshotControlEntry>;
     fForm: TCustomForm;
     fNextRefIndex: Integer;
     fNextOperationSequence: UInt64;
-    fObservedControls: TList<TComponent>;
     fOperations: TDictionary<string, TAgentBridgeOperation>;
-    fRefsByControl: TDictionary<TControl, string>;
-    fScreenRectsByControl: TDictionary<TControl, TRect>;
     fSnapshotId: UInt64;
     fSnapshotRefPrefix: string;
     function BuildControlInfoPrepared(aControl: TControl; aIncludeAccessibility: Boolean;
       aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TAgentBridgeControlInfoPayload;
     function BuildControlTarget(aControl: TControl): TJSONObject;
     function BuildControlAncestors(aControl: TControl): TJSONArray;
-    function BuildControlsInfo(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
-      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
+    function BuildControlsInfoPrepared(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
+      aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TAgentBridgePreparedResponse;
     function BuildFormMapPrepared(aForm: TCustomForm; aIncludeAccessibility: Boolean; aVisibleOnly: Boolean;
       aDetail: TAccessibilityAgentBridgeMapDetail; aMaxDepth: Integer; aMaxChildren: Integer;
       aMaxControls: Integer; aIncludeMaskedText: Boolean): TAgentBridgeFormMapPayload;
@@ -358,10 +373,6 @@ type
       out aCapture: TAgentBridgeControlCapture);
     procedure CancelPendingOperations(const aErrorCode: string; const aErrorMessage: string);
     function ControlAtScreenPoint(aParent: TWinControl; const aPoint: TPoint): TControl;
-    function ControlJson(aControl: TControl; const aParentRef: string; aDepth: Integer;
-      const aScreenRect: TRect; const aTree: IAccessibilityScanTree; aDetail: TAccessibilityAgentBridgeMapDetail;
-      aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string;
-      aIncludeMaskedText: Boolean = False): TJSONObject;
     function ControlClientOriginForChildren(aControl: TControl; const aScreenRect: TRect): TPoint;
     function ControlIsVisibleChildInActivePage(aControl: TControl): Boolean;
     function ControlScreenRect(aControl: TControl): TRect;
@@ -371,12 +382,12 @@ type
     function ExecuteActionInvoke(aRequest: TJSONObject): TJSONObject;
     function ExecuteAppCall(aRequest: TJSONObject): TJSONObject;
     function ExecuteAppCommands: TJSONObject;
-    function ExecuteControlInfoPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+    function ExecuteControlInfoPrepared(aRequest: TJSONObject): TAgentBridgePreparedResponse;
     function ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
-    function ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
+    function ExecuteControlsInfoPrepared(aRequest: TJSONObject): TAgentBridgePreparedResponse;
     function ExecuteFocus(aRequest: TJSONObject): TJSONObject;
     function ExecuteFormLayoutCheck(aRequest: TJSONObject): TJSONObject;
-    function ExecuteFormMapPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+    function ExecuteFormMapPrepared(aRequest: TJSONObject): TAgentBridgePreparedResponse;
     function ExecuteFormsList: TJSONObject;
     function ExecuteGetProperty(aRequest: TJSONObject): TJSONObject;
     function ExecuteHello: TJSONObject;
@@ -385,7 +396,7 @@ type
     function ExecuteKeyboardTab(aRequest: TJSONObject): TJSONObject;
     function ExecuteOperationStatus(aRequest: TJSONObject): TJSONObject;
     function ExecuteProviderHotspots: TJSONObject;
-    function ExecuteProviderMapPrepared(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+    function ExecuteProviderMapPrepared(aRequest: TJSONObject): TAgentBridgePreparedResponse;
     function ExecuteSelect(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetChecked(aRequest: TJSONObject): TJSONObject;
     function ExecuteSetProperty(aRequest: TJSONObject): TJSONObject;
@@ -403,11 +414,7 @@ type
     function MakeOperationRoom: Boolean;
     procedure AddChildControls(aParent: TWinControl; const aParentRef: string; aDepth: Integer;
       const aParentClientOrigin: TPoint; var aContext: TAgentBridgeFormMapContext);
-    procedure AddControlState(aJson: TJSONObject; aControl: TControl; const aTree: IAccessibilityScanTree;
-      aRttiCache: TAgentBridgeRttiPropertyCache; aIncludeMaskedText: Boolean);
     procedure AddControlResolutionContext(aJson: TJSONObject; aControl: TControl);
-    procedure AddControlTargeting(aJson: TJSONObject; aControl: TControl; const aScreenRect: TRect;
-      aFocusedHandle: HWND);
     procedure CheckLayoutContainer(aForm: TCustomForm; aParent: TWinControl; const aParentPath: string;
       aPpi: Integer; aIsBaseline: Boolean; aBitmap: TBitmap; aBaselineOverlaps: THashSet<string>;
       aFindings: TJSONArray);
@@ -416,6 +423,7 @@ type
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
     function RefForControl(aControl: TControl; out aRef: string): Boolean;
     function RegisterControl(aControl: TControl): string;
+    procedure RememberControlScreenRect(aControl: TControl; const aScreenRect: TRect);
     function ResolveControl(aRequest: TJSONObject; out aControl: TControl): Boolean;
     function ResolveRequestControl(aRequest: TJSONObject; aRequireActionable: Boolean; out aControl: TControl;
       out aFailure: TJSONObject; aAllowFormTarget: Boolean = False): Boolean;
@@ -431,7 +439,7 @@ type
   public
     constructor Create; reintroduce;
     destructor Destroy; override;
-    function Execute(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+    function Execute(aRequest: TJSONObject): TAgentBridgePreparedResponse;
   end;
 
 var
@@ -535,51 +543,6 @@ begin
       Result := 'succeeded';
   else
     Result := 'failed';
-  end;
-end;
-
-constructor TAgentBridgeRttiPropertyCache.Create;
-begin
-  inherited Create;
-  fPropsByClass := TObjectDictionary<NativeUInt, TDictionary<string, PPropInfo>>.Create([doOwnsValues]);
-end;
-
-destructor TAgentBridgeRttiPropertyCache.Destroy;
-begin
-  fPropsByClass.Free;
-  inherited Destroy;
-end;
-
-function TAgentBridgeRttiPropertyCache.Lookup(aObject: TObject; const aPropertyName: string): PPropInfo;
-var
-  lClassInfo: PTypeInfo;
-  lClassKey: NativeUInt;
-  lProperties: TDictionary<string, PPropInfo>;
-begin
-  Result := nil;
-  if aObject = nil then
-  begin
-    Exit;
-  end;
-
-  lClassInfo := aObject.ClassInfo;
-  if lClassInfo = nil then
-  begin
-    Exit;
-  end;
-
-  lClassKey := NativeUInt(lClassInfo);
-  if not fPropsByClass.TryGetValue(lClassKey, lProperties) then
-  begin
-    lProperties := TDictionary<string, PPropInfo>.Create;
-    fPropsByClass.Add(lClassKey, lProperties);
-  end;
-
-  if not lProperties.TryGetValue(aPropertyName, Result) then
-  begin
-    TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-    Result := GetPropInfo(lClassInfo, aPropertyName);
-    lProperties.Add(aPropertyName, Result);
   end;
 end;
 
@@ -786,93 +749,6 @@ begin
     (aControl is TToolBar) or (aControl is TCustomStatusBar) or (aControl is TStringGrid) or (aControl is TSplitter);
 end;
 
-function TryReadDirectStringProperty(aObject: TObject; const aPropertyName: string; out aValue: string): Boolean;
-var
-  lControl: TControl;
-begin
-  Result := False;
-  aValue := '';
-  if not (aObject is TControl) then
-  begin
-    Exit;
-  end;
-
-  lControl := TControl(aObject);
-  if (aPropertyName = 'Caption') and ControlHasDirectCaption(lControl) then
-  begin
-    aValue := TAccessibilityText.Clean(TAgentBridgeControlAccess(lControl).Caption);
-    Exit(True);
-  end;
-
-  if (aPropertyName = 'Caption') and ControlHasKnownEmptyCaption(lControl) then
-  begin
-    Exit(True);
-  end;
-
-  if (aPropertyName = 'Text') and
-    ((lControl is TCustomEdit) or (lControl is TCustomMemo) or (lControl is TCustomComboBox)) then
-  begin
-    aValue := TAccessibilityEditProtection.ReadEditText(lControl);
-    Exit(True);
-  end;
-
-  if (aPropertyName = 'Text') and ControlHasKnownEmptyText(lControl) then
-  begin
-    Exit(True);
-  end;
-
-  if aPropertyName = 'Hint' then
-  begin
-    aValue := TAccessibilityText.Clean(lControl.Hint);
-    Exit(True);
-  end;
-
-  if aPropertyName = 'TextHint' then
-  begin
-    if lControl is TCustomEdit then
-    begin
-      aValue := TAccessibilityText.Clean(TCustomEdit(lControl).TextHint);
-      Exit(True);
-    end;
-
-    if lControl is TCustomComboBox then
-    begin
-      aValue := TAccessibilityText.Clean(TCustomComboBox(lControl).TextHint);
-      Exit(True);
-    end;
-  end;
-end;
-
-function ReadStringProperty(aObject: TObject; const aPropertyName: string;
-  aRttiCache: TAgentBridgeRttiPropertyCache): string;
-var
-  lPropInfo: PPropInfo;
-begin
-  Result := '';
-  if TryReadDirectStringProperty(aObject, aPropertyName, Result) then
-  begin
-    Exit;
-  end;
-
-  if aRttiCache <> nil then
-  begin
-    lPropInfo := aRttiCache.Lookup(aObject, aPropertyName);
-  end else begin
-    TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-    lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
-  end;
-  if lPropInfo = nil then
-  begin
-    Exit;
-  end;
-
-  Result := GetStrProp(aObject, lPropInfo);
-  if aPropertyName <> 'Text' then
-  begin
-    Result := TAccessibilityText.Clean(Result);
-  end;
-end;
-
 function PropertyHasKind(aPropInfo: PPropInfo; const aKinds: TTypeKinds): Boolean;
 var
   lTypeInfo: PTypeInfo;
@@ -890,67 +766,6 @@ begin
 
   lTypeInfo := lTypeLink^;
   Result := (lTypeInfo <> nil) and (lTypeInfo.Kind in aKinds);
-end;
-
-function TryReadBooleanProperty(aObject: TObject; const aPropertyName: string; out aValue: Boolean;
-  aRttiCache: TAgentBridgeRttiPropertyCache): Boolean;
-var
-  lPropInfo: PPropInfo;
-begin
-  aValue := False;
-  if aPropertyName = 'Checked' then
-  begin
-    if aObject is TCustomCheckBox then
-    begin
-      aValue := TAgentBridgeCheckBoxAccess(aObject).Checked;
-      Exit(True);
-    end;
-
-    if aObject is TRadioButton then
-    begin
-      aValue := TRadioButton(aObject).Checked;
-      Exit(True);
-    end;
-  end;
-
-  if aRttiCache <> nil then
-  begin
-    lPropInfo := aRttiCache.Lookup(aObject, aPropertyName);
-  end else begin
-    TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-    lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
-  end;
-  Result := PropertyHasKind(lPropInfo, [tkEnumeration]);
-  if Result then
-  begin
-    aValue := GetOrdProp(aObject, lPropInfo) <> 0;
-  end;
-end;
-
-function TryReadOrdinalProperty(aObject: TObject; const aPropertyName: string; out aValue: Integer;
-  aRttiCache: TAgentBridgeRttiPropertyCache): Boolean;
-var
-  lPropInfo: PPropInfo;
-begin
-  aValue := 0;
-  if (aPropertyName = 'State') and (aObject is TCustomCheckBox) then
-  begin
-    aValue := Ord(TAgentBridgeCheckBoxAccess(aObject).State);
-    Exit(True);
-  end;
-
-  if aRttiCache <> nil then
-  begin
-    lPropInfo := aRttiCache.Lookup(aObject, aPropertyName);
-  end else begin
-    TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-    lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
-  end;
-  Result := PropertyHasKind(lPropInfo, [tkInteger, tkEnumeration]);
-  if Result then
-  begin
-    aValue := GetOrdProp(aObject, lPropInfo);
-  end;
 end;
 
 function WriteStringProperty(aObject: TObject; const aPropertyName: string; const aValue: string): Boolean;
@@ -1954,6 +1769,8 @@ begin
 end;
 
 function ReadMetaCaption(aControl: TControl; aMeta: PBridgeClassMeta): string;
+var
+  lPropInfo: PPropInfo;
 begin
   case aMeta.CaptionKind of
     bckDirect:
@@ -1964,7 +1781,13 @@ begin
     if not aMeta.HasCaptionProp then
     begin
       TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-      aMeta.CaptionProp := GetPropInfo(aControl.ClassInfo, 'Caption');
+      lPropInfo := GetPropInfo(aControl.ClassInfo, 'Caption');
+      if PropertyHasKind(lPropInfo, [tkString, tkLString, tkWString, tkUString]) then
+      begin
+        aMeta.CaptionProp := lPropInfo;
+      end else begin
+        aMeta.CaptionProp := nil;
+      end;
       aMeta.HasCaptionProp := True;
     end;
     if aMeta.CaptionProp = nil then
@@ -1976,6 +1799,8 @@ begin
 end;
 
 function ReadMetaText(aControl: TControl; aMeta: PBridgeClassMeta): string;
+var
+  lPropInfo: PPropInfo;
 begin
   case aMeta.TextKind of
     btkEdit:
@@ -1986,7 +1811,13 @@ begin
     if not aMeta.HasTextProp then
     begin
       TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-      aMeta.TextProp := GetPropInfo(aControl.ClassInfo, 'Text');
+      lPropInfo := GetPropInfo(aControl.ClassInfo, 'Text');
+      if PropertyHasKind(lPropInfo, [tkString, tkLString, tkWString, tkUString]) then
+      begin
+        aMeta.TextProp := lPropInfo;
+      end else begin
+        aMeta.TextProp := nil;
+      end;
       aMeta.HasTextProp := True;
     end;
     if aMeta.TextProp = nil then
@@ -2298,6 +2129,54 @@ begin
   Result := 1024;
 end;
 
+function TAgentBridgePreparedResponse.HasBodyFields: Boolean;
+begin
+  Result := True;
+end;
+
+constructor TAgentBridgeJsonPayload.Create(aJson: TJSONObject);
+begin
+  inherited Create;
+  fJson := aJson;
+end;
+
+destructor TAgentBridgeJsonPayload.Destroy;
+begin
+  fJson.Free;
+  inherited Destroy;
+end;
+
+function TAgentBridgeJsonPayload.EstimatedCapacity: Integer;
+begin
+  Result := 512;
+end;
+
+function TAgentBridgeJsonPayload.HasBodyFields: Boolean;
+begin
+  Result := (fJson <> nil) and (fJson.Count > 0);
+end;
+
+procedure TAgentBridgeJsonPayload.WriteBody(aBuilder: TStringBuilder);
+var
+  lJson: string;
+begin
+  if fJson = nil then
+  begin
+    raise EInvalidOperation.Create('Agent bridge response was nil.');
+  end;
+
+  lJson := fJson.ToJSON;
+  if (Length(lJson) < 2) or (lJson[1] <> '{') or (lJson[Length(lJson)] <> '}') then
+  begin
+    raise EInvalidOperation.Create('Agent bridge response was not a JSON object.');
+  end;
+
+  if Length(lJson) > 2 then
+  begin
+    aBuilder.Append(lJson, 1, Length(lJson) - 2);
+  end;
+end;
+
 function TAgentBridgeFormMapPayload.EstimatedCapacity: Integer;
 begin
   if Detail = abmdFull then
@@ -2367,6 +2246,40 @@ begin
   aBuilder.Append(SnapshotId);
   aBuilder.Append(',"control":');
   AppendControlCaptureJson(aBuilder, Control);
+end;
+
+function TAgentBridgeControlsInfoPayload.EstimatedCapacity: Integer;
+begin
+  if Detail = abmdFull then
+  begin
+    Result := 512 + Length(Controls) * 448;
+  end else begin
+    Result := 512 + Length(Controls) * 288;
+  end;
+end;
+
+procedure TAgentBridgeControlsInfoPayload.WriteBody(aBuilder: TStringBuilder);
+var
+  i: Integer;
+begin
+  aBuilder.Append('"ok":true,"cmd":"controls.info","protocolVersion":');
+  aBuilder.Append(cAgentBridgeProtocolVersion);
+  aBuilder.Append(',"includeAccessibility":');
+  AppendJsonBool(aBuilder, IncludeAccessibility);
+  aBuilder.Append(',"detail":');
+  AppendJsonString(aBuilder, MapDetailName(Detail));
+  aBuilder.Append(',"snapshotId":');
+  aBuilder.Append(SnapshotId);
+  aBuilder.Append(',"controls":[');
+  for i := 0 to High(Controls) do
+  begin
+    if i > 0 then
+    begin
+      aBuilder.Append(',');
+    end;
+    AppendControlCaptureJson(aBuilder, Controls[i]);
+  end;
+  aBuilder.Append(']');
 end;
 
 function TAgentBridgeProviderMapPayload.EstimatedCapacity: Integer;
@@ -2634,97 +2547,6 @@ begin
   end;
 end;
 
-procedure AddNativeControlState(aJson: TJSONObject; aControl: TControl; aRttiCache: TAgentBridgeRttiPropertyCache;
-  aIsPassword: Boolean);
-var
-  lChecked: Boolean;
-  lCheckBox: TCustomCheckBox;
-  lComboBox: TCustomComboBox;
-  lListBox: TCustomListBox;
-  lPageControl: TPageControl;
-  lRadioButton: TRadioButton;
-  lItemCount: Integer;
-  lItemIndex: Integer;
-  lSelected: Boolean;
-  lState: TJSONObject;
-  lStateValue: Integer;
-  lText: string;
-begin
-  lState := TJSONObject.Create;
-  // Attach first: aJson then owns the state object if a property read below raises.
-  aJson.AddPair('state', lState);
-  if aControl is TCustomCheckBox then
-  begin
-    lCheckBox := TCustomCheckBox(aControl);
-    TryReadBooleanProperty(lCheckBox, 'Checked', lChecked, aRttiCache);
-    if not TryReadOrdinalProperty(lCheckBox, 'State', lStateValue, aRttiCache) then
-    begin
-      lStateValue := -1;
-    end;
-
-    AddBool(lState, 'checked', lChecked);
-    lState.AddPair('toggleState', CheckBoxStateName(lStateValue, lChecked));
-  end else if aControl is TRadioButton then
-  begin
-    lRadioButton := TRadioButton(aControl);
-    TryReadBooleanProperty(lRadioButton, 'Checked', lSelected, aRttiCache);
-    AddBool(lState, 'selected', lSelected);
-  end else if aControl is TCustomListBox then
-  begin
-    lListBox := aControl as TCustomListBox;
-    lItemCount := 0;
-    lItemIndex := -1;
-    if lListBox.HandleAllocated then
-    begin
-      lItemCount := lListBox.Items.Count;
-      lItemIndex := lListBox.ItemIndex;
-      if (not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback) and
-        (lItemIndex >= 0) and (lItemIndex < lItemCount) then
-      begin
-        lText := TAccessibilityText.Clean(lListBox.Items[lItemIndex]);
-      end;
-    end;
-    AddInt(lState, 'itemCount', lItemCount);
-    AddInt(lState, 'itemIndex', lItemIndex);
-    AddBridgeControlText(lState, 'selectedText', lText, aControl, aIsPassword);
-  end else if aControl is TCustomComboBox then
-  begin
-    lComboBox := TCustomComboBox(aControl);
-    lItemCount := 0;
-    lItemIndex := -1;
-    if lComboBox.HandleAllocated then
-    begin
-      lItemCount := lComboBox.Items.Count;
-      lItemIndex := lComboBox.ItemIndex;
-    end;
-    AddInt(lState, 'itemCount', lItemCount);
-    AddInt(lState, 'itemIndex', lItemIndex);
-    if not aIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
-    begin
-      if (lItemIndex >= 0) and (lItemIndex < lItemCount) then
-      begin
-        lText := TAccessibilityText.Clean(lComboBox.Items[lItemIndex]);
-      end else begin
-        lText := TAccessibilityText.Clean(ReadStringProperty(lComboBox, 'Text', aRttiCache));
-      end;
-    end;
-    AddBridgeControlText(lState, 'selectedText', lText, aControl, aIsPassword);
-  end else if aControl is TPageControl then
-  begin
-    lPageControl := aControl as TPageControl;
-    AddInt(lState, 'activePageIndex', lPageControl.ActivePageIndex);
-    if lPageControl.ActivePage <> nil then
-    begin
-      lState.AddPair('activePageName', lPageControl.ActivePage.Name);
-      AddBridgeControlText(lState, 'activePageCaption', TAccessibilityText.Clean(lPageControl.ActivePage.Caption),
-        lPageControl.ActivePage, aIsPassword or TAccessibilityEditProtection.IsMasked(lPageControl.ActivePage));
-    end else begin
-      lState.AddPair('activePageName', '');
-      lState.AddPair('activePageCaption', '');
-    end;
-  end;
-end;
-
 function BridgeState: TAccessibilityAgentBridgeState;
 begin
   if gBridgeState = nil then
@@ -2823,26 +2645,24 @@ begin
   end;
 end;
 
-function TAccessibilityAgentBridgeState.BuildControlsInfo(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
-  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TJSONObject;
+function TAccessibilityAgentBridgeState.BuildControlsInfoPrepared(aRefs: TJSONArray; aIncludeAccessibility: Boolean;
+  aDetail: TAccessibilityAgentBridgeMapDetail; aIncludeMaskedText: Boolean): TAgentBridgePreparedResponse;
 var
   i: Integer;
   lControl: TControl;
-  lControls: TJSONArray;
   lForm: TCustomForm;
   lFocusedHandle: HWND;
-  lIgnoredRef: string;
+  lGridReaders: TArray<TAgentBridgeGridReader>;
   lIncludeAccessibility: Boolean;
+  lPayload: TAgentBridgeControlsInfoPayload;
   lRect: TRect;
   lRef: string;
   lResolvedControls: TList<TControl>;
-  lResponse: TJSONObject;
-  lRttiCache: TAgentBridgeRttiPropertyCache;
   lTree: IAccessibilityScanTree;
 begin
   if (aRefs = nil) or (aRefs.Count = 0) then
   begin
-    Exit(Failure('invalid_request', 'controls.info requires at least one ref.'));
+    Exit(TAgentBridgeJsonPayload.Create(Failure('invalid_request', 'controls.info requires at least one ref.')));
   end;
 
   lResolvedControls := TList<TControl>.Create;
@@ -2853,64 +2673,60 @@ begin
       if (lRef = '') or (not fControlsByRef.TryGetValue(lRef, lControl)) or (lControl = nil) or
         (csDestroying in lControl.ComponentState) then
       begin
-        Exit(Failure('stale_ref', 'Control ref is unknown or no longer alive: ' + lRef));
+        Exit(TAgentBridgeJsonPayload.Create(
+          Failure('stale_ref', 'Control ref is unknown or no longer alive: ' + lRef)));
       end;
       lResolvedControls.Add(lControl);
     end;
 
-    lRttiCache := TAgentBridgeRttiPropertyCache.Create;
-    try
-      lTree := nil;
-      lIncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
-      if lIncludeAccessibility then
+    lTree := nil;
+    lIncludeAccessibility := aIncludeAccessibility and (aDetail = abmdFull);
+    if lIncludeAccessibility then
+    begin
+      lForm := fForm;
+      if lForm = nil then
       begin
-        lForm := fForm;
-        if lForm = nil then
+        lControl := lResolvedControls[0];
+        if lControl is TCustomForm then
         begin
-          lControl := lResolvedControls[0];
-          if lControl is TCustomForm then
-          begin
-            lForm := TCustomForm(lControl);
-          end else begin
-            lForm := GetParentForm(lControl, False);
-          end;
-        end;
-
-        if lForm <> nil then
-        begin
-          lTree := TAccessibilityScanner.ScanForm(lForm);
+          lForm := TCustomForm(lControl);
         end else begin
-          lIncludeAccessibility := False;
+          lForm := GetParentForm(lControl, False);
         end;
       end;
 
-      TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
-      lFocusedHandle := GetFocus;
-      lControls := TJSONArray.Create;
-      try
-        for i := 0 to Pred(lResolvedControls.Count) do
-        begin
-          lControl := lResolvedControls[i];
-          lRect := ControlScreenRectFromSnapshot(lControl);
-          lControls.AddElement(ControlJson(lControl, '', 0, lRect, lTree, aDetail, lFocusedHandle, lRttiCache,
-            lIgnoredRef, aIncludeMaskedText));
-        end;
-      except
-        lControls.Free;
-        raise;
+      if lForm <> nil then
+      begin
+        lTree := TAccessibilityScanner.ScanForm(lForm);
+      end else begin
+        lIncludeAccessibility := False;
       end;
+    end;
 
-      lResponse := TJSONObject.Create;
-      AddBool(lResponse, 'ok', True);
-      lResponse.AddPair('cmd', 'controls.info');
-      AddInt(lResponse, 'protocolVersion', cAgentBridgeProtocolVersion);
-      AddBool(lResponse, 'includeAccessibility', lIncludeAccessibility);
-      lResponse.AddPair('detail', MapDetailName(aDetail));
-      AddUInt(lResponse, 'snapshotId', fSnapshotId);
-      lResponse.AddPair('controls', lControls);
-      Result := lResponse;
-    finally
-      lRttiCache.Free;
+    TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
+    lFocusedHandle := GetFocus;
+    if aDetail = abmdFull then
+    begin
+      lGridReaders := SnapshotRegisteredGridReaders;
+    end;
+
+    lPayload := TAgentBridgeControlsInfoPayload.Create;
+    try
+      lPayload.IncludeAccessibility := lIncludeAccessibility;
+      lPayload.Detail := aDetail;
+      lPayload.SnapshotId := fSnapshotId;
+      SetLength(lPayload.Controls, lResolvedControls.Count);
+      for i := 0 to Pred(lResolvedControls.Count) do
+      begin
+        lControl := lResolvedControls[i];
+        lRect := ControlScreenRectFromSnapshot(lControl);
+        CaptureControlRecord(lControl, '', 0, lRect, lTree, nil, aDetail, lFocusedHandle, lGridReaders,
+          aIncludeMaskedText, lPayload.Controls[i]);
+      end;
+      Result := lPayload;
+    except
+      lPayload.Free;
+      raise;
     end;
   finally
     lResolvedControls.Free;
@@ -2921,11 +2737,9 @@ constructor TAccessibilityAgentBridgeState.Create;
 begin
   inherited Create(nil);
   fControlsByRef := TDictionary<string, TControl>.Create;
+  fEntriesByControl := TDictionary<TControl, TSnapshotControlEntry>.Create;
   fOperations := TDictionary<string, TAgentBridgeOperation>.Create;
   fOperations.OnValueNotify := OperationValueNotify;
-  fObservedControls := TList<TComponent>.Create;
-  fRefsByControl := TDictionary<TControl, string>.Create;
-  fScreenRectsByControl := TDictionary<TControl, TRect>.Create;
   fSnapshotRefPrefix := '@s0a';
 end;
 
@@ -2934,9 +2748,7 @@ begin
   CancelPendingOperations('bridge_shutdown', 'The agent bridge stopped before the queued invoke ran.');
   fOperations.Free;
   ClearSnapshot;
-  fScreenRectsByControl.Free;
-  fRefsByControl.Free;
-  fObservedControls.Free;
+  fEntriesByControl.Free;
   fControlsByRef.Free;
   inherited Destroy;
 end;
@@ -2984,7 +2796,7 @@ var
 begin
   aCapture := Default(TAgentBridgeControlCapture);
   aCapture.Ref := RegisterControl(aControl);
-  fScreenRectsByControl.AddOrSetValue(aControl, aScreenRect);
+  RememberControlScreenRect(aControl, aScreenRect);
   aCapture.ParentRef := aParentRef;
   aCapture.Depth := aDepth;
 
@@ -3043,7 +2855,7 @@ begin
       lGridRow := lGrid.Row;
       lStoredCol := TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col);
       lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGridRow);
-      if not fRefsByControl.ContainsKey(aControl) then
+      if not fEntriesByControl.ContainsKey(aControl) then
       begin
         aCapture.StateOmitted := True;
         Exit;
@@ -3254,139 +3066,6 @@ begin
   end;
 end;
 
-function TryReadRegisteredGridSnapshot(aControl: TControl; aIncludeMaskedText: Boolean;
-  out aSnapshot: TAgentBridgeGridSnapshot): Boolean;
-begin
-  Result := TryReadGridSnapshotWithReaders(aControl, aIncludeMaskedText, SnapshotRegisteredGridReaders, aSnapshot);
-end;
-
-procedure AddGridSnapshotToState(aState: TJSONObject; const aSnapshot: TAgentBridgeGridSnapshot);
-var
-  i: Integer;
-  j: Integer;
-  lColumns: TJSONArray;
-  lRowJson: TJSONArray;
-  lRows: TJSONArray;
-begin
-  lColumns := TJSONArray.Create;
-  for i := 0 to High(aSnapshot.Columns) do
-  begin
-    lColumns.Add(aSnapshot.Columns[i]);
-  end;
-  aState.AddPair('columns', lColumns);
-
-  lRows := TJSONArray.Create;
-  for i := 0 to High(aSnapshot.Rows) do
-  begin
-    lRowJson := TJSONArray.Create;
-    for j := 0 to High(aSnapshot.Rows[i]) do
-    begin
-      lRowJson.Add(aSnapshot.Rows[i][j]);
-    end;
-    lRows.AddElement(lRowJson);
-  end;
-  aState.AddPair('rows', lRows);
-  AddInt(aState, 'currentRow', aSnapshot.CurrentRow);
-end;
-
-procedure TAccessibilityAgentBridgeState.AddControlState(aJson: TJSONObject; aControl: TControl;
-  const aTree: IAccessibilityScanTree; aRttiCache: TAgentBridgeRttiPropertyCache; aIncludeMaskedText: Boolean);
-var
-  lAccessibleName: string;
-  lCaption: string;
-  lCellIsPassword: Boolean;
-  lGrid: TStringGrid;
-  lGridRow: Integer;
-  lGridSnapshot: TAgentBridgeGridSnapshot;
-  lHasGridSnapshot: Boolean;
-  lIsPassword: Boolean;
-  lNode: IAccessibilityScanNode;
-  lStateValue: TJSONValue;
-  lStoredCol: Integer;
-  lValue: string;
-begin
-  lNode := nil;
-  if aTree <> nil then
-  begin
-    lNode := aTree.FindNode(aControl);
-  end;
-  lIsPassword := TAccessibilityEditProtection.ReadMaskAndName(aControl, lNode, lAccessibleName);
-  lCellIsPassword := False;
-  lGrid := nil;
-  lGridRow := 0;
-  lStoredCol := 0;
-  lHasGridSnapshot := False;
-  lGridSnapshot := Default(TAgentBridgeGridSnapshot);
-  if aControl is TStringGrid then
-  begin
-    lGrid := aControl as TStringGrid;
-    if TAccessibilityGridText.IsTmsGrid(lGrid) and not TAccessibilityGridText.UsesTmsMaskPolicy(lGrid) then
-    begin
-      lGrid := nil;
-    end else begin
-      lGridRow := lGrid.Row;
-      lStoredCol := TAccessibilityGridText.StorageColumn(lGrid, lGrid.Col);
-      lCellIsPassword := TAccessibilityGridText.CellIsMasked(lGrid, lStoredCol, lGridRow);
-      if not fRefsByControl.ContainsKey(aControl) then
-      begin
-        Exit;
-      end;
-    end;
-  end else if TryReadRegisteredGridSnapshot(aControl, aIncludeMaskedText, lGridSnapshot) then
-  begin
-    lHasGridSnapshot := True;
-    lCellIsPassword := lGridSnapshot.HasMaskedCells;
-  end;
-  if lIsPassword or lCellIsPassword or (aControl is TCustomEdit) then
-  begin
-    AddBool(aJson, 'isPassword', lIsPassword or lCellIsPassword);
-  end;
-  if not lIsPassword or TAccessibilityEditProtection.ProcessAllowsReadback then
-  begin
-    lCaption := ReadStringProperty(aControl, 'Caption', aRttiCache);
-  end;
-  AddBridgeControlText(aJson, 'caption', lCaption, aControl, lIsPassword);
-  if lHasGridSnapshot then
-  begin
-    aJson.AddPair('value', lGridSnapshot.TabText);
-  end else begin
-    if lGrid <> nil then
-    begin
-      if (not lCellIsPassword or TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText)) and
-        (lStoredCol >= 0) and (lStoredCol < lGrid.ColCount) and (lGridRow >= 0) and (lGridRow < lGrid.RowCount) then
-      begin
-        lValue := lGrid.Cells[lStoredCol, lGridRow];
-      end;
-    end else if not lIsPassword then
-    begin
-      lValue := ReadStringProperty(aControl, 'Text', aRttiCache);
-    end else if TAccessibilityEditProtection.CanReadMaskedText(aIncludeMaskedText) then
-    begin
-      lValue := TAccessibilityEditProtection.ReadMaskedEditText(aControl);
-    end;
-    AddBridgeControlText(aJson, 'value', lValue, aControl, lIsPassword or lCellIsPassword, False, aIncludeMaskedText);
-  end;
-  AddBridgeControlText(aJson, 'hint', TAccessibilityText.Clean(aControl.Hint), aControl, lIsPassword, True);
-
-  AddBridgeControlText(aJson, 'accessibleName', lAccessibleName, aControl, lIsPassword, True);
-  if lNode <> nil then
-  begin
-    AddBridgeControlText(aJson, 'helpText', lNode.HelpText, aControl, lIsPassword, True);
-  end else begin
-    aJson.AddPair('helpText', '');
-  end;
-
-  AddNativeControlState(aJson, aControl, aRttiCache, lIsPassword);
-  if lHasGridSnapshot then
-  begin
-    lStateValue := aJson.GetValue('state');
-    if lStateValue is TJSONObject then
-    begin
-      AddGridSnapshotToState(TJSONObject(lStateValue), lGridSnapshot);
-    end;
-  end;
-end;
-
 function TAccessibilityAgentBridgeState.BuildControlAncestors(aControl: TControl): TJSONArray;
 var
   lAncestor: TWinControl;
@@ -3416,15 +3095,41 @@ end;
 
 function TAccessibilityAgentBridgeState.BuildControlTarget(aControl: TControl): TJSONObject;
 var
+  lCapture: TAgentBridgeControlCapture;
   lFocusedHandle: HWND;
   lRect: TRect;
-  lRef: string;
+  lTargetPoints: TJSONObject;
 begin
   lRect := ControlScreenRect(aControl);
   TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
   lFocusedHandle := GetFocus;
-  Result := ControlJson(aControl, '', 0, lRect, nil, abmdGeometry, lFocusedHandle, nil, lRef);
-  AddControlResolutionContext(Result, aControl);
+  CaptureControlRecord(aControl, '', 0, lRect, nil, nil, abmdGeometry, lFocusedHandle, nil, False, lCapture);
+
+  Result := TJSONObject.Create;
+  try
+    Result.AddPair('ref', lCapture.Ref);
+    AddInt(Result, 'depth', lCapture.Depth);
+    Result.AddPair('name', lCapture.Name);
+    Result.AddPair('className', lCapture.ClassName);
+    AddInt(Result, 'uiaControlTypeId', lCapture.ControlTypeId);
+    Result.AddPair('uiaControlType', lCapture.ControlTypeName);
+    AddBool(Result, 'visible', lCapture.Visible);
+    AddBool(Result, 'enabled', lCapture.Enabled);
+    AddBool(Result, 'focused', lCapture.Focused);
+    AddBool(Result, 'tabStop', lCapture.TabStop);
+    AddInt(Result, 'tabOrder', lCapture.TabOrder);
+    AddUInt(Result, 'handle', lCapture.Handle);
+    Result.AddPair('screenRect', RectJson(lCapture.ScreenRect));
+    lTargetPoints := TJSONObject.Create;
+    lTargetPoints.AddPair('center',
+      PointJson(Point(lCapture.ScreenRect.Left + (lCapture.ScreenRect.Width div 2),
+        lCapture.ScreenRect.Top + (lCapture.ScreenRect.Height div 2))));
+    Result.AddPair('targetPoints', lTargetPoints);
+    AddControlResolutionContext(Result, aControl);
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 procedure TAccessibilityAgentBridgeState.AddControlResolutionContext(aJson: TJSONObject; aControl: TControl);
@@ -3478,47 +3183,6 @@ begin
   AddBool(aJson, 'canFocus', (aControl is TWinControl) and TWinControl(aControl).CanFocus);
   AddBool(aJson, 'valid', not (csDestroying in aControl.ComponentState) and (lForm <> nil));
   aJson.AddPair('coordinateSpace', 'screen-physical-pixels');
-end;
-
-procedure TAccessibilityAgentBridgeState.AddControlTargeting(aJson: TJSONObject; aControl: TControl;
-  const aScreenRect: TRect; aFocusedHandle: HWND);
-var
-  lControlTypeId: Integer;
-  lTargetPoints: TJSONObject;
-  lWindowHandle: HWND;
-begin
-  aJson.AddPair('name', aControl.Name);
-  aJson.AddPair('className', aControl.ClassName);
-  lControlTypeId := NativeUiaControlTypeId(aControl);
-  AddInt(aJson, 'uiaControlTypeId', lControlTypeId);
-  aJson.AddPair('uiaControlType', NativeUiaControlTypeName(lControlTypeId));
-  AddBool(aJson, 'visible', aControl.Visible);
-  AddBool(aJson, 'enabled', aControl.Enabled);
-
-  lWindowHandle := 0;
-  if aControl is TWinControl then
-  begin
-    if TWinControl(aControl).HandleAllocated then
-    begin
-      lWindowHandle := TAgentBridgeWinControlAccess(aControl).WindowHandle;
-    end;
-    AddBool(aJson, 'focused', (lWindowHandle <> 0) and (lWindowHandle = aFocusedHandle));
-    AddBool(aJson, 'tabStop', TWinControl(aControl).TabStop);
-    AddInt(aJson, 'tabOrder', TWinControl(aControl).TabOrder);
-    AddUInt(aJson, 'handle', UInt64(NativeUInt(lWindowHandle))); //PALOFF WARN63 explicit handle-width conversion
-  end else begin
-    AddBool(aJson, 'focused', False);
-    AddBool(aJson, 'tabStop', False);
-    AddInt(aJson, 'tabOrder', -1);
-    AddUInt(aJson, 'handle', 0);
-  end;
-
-  aJson.AddPair('screenRect', RectJson(aScreenRect));
-
-  lTargetPoints := TJSONObject.Create;
-  lTargetPoints.AddPair('center',
-    PointJson(Point(aScreenRect.Left + (aScreenRect.Width div 2), aScreenRect.Top + (aScreenRect.Height div 2))));
-  aJson.AddPair('targetPoints', lTargetPoints);
 end;
 
 function TAccessibilityAgentBridgeState.BuildFormMapPrepared(aForm: TCustomForm; aIncludeAccessibility: Boolean;
@@ -3647,17 +3311,15 @@ end;
 
 procedure TAccessibilityAgentBridgeState.ClearSnapshot;
 var
-  i: Integer;
+  lControl: TControl;
 begin
-  for i := Pred(fObservedControls.Count) downto 0 do
+  for lControl in fEntriesByControl.Keys do
   begin
-    fObservedControls[i].RemoveFreeNotification(Self);
+    lControl.RemoveFreeNotification(Self);
   end;
 
-  fObservedControls.Clear;
+  fEntriesByControl.Clear;
   fControlsByRef.Clear;
-  fRefsByControl.Clear;
-  fScreenRectsByControl.Clear;
   fForm := nil;
   fNextRefIndex := 0;
 end;
@@ -3742,33 +3404,6 @@ begin
   Result := True;
 end;
 
-function TAccessibilityAgentBridgeState.ControlJson(aControl: TControl; const aParentRef: string; aDepth: Integer;
-  const aScreenRect: TRect; const aTree: IAccessibilityScanTree; aDetail: TAccessibilityAgentBridgeMapDetail;
-  aFocusedHandle: HWND; aRttiCache: TAgentBridgeRttiPropertyCache; out aRef: string;
-  aIncludeMaskedText: Boolean): TJSONObject;
-begin
-  aRef := RegisterControl(aControl);
-  fScreenRectsByControl.AddOrSetValue(aControl, aScreenRect);
-  Result := TJSONObject.Create;
-  try
-    Result.AddPair('ref', aRef);
-    if aParentRef <> '' then
-    begin
-      Result.AddPair('parentRef', aParentRef);
-    end;
-    AddInt(Result, 'depth', aDepth);
-    AddControlTargeting(Result, aControl, aScreenRect, aFocusedHandle);
-    if aDetail = abmdFull then
-    begin
-      // Application property getters can raise; the caller then receives no object to free.
-      AddControlState(Result, aControl, aTree, aRttiCache, aIncludeMaskedText);
-    end;
-  except
-    Result.Free;
-    raise;
-  end;
-end;
-
 function TAccessibilityAgentBridgeState.ControlClientOriginForChildren(aControl: TControl;
   const aScreenRect: TRect): TPoint;
 begin
@@ -3843,112 +3478,120 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.ControlScreenRectFromSnapshot(aControl: TControl): TRect;
+var
+  lEntry: TSnapshotControlEntry;
 begin
-  if (aControl <> nil) and fScreenRectsByControl.TryGetValue(aControl, Result) then
+  if (aControl <> nil) and fEntriesByControl.TryGetValue(aControl, lEntry) and lEntry.HasScreenRect then
   begin
-    Exit;
+    Exit(lEntry.ScreenRect);
   end;
 
   Result := ControlScreenRect(aControl);
 end;
 
-function TAccessibilityAgentBridgeState.Execute(aRequest: TJSONObject;
-  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+function TAccessibilityAgentBridgeState.Execute(aRequest: TJSONObject): TAgentBridgePreparedResponse;
 var
   lCommand: string;
+  lJson: TJSONObject;
 begin
-  aPrepared := nil;
   lCommand := RequestString(aRequest, 'cmd');
+  if lCommand = 'form.map' then
+  begin
+    Exit(ExecuteFormMapPrepared(aRequest));
+  end;
+  if lCommand = 'provider.map' then
+  begin
+    Exit(ExecuteProviderMapPrepared(aRequest));
+  end;
+  if lCommand = 'control.info' then
+  begin
+    Exit(ExecuteControlInfoPrepared(aRequest));
+  end;
+  if lCommand = 'controls.info' then
+  begin
+    Exit(ExecuteControlsInfoPrepared(aRequest));
+  end;
+
   if lCommand = 'hello' then
   begin
-    Result := ExecuteHello;
+    lJson := ExecuteHello;
   end else if lCommand = 'forms.list' then
   begin
-    Result := ExecuteFormsList;
+    lJson := ExecuteFormsList;
   end else if lCommand = 'window.info' then
   begin
-    Result := ExecuteWindowInfo(aRequest);
-  end else if lCommand = 'form.map' then
-  begin
-    Result := ExecuteFormMapPrepared(aRequest, aPrepared);
+    lJson := ExecuteWindowInfo(aRequest);
   end else if lCommand = 'form.layoutCheck' then
   begin
-    Result := ExecuteFormLayoutCheck(aRequest);
-  end else if lCommand = 'provider.map' then
-  begin
-    Result := ExecuteProviderMapPrepared(aRequest, aPrepared);
-  end else if lCommand = 'control.info' then
-  begin
-    Result := ExecuteControlInfoPrepared(aRequest, aPrepared);
+    lJson := ExecuteFormLayoutCheck(aRequest);
   end else if lCommand = 'control.resolve' then
   begin
-    Result := ExecuteControlResolve(aRequest);
+    lJson := ExecuteControlResolve(aRequest);
   end else if lCommand = 'control.getProperty' then
   begin
-    Result := ExecuteGetProperty(aRequest);
+    lJson := ExecuteGetProperty(aRequest);
   end else if lCommand = 'control.setProperty' then
   begin
-    Result := ExecuteSetProperty(aRequest);
+    lJson := ExecuteSetProperty(aRequest);
   end else if lCommand = 'app.commands' then
   begin
-    Result := ExecuteAppCommands;
+    lJson := ExecuteAppCommands;
   end else if lCommand = 'app.call' then
   begin
-    Result := ExecuteAppCall(aRequest);
-  end else if lCommand = 'controls.info' then
-  begin
-    Result := ExecuteControlsInfo(aRequest);
+    lJson := ExecuteAppCall(aRequest);
   end else if lCommand = 'hitTest' then
   begin
-    Result := ExecuteHitTest(aRequest);
+    lJson := ExecuteHitTest(aRequest);
   end else if lCommand = 'control.focus' then
   begin
-    Result := ExecuteFocus(aRequest);
+    lJson := ExecuteFocus(aRequest);
   end else if lCommand = 'control.click' then
   begin
-    Result := ExecuteClick(aRequest);
+    lJson := ExecuteClick(aRequest);
   end else if lCommand = 'control.invoke' then
   begin
-    Result := ExecuteInvoke(aRequest);
+    lJson := ExecuteInvoke(aRequest);
   end else if lCommand = 'action.invoke' then
   begin
-    Result := ExecuteActionInvoke(aRequest);
+    lJson := ExecuteActionInvoke(aRequest);
   end else if lCommand = 'control.setChecked' then
   begin
-    Result := ExecuteSetChecked(aRequest);
+    lJson := ExecuteSetChecked(aRequest);
   end else if lCommand = 'control.select' then
   begin
-    Result := ExecuteSelect(aRequest);
+    lJson := ExecuteSelect(aRequest);
   end else if lCommand = 'operation.status' then
   begin
-    Result := ExecuteOperationStatus(aRequest);
+    lJson := ExecuteOperationStatus(aRequest);
   end else if lCommand = 'control.setText' then
   begin
-    Result := ExecuteSetText(aRequest, False);
+    lJson := ExecuteSetText(aRequest, False);
   end else if lCommand = 'control.typeText' then
   begin
-    Result := ExecuteSetText(aRequest, True);
+    lJson := ExecuteSetText(aRequest, True);
   end else if lCommand = 'keyboard.tab' then
   begin
-    Result := ExecuteKeyboardTab(aRequest);
+    lJson := ExecuteKeyboardTab(aRequest);
   end else if lCommand = 'diagnostics.providerHotspots' then
   begin
-    Result := ExecuteProviderHotspots;
+    lJson := ExecuteProviderHotspots;
   end else if lCommand = 'diagnostics.providerHotspots.enable' then
   begin
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    Result := SuccessCommand(lCommand);
+    lJson := SuccessCommand(lCommand);
   end else if lCommand = 'diagnostics.providerHotspots.reset' then
   begin
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    Result := SuccessCommand(lCommand);
+    lJson := SuccessCommand(lCommand);
   end else if lCommand = 'diagnostics.providerHotspots.disable' then
   begin
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    Result := SuccessCommand(lCommand);
+    lJson := SuccessCommand(lCommand);
   end else begin
-    Result := Failure('unknown_command', 'Unknown agent bridge command: ' + lCommand);
+    lJson := Failure('unknown_command', 'Unknown agent bridge command: ' + lCommand);
   end;
+
+  Result := TAgentBridgeJsonPayload.Create(lJson);
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteAppCall(aRequest: TJSONObject): TJSONObject;
@@ -4258,20 +3901,18 @@ begin
   Result := SuccessMutation('control.click', 'synthetic-vcl-mouse-messages', True);
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteControlInfoPrepared(aRequest: TJSONObject;
-  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteControlInfoPrepared(aRequest: TJSONObject):
+  TAgentBridgePreparedResponse;
 var
   lControl: TControl;
 begin
-  aPrepared := nil;
   if not ResolveControl(aRequest, lControl) then
   begin
-    Exit(Failure('stale_ref', 'Control ref is unknown or no longer alive.'));
+    Exit(TAgentBridgeJsonPayload.Create(Failure('stale_ref', 'Control ref is unknown or no longer alive.')));
   end;
 
-  aPrepared := BuildControlInfoPrepared(lControl, RequestBool(aRequest, 'includeAccessibility', False),
+  Result := BuildControlInfoPrepared(lControl, RequestBool(aRequest, 'includeAccessibility', False),
     RequestMapDetail(aRequest), RequestIncludesMaskedText(aRequest));
-  Result := nil;
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteControlResolve(aRequest: TJSONObject): TJSONObject;
@@ -4315,10 +3956,12 @@ begin
   Result := lResponse;
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteControlsInfo(aRequest: TJSONObject): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteControlsInfoPrepared(aRequest: TJSONObject):
+  TAgentBridgePreparedResponse;
 begin
-  Result := BuildControlsInfo(RequestArray(aRequest, 'refs'), RequestBool(aRequest, 'includeAccessibility', False),
-    RequestMapDetail(aRequest), RequestIncludesMaskedText(aRequest));
+  Result := BuildControlsInfoPrepared(RequestArray(aRequest, 'refs'),
+    RequestBool(aRequest, 'includeAccessibility', False), RequestMapDetail(aRequest),
+    RequestIncludesMaskedText(aRequest));
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteFocus(aRequest: TJSONObject): TJSONObject;
@@ -5344,43 +4987,39 @@ begin
   end;
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteFormMapPrepared(aRequest: TJSONObject;
-  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteFormMapPrepared(aRequest: TJSONObject):
+  TAgentBridgePreparedResponse;
 var
   lForm: TCustomForm;
 begin
-  aPrepared := nil;
   lForm := ResolveForm(aRequest);
   if lForm = nil then
   begin
-    Exit(Failure('form_not_found', 'Requested form was not found.'));
+    Exit(TAgentBridgeJsonPayload.Create(Failure('form_not_found', 'Requested form was not found.')));
   end;
 
-  aPrepared := BuildFormMapPrepared(lForm, RequestBool(aRequest, 'includeAccessibility', True),
+  Result := BuildFormMapPrepared(lForm, RequestBool(aRequest, 'includeAccessibility', True),
     RequestBool(aRequest, 'visibleOnly', False), RequestMapDetail(aRequest),
     RequestBoundedInt(aRequest, 'maxDepth', cFormMapDefaultMaxDepth, 0, cFormMapMaximumMaxDepth),
     RequestBoundedInt(aRequest, 'maxChildren', cFormMapDefaultMaxChildren, 1, cFormMapMaximumMaxChildren),
     RequestBoundedInt(aRequest, 'maxControls', cFormMapDefaultMaxControls, 1, cFormMapMaximumMaxControls),
     RequestIncludesMaskedText(aRequest));
-  Result := nil;
 end;
 
-function TAccessibilityAgentBridgeState.ExecuteProviderMapPrepared(aRequest: TJSONObject;
-  out aPrepared: TAgentBridgePreparedResponse): TJSONObject;
+function TAccessibilityAgentBridgeState.ExecuteProviderMapPrepared(aRequest: TJSONObject):
+  TAgentBridgePreparedResponse;
 var
   lForm: TCustomForm;
 begin
-  aPrepared := nil;
   lForm := ResolveForm(aRequest);
   if lForm = nil then
   begin
-    Exit(Failure('form_not_found', 'Requested form was not found.'));
+    Exit(TAgentBridgeJsonPayload.Create(Failure('form_not_found', 'Requested form was not found.')));
   end;
 
-  aPrepared := BuildProviderMapPrepared(lForm, RequestMapDetail(aRequest),
+  Result := BuildProviderMapPrepared(lForm, RequestMapDetail(aRequest),
     RequestBoundedInt(aRequest, 'maxDepth', 3, 0, 16), RequestBoundedInt(aRequest, 'maxChildren', 200, 1, 2000),
     RequestIncludesMaskedText(aRequest));
-  Result := nil;
 end;
 
 function TAccessibilityAgentBridgeState.ExecuteFormsList: TJSONObject;
@@ -6233,7 +5872,7 @@ begin
   lText := RequestString(aRequest, 'text');
   if aAppend then
   begin
-    lCurrentText := ReadStringProperty(lControl, 'Text', nil);
+    lCurrentText := ReadMetaText(lControl, GetBridgeClassMeta(lControl));
     lText := lCurrentText + lText;
   end;
 
@@ -6460,8 +6099,7 @@ var
   lOperation: TAgentBridgeOperation;
 begin
   // Idle means no snapshot entry and no queued or running operation. Completed operations stay in the bounded history.
-  Result := (fObservedControls.Count = 0) and (fControlsByRef.Count = 0) and (fRefsByControl.Count = 0) and
-    (fScreenRectsByControl.Count = 0);
+  Result := (fControlsByRef.Count = 0) and (fEntriesByControl.Count = 0);
   if not Result then
   begin
     Exit;
@@ -6508,7 +6146,7 @@ end;
 procedure TAccessibilityAgentBridgeState.Notification(aComponent: TComponent; aOperation: TOperation);
 var
   lControl: TControl;
-  lRef: string;
+  lEntry: TSnapshotControlEntry;
 begin
   inherited Notification(aComponent, aOperation);
   if (aOperation <> opRemove) or not (aComponent is TControl) then
@@ -6517,13 +6155,11 @@ begin
   end;
 
   lControl := aComponent as TControl;
-  if fRefsByControl.TryGetValue(lControl, lRef) then
+  if fEntriesByControl.TryGetValue(lControl, lEntry) then
   begin
-    fRefsByControl.Remove(lControl);
-    fControlsByRef.Remove(lRef);
-    fScreenRectsByControl.Remove(lControl);
+    fEntriesByControl.Remove(lControl);
+    fControlsByRef.Remove(lEntry.Ref);
   end;
-  fObservedControls.Remove(aComponent);
 
   if aComponent = fForm then
   begin
@@ -6684,24 +6320,45 @@ begin
 end;
 
 function TAccessibilityAgentBridgeState.RefForControl(aControl: TControl; out aRef: string): Boolean;
+var
+  lEntry: TSnapshotControlEntry;
 begin
   aRef := '';
-  Result := (aControl <> nil) and fRefsByControl.TryGetValue(aControl, aRef);
+  Result := (aControl <> nil) and fEntriesByControl.TryGetValue(aControl, lEntry);
+  if Result then
+  begin
+    aRef := lEntry.Ref;
+  end;
 end;
 
 function TAccessibilityAgentBridgeState.RegisterControl(aControl: TControl): string;
+var
+  lEntry: TSnapshotControlEntry;
 begin
-  if fRefsByControl.TryGetValue(aControl, Result) then
+  if fEntriesByControl.TryGetValue(aControl, lEntry) then
   begin
-    Exit;
+    Exit(lEntry.Ref);
   end;
 
   Result := fSnapshotRefPrefix + IntToStr(fNextRefIndex);
   Inc(fNextRefIndex);
+  lEntry := Default(TSnapshotControlEntry);
+  lEntry.Ref := Result;
   fControlsByRef.Add(Result, aControl);
-  fRefsByControl.Add(aControl, Result);
+  fEntriesByControl.Add(aControl, lEntry);
   aControl.FreeNotification(Self);
-  fObservedControls.Add(aControl);
+end;
+
+procedure TAccessibilityAgentBridgeState.RememberControlScreenRect(aControl: TControl; const aScreenRect: TRect);
+var
+  lEntry: TSnapshotControlEntry;
+begin
+  if (aControl <> nil) and fEntriesByControl.TryGetValue(aControl, lEntry) then
+  begin
+    lEntry.ScreenRect := aScreenRect;
+    lEntry.HasScreenRect := True;
+    fEntriesByControl.AddOrSetValue(aControl, lEntry);
+  end;
 end;
 
 function TAccessibilityAgentBridgeState.ResolveControl(aRequest: TJSONObject; out aControl: TControl): Boolean;
@@ -7033,46 +6690,28 @@ begin
   aBuilder.Append('}');
 end;
 
-function AppendBridgeTiming(const aJson: string; aRequestElapsedTicks: Int64;
-  const aTicks: TAgentBridgeTimingTicks; const aThreadIds: TAgentBridgeTimingThreadIds): string;
-var
-  lBuilder: TStringBuilder;
-begin
-  if (Length(aJson) < 2) or (aJson[Length(aJson)] <> '}') then
-  begin
-    Exit(FailureResponse('serialization_error', 'Agent bridge response was not a JSON object.'));
-  end;
-
-  lBuilder := TStringBuilder.Create(Length(aJson) + 384);
-  try
-    lBuilder.Append(aJson, 0, Pred(Length(aJson)));
-    AppendBridgeTimingToBuilder(lBuilder, aJson <> '{}', aRequestElapsedTicks, aTicks, aThreadIds);
-    Result := lBuilder.ToString;
-  finally
-    lBuilder.Free;
-  end;
-end;
-
-function CaptureBridgeResponse(aRequest: TJSONObject; out aPrepared: TAgentBridgePreparedResponse;
-  out aElapsedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+function CaptureBridgeResponse(aRequest: TJSONObject; out aElapsedTicks: Int64;
+  out aThreadId: Cardinal): TAgentBridgePreparedResponse;
 var
   lStartedTicks: Int64;
 begin
-  aPrepared := nil;
+  Result := nil;
   aThreadId := GetCurrentThreadId;
   lStartedTicks := TStopwatch.GetTimeStamp;
   try
     if aThreadId <> MainThreadID then
     begin
-      Result := FailureJson('wrong_thread', 'Agent bridge commands must run on the VCL main thread.');
+      Result := TAgentBridgeJsonPayload.Create(
+        FailureJson('wrong_thread', 'Agent bridge commands must run on the VCL main thread.'));
     end else begin
       try
-        Result := BridgeState.Execute(aRequest, aPrepared);
+        Result := BridgeState.Execute(aRequest);
       except
         on lException: Exception do
         begin
-          FreeAndNil(aPrepared);
-          Result := FailureJson('exception', 'Agent bridge command failed (' + lException.ClassName + ').');
+          FreeAndNil(Result);
+          Result := TAgentBridgeJsonPayload.Create(
+            FailureJson('exception', 'Agent bridge command failed (' + lException.ClassName + ').'));
         end;
       end;
     end;
@@ -7080,9 +6719,10 @@ begin
     aElapsedTicks := TStopwatch.GetTimeStamp - lStartedTicks;
   end;
 
-  if (Result = nil) and (aPrepared = nil) then
+  if Result = nil then
   begin
-    Result := FailureJson('exception', 'Agent bridge command produced no response.');
+    Result := TAgentBridgeJsonPayload.Create(
+      FailureJson('exception', 'Agent bridge command produced no response.'));
   end;
 end;
 
@@ -7100,7 +6740,8 @@ begin
       lBuilder.Append('{');
       aPrepared.WriteBody(lBuilder);
       aTicks[btpSerialization] := TStopwatch.GetTimeStamp - lStartedTicks;
-      AppendBridgeTimingToBuilder(lBuilder, True, TStopwatch.GetTimeStamp - aRequestStartedTicks, aTicks, aThreadIds);
+      AppendBridgeTimingToBuilder(lBuilder, aPrepared.HasBodyFields,
+        TStopwatch.GetTimeStamp - aRequestStartedTicks, aTicks, aThreadIds);
       Result := lBuilder.ToString;
     except
       on lException: Exception do
@@ -7112,27 +6753,6 @@ begin
     end;
   finally
     lBuilder.Free;
-  end;
-end;
-
-function SerializeBridgeResponse(aResponse: TJSONObject; out aElapsedTicks: Int64;
-  out aThreadId: Cardinal): string;
-var
-  lStartedTicks: Int64;
-begin
-  aThreadId := GetCurrentThreadId;
-  lStartedTicks := TStopwatch.GetTimeStamp;
-  try
-    try
-      Result := aResponse.ToJSON;
-    except
-      on lException: Exception do
-      begin
-        Exit(FailureResponse('serialization_error', 'Agent bridge serialization failed (' + lException.ClassName + ').'));
-      end;
-    end;
-  finally
-    aElapsedTicks := TStopwatch.GetTimeStamp - lStartedTicks;
   end;
 end;
 
@@ -7210,8 +6830,8 @@ type
     function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
-    function TakeResponse(out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
-      out aThreadId: Cardinal): TJSONObject;
+    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64;
+      out aThreadId: Cardinal): TAgentBridgePreparedResponse;
   end;
 
   TAgentBridgeCapture = class(TInterfacedObject, IAgentBridgeCapture)
@@ -7223,7 +6843,6 @@ type
     fPipe: THandle;
     fPrepared: TAgentBridgePreparedResponse;
     fRequest: TJSONObject;
-    fResponse: TJSONObject;
     fState: Integer;
     fSynchronizedTicks: Int64;
     fThreadId: Cardinal;
@@ -7237,8 +6856,8 @@ type
     function CancelPending: Boolean;
     procedure Run;
     function WaitForCompletion(aStopHandle: THandle): string;
-    function TakeResponse(out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
-      out aThreadId: Cardinal): TJSONObject;
+    function TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64;
+      out aThreadId: Cardinal): TAgentBridgePreparedResponse;
   end;
 
 var
@@ -7507,7 +7126,6 @@ begin
   ReleaseAdmission;
   fCaptureException.Free;
   fPrepared.Free;
-  fResponse.Free;
   fRequest.Free;
   fCompleted.Free;
   inherited Destroy;
@@ -7577,7 +7195,7 @@ begin
     end;
     try
       lStartedTicks := TStopwatch.GetTimeStamp;
-      fResponse := CaptureBridgeResponse(fRequest, fPrepared, fCaptureTicks, fThreadId);
+      fPrepared := CaptureBridgeResponse(fRequest, fCaptureTicks, fThreadId);
       fSynchronizedTicks := TStopwatch.GetTimeStamp - lStartedTicks; //PALOFF WARN52 same-width tick arithmetic
     except
       fCaptureException := AcquireExceptionObject;
@@ -7641,12 +7259,11 @@ begin
   end;
 end;
 
-function TAgentBridgeCapture.TakeResponse(out aPrepared: TAgentBridgePreparedResponse;
-  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TJSONObject;
+function TAgentBridgeCapture.TakeResponse(out aCaptureTicks, aSynchronizedTicks: Int64;
+  out aThreadId: Cardinal): TAgentBridgePreparedResponse;
 var
   lException: TObject;
 begin
-  aPrepared := nil;
   if fCaptureException <> nil then
   begin
     lException := fCaptureException;
@@ -7656,15 +7273,12 @@ begin
   aCaptureTicks := fCaptureTicks;
   aSynchronizedTicks := fSynchronizedTicks;
   aThreadId := fThreadId;
-  aPrepared := fPrepared;
+  Result := fPrepared;
   fPrepared := nil;
-  Result := fResponse;
-  fResponse := nil;
 end;
 
-function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle;
-  out aPrepared: TAgentBridgePreparedResponse; out aCaptureTicks, aSynchronizedTicks: Int64;
-  out aThreadId: Cardinal): TJSONObject;
+function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle; out aDropped: Boolean;
+  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TAgentBridgePreparedResponse;
 var
   lCapture: IAgentBridgeCapture;
   lFailureMessage: string;
@@ -7672,7 +7286,7 @@ var
   lValue: TJSONValue;
   lWaitMs: Int64;
 begin
-  aPrepared := nil;
+  aDropped := False;
   aCaptureTicks := 0;
   aSynchronizedTicks := 0;
   aThreadId := 0;
@@ -7682,7 +7296,8 @@ begin
   begin
     if not (lValue is TJSONNumber) or not TryStrToInt64(lValue.Value, lWaitMs) or (lWaitMs < 0) then
     begin
-      Exit(FailureJson('invalid_request', 'admissionWaitMs must be a non-negative integer.'));
+      Exit(TAgentBridgeJsonPayload.Create(
+        FailureJson('invalid_request', 'admissionWaitMs must be a non-negative integer.')));
     end;
     if lWaitMs > cAgentBridgeMaximumAdmissionWaitMs then
     begin
@@ -7694,12 +7309,17 @@ begin
   lCapture := TAgentBridgeCapture.Create(aRequest, aPipe);
   case lCapture.Admit(aStopHandle, DWORD(lWaitMs)) of
     abarBusy:
-      Exit(FailureJson('bridge_busy', 'Agent bridge is busy with another capture. The command was not run.'));
+      Exit(TAgentBridgeJsonPayload.Create(
+        FailureJson('bridge_busy', 'Agent bridge is busy with another capture. The command was not run.')));
     abarDropped:
-      Exit(nil);
+      begin
+        aDropped := True;
+        Exit(nil);
+      end;
   end;
   if not PipeClientConnected(aPipe) then
   begin
+    aDropped := True;
     Exit(nil);
   end;
   try
@@ -7721,11 +7341,16 @@ begin
     begin
       if not PipeClientConnected(aPipe) then
       begin
+        aDropped := True;
         Exit(nil);
       end;
-      Exit(FailureJson('exception', lFailureMessage));
+      Exit(TAgentBridgeJsonPayload.Create(FailureJson('exception', lFailureMessage)));
     end;
-    Result := lCapture.TakeResponse(aPrepared, aCaptureTicks, aSynchronizedTicks, aThreadId);
+    Result := lCapture.TakeResponse(aCaptureTicks, aSynchronizedTicks, aThreadId);
+    if Result = nil then
+    begin
+      aDropped := True;
+    end;
   finally
     // Even an enqueue or wait exception must end use of the worker-owned handle.
     lCapture.CancelPending;
@@ -7735,52 +7360,44 @@ end;
 function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean;
   aStopHandle, aPipe: THandle): string;
 var
+  lDropped: Boolean;
+  lParseFailure: TJSONObject;
   lPhaseStartedTicks: Int64;
   lPrepared: TAgentBridgePreparedResponse;
   lRequest: TJSONObject;
   lRequestStartedTicks: Int64;
-  lResponse: TJSONObject;
   lThreadIds: TAgentBridgeTimingThreadIds;
   lTicks: TAgentBridgeTimingTicks;
 begin
   lThreadIds[btpSynchronized] := 0;
   lRequestStartedTicks := TStopwatch.GetTimeStamp;
   lPrepared := nil;
-  lResponse := nil;
+  lRequest := nil;
   try
-    lResponse := ParseBridgeRequest(aRequestJson, lRequest, lTicks[btpParse], lThreadIds[btpParse]);
-
-    if lResponse = nil then
+    lParseFailure := ParseBridgeRequest(aRequestJson, lRequest, lTicks[btpParse], lThreadIds[btpParse]);
+    if lParseFailure <> nil then
     begin
-      if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
-      begin
-        lResponse := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lPrepared, lTicks[btpCapture],
-          lTicks[btpSynchronized], lThreadIds[btpCapture]);
-        if (lResponse = nil) and (lPrepared = nil) then
-        begin
-          Exit('');
-        end;
-      end else begin
-        lPhaseStartedTicks := TStopwatch.GetTimeStamp;
-        lResponse := CaptureBridgeResponse(lRequest, lPrepared, lTicks[btpCapture], lThreadIds[btpCapture]);
-        lTicks[btpSynchronized] := TStopwatch.GetTimeStamp - lPhaseStartedTicks; //PALOFF WARN52 same-width tick arithmetic
-      end;
-    end else begin
+      lPrepared := TAgentBridgeJsonPayload.Create(lParseFailure);
       lThreadIds[btpCapture] := 0;
       lTicks[btpCapture] := 0;
       lTicks[btpSynchronized] := 0;
+    end else if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
+    begin
+      lPrepared := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lDropped, lTicks[btpCapture],
+        lTicks[btpSynchronized], lThreadIds[btpCapture]);
+      if lDropped then
+      begin
+        Exit('');
+      end;
+    end else begin
+      lPhaseStartedTicks := TStopwatch.GetTimeStamp;
+      lPrepared := CaptureBridgeResponse(lRequest, lTicks[btpCapture], lThreadIds[btpCapture]);
+      lTicks[btpSynchronized] := TStopwatch.GetTimeStamp - lPhaseStartedTicks; //PALOFF WARN52 same-width tick arithmetic
     end;
 
-    if lPrepared <> nil then
-    begin
-      Result := SerializePreparedBridgeResponse(lPrepared, lRequestStartedTicks, lTicks, lThreadIds);
-    end else begin
-      Result := SerializeBridgeResponse(lResponse, lTicks[btpSerialization], lThreadIds[btpSerialization]);
-      Result := AppendBridgeTiming(Result, TStopwatch.GetTimeStamp - lRequestStartedTicks, lTicks, lThreadIds);
-    end;
+    Result := SerializePreparedBridgeResponse(lPrepared, lRequestStartedTicks, lTicks, lThreadIds);
   finally
     lPrepared.Free;
-    lResponse.Free;
     lRequest.Free;
   end;
 end;

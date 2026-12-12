@@ -50,6 +50,7 @@ type
   TAccessibilityManagerInternals = record
   public
     class function ApplicationInstalled: Boolean; static;
+    class function ChildHookCount(aForm: TCustomForm): Integer; static;
     class procedure DispatchActionMenuFocus(aHwnd: HWND; aChildId: Integer); static;
     class function GridDescriptionReadsSuppressed: Boolean; static;
     class function InstalledFormCount: Integer; static;
@@ -269,7 +270,6 @@ type
   TAccessibilityFormWindowHook = class(TComponent)
   private
     fApi: IAccessibilityUiaApi;
-    fChildHooks: TList<TAccessibilityControlWindowHook>;
     fChildHooksByControl: TDictionary<Pointer, TAccessibilityControlWindowHook>;
     fDirtyProviders: TDictionary<Pointer, IRawElementProviderSimple>;
     fForm: TCustomForm;
@@ -356,9 +356,7 @@ type
     chfMemo,
     chfTabControl,
     chfRadioGroup,
-    chfRadioButton,
-    chfInplaceEdit,
-    chfDrawGrid
+    chfInplaceEdit
   );
   TControlHookFlags = set of TControlHookFlag;
 
@@ -438,7 +436,6 @@ type
     function CanPublishStringGridFocus: Boolean;
     procedure MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
     procedure MaybeRaiseListBoxFocusChanged;
-    procedure MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean; aClientsListening: Boolean);
     procedure MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints; aClientsKnown: Boolean;
       aClientsListening: Boolean);
     procedure MaybeRaiseRadioNavigationChanged(aPreviousRadio: TRadioButton);
@@ -2664,7 +2661,6 @@ begin
 
   lNativeLabelNames := gNativeLabelNames;
   fApi := aApi;
-  fChildHooks := TList<TAccessibilityControlWindowHook>.Create;
   fChildHooksByControl := TDictionary<Pointer, TAccessibilityControlWindowHook>.Create;
   fDirtyProviders := TDictionary<Pointer, IRawElementProviderSimple>.Create;
   fForm := aForm;
@@ -2701,7 +2697,7 @@ begin
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed form hook form=%s hwnd=%d childHooks=%d',
-      [ControlDescription(aForm), TAccessibilityScanner.AllocatedControlHandle(aForm), fChildHooks.Count]));
+      [ControlDescription(aForm), TAccessibilityScanner.AllocatedControlHandle(aForm), fChildHooksByControl.Count]));
   end;
   if lNativeLabelNames then
   begin
@@ -2736,7 +2732,6 @@ begin
   fRuntimeGridNames.Free;
   fDirtyProviders.Free;
   fChildHooksByControl.Free;
-  fChildHooks.Free;
   inherited Destroy;
 end;
 
@@ -3169,7 +3164,6 @@ begin
     end;
     // A control with a lifetime-only hook can acquire a framework fragment on a later scan.
     fChildHooksByControl.Remove(aControl);
-    fChildHooks.Remove(lHook); //PALOFF WARN44 ControlIsHooked verified the owned hook
     if not lHook.Passivate then
     begin
       lHook.Free;
@@ -3178,7 +3172,6 @@ begin
 
   lHook := TAccessibilityControlWindowHook.Create(aControl, aProvider, fApi, fProvider.RawElementProvider,
     aPreserveNativeWindowAccessibility, Self, aDirectGridEditor);
-  fChildHooks.Add(lHook);
   fChildHooksByControl.AddOrSetValue(lHook.fControlKey, lHook);
 end;
 
@@ -3443,24 +3436,23 @@ end;
 
 procedure TAccessibilityFormWindowHook.ReleaseChildHooks;
 var
-  lHook: TAccessibilityControlWindowHook;
+  i: Integer;
+  lHooks: TArray<TAccessibilityControlWindowHook>;
 begin
-  if fChildHooks = nil then
+  if fChildHooksByControl = nil then
   begin
     Exit;
   end;
 
-  while fChildHooks.Count > 0 do
+  lHooks := fChildHooksByControl.Values.ToArray;
+  fChildHooksByControl.Clear;
+  for i := High(lHooks) downto 0 do
   begin
-    lHook := fChildHooks[Pred(fChildHooks.Count)];
-    fChildHooks.Delete(Pred(fChildHooks.Count));
-    fChildHooksByControl.Remove(lHook.fControlKey);
-    if not lHook.Passivate then
+    if not lHooks[i].Passivate then
     begin
-      lHook.Free;
+      lHooks[i].Free;
     end;
   end;
-  fChildHooksByControl.Clear;
 end;
 
 class procedure TAccessibilityFormWindowHook.ReleaseRetainedHooks;
@@ -3545,11 +3537,14 @@ var
   lControl: TWinControl;
   lHook: TAccessibilityControlWindowHook;
   lNode: IAccessibilityProviderNode;
+  lObsolete: TArray<TAccessibilityControlWindowHook>;
+  lObsoleteCount: Integer;
   lParent: TWinControl;
 begin
-  for i := Pred(fChildHooks.Count) downto 0 do
+  lObsolete := nil;
+  lObsoleteCount := 0;
+  for lHook in fChildHooksByControl.Values do
   begin
-    lHook := fChildHooks[i];
     lControl := lHook.fControl;
     lParent := lControl;
     while (lParent <> nil) and (lParent <> fForm) do
@@ -3562,7 +3557,17 @@ begin
       Continue;
     end;
 
-    fChildHooks.Delete(i);
+    if lObsoleteCount = Length(lObsolete) then
+    begin
+      SetLength(lObsolete, lObsoleteCount + 4);
+    end;
+    lObsolete[lObsoleteCount] := lHook;
+    Inc(lObsoleteCount);
+  end;
+
+  for i := 0 to Pred(lObsoleteCount) do
+  begin
+    lHook := lObsolete[i];
     fChildHooksByControl.Remove(lHook.fControlKey);
     if not lHook.Passivate then
     begin
@@ -4535,12 +4540,6 @@ begin
   end else if aControl is TRadioGroup then
   begin
     Include(fControlFlags, chfRadioGroup);
-  end else if aControl is TRadioButton then
-  begin
-    Include(fControlFlags, chfRadioButton);
-  end else if aControl is TDrawGrid then
-  begin
-    Include(fControlFlags, chfDrawGrid);
   end;
   fFormHook := aFormHook;
   fProvider := aProvider;
@@ -4808,19 +4807,6 @@ begin
   end;
 end;
 
-procedure TAccessibilityControlWindowHook.MaybeRaiseProviderHover(aLParam: LPARAM; aClientsKnown: Boolean;
-  aClientsListening: Boolean);
-var
-  lPoints: THoverPoints;
-begin
-  lPoints := MouseHoverPoints(fControl, aLParam);
-  if fHoverCache.Matches(fControl, lPoints) then
-  begin
-    Exit;
-  end;
-  MaybeRaiseProviderHoverPoints(lPoints, aClientsKnown, aClientsListening);
-end;
-
 procedure TAccessibilityControlWindowHook.MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints;
   aClientsKnown: Boolean; aClientsListening: Boolean);
 var
@@ -4990,7 +4976,6 @@ begin
         fFormHook.fNativeLabelNames.Remove(fControlKey);
       end;
       fFormHook.fChildHooksByControl.Remove(fControlKey);
-      fFormHook.fChildHooks.Remove(Self); //PALOFF WARN44 control destruction ends form ownership
       fFormHook := nil;
       fPassive := True;
     end;
@@ -5973,9 +5958,7 @@ var
   lFocusBefore: HWND;
   lFocusTarget: TWinControl;
   lHasOldProviderState: Boolean;
-  lHasNonHoverPostMessageWork: Boolean;
-  lHoverClientsKnown: Boolean;
-  lHoverClientsListening: Boolean;
+  lHasPostMessageWork: Boolean;
   lIsBlurMessage: Boolean;
   lIsComboNotification: Boolean;
   lIsFocusMessage: Boolean;
@@ -5983,7 +5966,6 @@ var
   lIsGridFocusChangeMessage: Boolean;
   lListBoxSelectionMayChange: Boolean;
   lIsListBoxSelectionMessage: Boolean;
-  lIsMouseMoveMessage: Boolean;
   lIsOuterProviderStateMessage: Boolean;
   lIsProviderStateMessage: Boolean;
   lIsRadioNavigationMessage: Boolean;
@@ -5992,7 +5974,6 @@ var
   lRadioNavigationClientsListening: Boolean;
   lUiaOnlyClientsKnown: Boolean;
   lUiaOnlyClientsListening: Boolean;
-  lMouseParam: LPARAM;
   lNewProviderState: TProviderStateSnapshot;
   lOldProviderState: TProviderStateSnapshot;
   lOldSelectedRadio: TRadioButton;
@@ -6000,7 +5981,7 @@ var
   lPublishGroupEntry: Boolean;
   lResult: Winapi.Windows.LRESULT;
 begin
-  if fProviderIsHostedGrid or ((aMessage.Msg = WM_SETFOCUS) and (fControl is TInplaceEdit)) then
+  if fProviderIsHostedGrid or ((aMessage.Msg = WM_SETFOCUS) and (chfInplaceEdit in fControlFlags)) then
   begin
     ObserveHostedGridFocusMessage(aMessage);
   end;
@@ -6099,7 +6080,7 @@ begin
   end;
 
   lIsBlurMessage := aMessage.Msg = CM_EXIT;
-  lIsComboNotification := (aMessage.Msg = CN_COMMAND) and (fControl is TCustomCombo);
+  lIsComboNotification := (aMessage.Msg = CN_COMMAND) and (chfCombo in fControlFlags);
   // The embedded edit can gain or lose focus without a focus message on the combo's own HWND.
   if lIsBlurMessage or ((aMessage.Msg = WM_KILLFOCUS) and not OwnsFocusWindow(HWND(aMessage.WParam))) or
     (lIsComboNotification and (TWMCommand(aMessage).NotifyCode = CBN_KILLFOCUS) and not OwnsFocusWindow(GetFocus)) then
@@ -6135,8 +6116,7 @@ begin
         ProviderUsesHoverFocusEvent(fProvider);
     end;
   end;
-  if lPublishFocus and ((fControl is TCustomTabControl) or (fControl is TCustomListBox) or
-    (fControl is TCustomMemo)) then
+  if lPublishFocus and ([chfTabControl, chfListBox, chfMemo] * fControlFlags <> []) then
   begin
     // The HWND reports native memo focus and the selected tab or list item.
     lPublishFocus := FrameworkOwnsControlWindow;
@@ -6155,9 +6135,9 @@ begin
     RequestHostedGridFocusCheck;
     lIsGridFocusChangeMessage := False;
   end;
-  lListBoxSelectionMayChange := (fControl is TCustomListBox) and
+  lListBoxSelectionMayChange := (chfListBox in fControlFlags) and
     ListBoxMessageMayChangeSelection(aMessage);
-  lIsListBoxSelectionMessage := (fControl is TCustomListBox) and
+  lIsListBoxSelectionMessage := (chfListBox in fControlFlags) and
     (((aMessage.Msg = WM_KEYDOWN) and IsListBoxNavigationKey(aMessage.WParam)) or
     (aMessage.Msg = WM_LBUTTONUP) or (aMessage.Msg = CM_CHANGED));
   if lIsListBoxSelectionMessage then
@@ -6174,10 +6154,9 @@ begin
     lRadioNavigationClientsKnown := True;
     lRadioNavigationClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
   end;
-  lIsMouseMoveMessage := (aMessage.Msg = WM_MOUSEMOVE) or (aMessage.Msg = WM_NCMOUSEMOVE);
   lIsProviderStateMessage := (not fPreserveNativeWindowAccessibility) and (not fProviderIsGrid) and
     ProviderStateMessageMayChangeState(aMessage) and
-    ((not (fControl is TCustomListBox)) or ProviderPublishesControlNativeWindowHandle) and
+    ((not (chfListBox in fControlFlags)) or ProviderPublishesControlNativeWindowHandle) and
     (not (lIsRadioNavigationMessage and lRadioNavigationClientsKnown and not lRadioNavigationClientsListening));
   lIsOuterProviderStateMessage := lIsProviderStateMessage and (fProviderStateMessageDepth = 0);
   lHasOldProviderState := lIsOuterProviderStateMessage and TryCaptureProviderState(fProvider, lOldProviderState);
@@ -6186,8 +6165,6 @@ begin
   begin
     lOldSelectedRadio := nil;
   end;
-  lHoverClientsKnown := False;
-  lHoverClientsListening := False;
   if lIsProviderStateMessage then
   begin
     Inc(fProviderStateMessageDepth);
@@ -6221,7 +6198,7 @@ begin
   end;
   if (aMessage.Msg = WM_CREATE) and (aMessage.Result <> -1) and not fPassive then
   begin
-    if (fControl is TCustomCheckListBox) and fControl.HandleAllocated then
+    if (chfCheckListBox in fControlFlags) and fControl.HandleAllocated then
     begin
       AttachCheckListStateAnnotation(fControl.Handle);
     end;
@@ -6235,7 +6212,7 @@ begin
     end;
   end;
   if (aMessage.Msg = WM_PARENTNOTIFY) and (TWMParentNotify(aMessage).Event = WM_CREATE) and
-    (fControl is TRadioGroup) and (fFormHook <> nil) then
+    (chfRadioGroup in fControlFlags) and (fFormHook <> nil) then
   begin
     // VCL creates streamed radio buttons from the group's CreateWnd, after its own WM_CREATE.
     if fFormHook.ReconcileRuntimeHierarchy(True) and fPassive then
@@ -6249,9 +6226,9 @@ begin
   end;
   if (fFormHook <> nil) and (fProvider <> nil) and
     (RuntimePropertyDirtyingMessage(aMessage.Msg) or (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or
-    ((fControl is TCustomEdit) and ((aMessage.Msg = EM_SETPASSWORDCHAR) or (aMessage.Msg = WM_CREATE) or
+    ((chfEdit in fControlFlags) and ((aMessage.Msg = EM_SETPASSWORDCHAR) or (aMessage.Msg = WM_CREATE) or
     (aMessage.Msg = WM_STYLECHANGED)))) and
-    not ((fControl is TCustomListBox) and (aMessage.Msg = CM_CHANGED)) then
+    not ((chfListBox in fControlFlags) and (aMessage.Msg = CM_CHANGED)) then
   begin
     fFormHook.MarkRuntimePropertiesDirty(fProvider);
   end;
@@ -6266,10 +6243,9 @@ begin
     lPublishFocus := False;
     lIsGridFocusChangeMessage := False;
   end;
-  lHasNonHoverPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
+  lHasPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
     lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage;
-  if not fPassive and (fControl <> nil) and (fProvider <> nil) and
-    (lHasNonHoverPostMessageWork or lIsMouseMoveMessage) then
+  if not fPassive and (fControl <> nil) and (fProvider <> nil) and lHasPostMessageWork then
   begin
     if lPublishGroupEntry then
     begin
@@ -6292,34 +6268,6 @@ begin
       if NativeFocusUsesOnlyNativeStateEvents then
       begin
         RaiseFocusChanged;
-        Exit;
-      end;
-    end;
-
-    if lIsMouseMoveMessage then
-    begin
-      lMouseParam := MouseMoveClientLParam(fControl, aMessage);
-    end else begin
-      lMouseParam := 0;
-    end;
-
-    if lIsMouseMoveMessage and (not lHasNonHoverPostMessageWork) then
-    begin
-      if fHoverCache.Matches(fControl, MouseHoverPoints(fControl, lMouseParam)) then
-      begin
-        Exit;
-      end;
-
-      lHoverClientsKnown := True;
-      lHoverClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
-      if not lHoverClientsListening then
-      begin
-        if fPreserveNativeWindowAccessibility then
-        begin
-          MaybeRaiseProviderHover(lMouseParam, lHoverClientsKnown, lHoverClientsListening);
-        end else begin
-          fHoverCache.Clear;
-        end;
         Exit;
       end;
     end;
@@ -6349,10 +6297,7 @@ begin
       end;
     end;
 
-    if lHoverClientsKnown then
-    begin
-      TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(lHoverClientsListening);
-    end else if lRadioNavigationClientsKnown then
+    if lRadioNavigationClientsKnown then
     begin
       TAccessibilityProviderEvents.BeginEventBatchWithKnownClientState(lRadioNavigationClientsListening);
     end else if lUiaOnlyClientsKnown then
@@ -6370,11 +6315,6 @@ begin
         RaiseProviderStateChanged(fProvider, lOldProviderState, lNewProviderState, fApi);
         fLastRaisedProviderState := lNewProviderState;
         fHasLastRaisedProviderState := True;
-      end;
-
-      if lIsMouseMoveMessage then
-      begin
-        MaybeRaiseProviderHover(lMouseParam, lHoverClientsKnown, lHoverClientsListening);
       end;
 
       if lPublishFocus then
@@ -7966,7 +7906,6 @@ begin
   if lFormHook.fChildHooksByControl.TryGetValue(Pointer(aGrid), lHook) and (lHook <> nil) and
     (lHook.fProvider = lFormHook.fProvider.RawElementProvider) then
   begin
-    lFormHook.fChildHooks.Remove(lHook);
     lFormHook.fChildHooksByControl.Remove(lHook.fControlKey);
     if not lHook.Passivate then
     begin
@@ -8018,6 +7957,25 @@ begin
   Result := lState.fHintController;
 end;
 
+class function TAccessibilityManagerInternals.ChildHookCount(aForm: TCustomForm): Integer;
+var
+  lFormHook: TAccessibilityFormWindowHook;
+  lMarker: TAccessibilityInstalledFormMarker;
+begin
+  Result := 0;
+  lMarker := TAccessibilityInstalledFormMarker.FindOn(aForm);
+  if (lMarker = nil) or (lMarker.fHook = nil) then
+  begin
+    Exit;
+  end;
+
+  lFormHook := lMarker.fHook;
+  if lFormHook.fChildHooksByControl <> nil then
+  begin
+    Result := lFormHook.fChildHooksByControl.Count;
+  end;
+end;
+
 class procedure TAccessibilityManagerInternals.ReadInstalledWindowHooks(aForm: TCustomForm; aChild: TComponent;
   out aFormHook, aChildHook: TComponent);
 var
@@ -8035,18 +7993,14 @@ begin
 
   lFormHook := lMarker.fHook;
   aFormHook := lFormHook;
-  if (lFormHook = nil) or (aChild = nil) then
+  if (lFormHook = nil) or (aChild = nil) or (lFormHook.fChildHooksByControl = nil) then
   begin
     Exit;
   end;
 
-  for lChildHook in lFormHook.fChildHooks do
+  if lFormHook.fChildHooksByControl.TryGetValue(Pointer(aChild), lChildHook) and (lChildHook.fControl = aChild) then
   begin
-    if lChildHook.fControl = aChild then
-    begin
-      aChildHook := lChildHook;
-      Exit;
-    end;
+    aChildHook := lChildHook;
   end;
 end;
 

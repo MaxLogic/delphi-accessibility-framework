@@ -469,7 +469,7 @@ begin
     lChild := aControl.Controls[i];
     lBounds := lChild.BoundsRect;
     if (lChild <> aChildren[i].Control) or (lChild.Visible <> aChildren[i].Visible) or
-      not EqualRect(lBounds, aChildren[i].Bounds) then
+      not System.Types.EqualRect(lBounds, aChildren[i].Bounds) then
     begin
       Exit;
     end;

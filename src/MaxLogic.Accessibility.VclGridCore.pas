@@ -340,7 +340,8 @@ end;
 
 function HintControlCellIsMasked(aControl: TControl; const aClientPoint: TPoint): Boolean;
 begin
-  Result := (aControl is TStringGrid) and TAccessibilityGridText.HintCellIsMasked(TStringGrid(aControl), aClientPoint);
+  Result := (aControl is TStringGrid) and
+    TAccessibilityGridText.HintCellIsMasked(aControl as TStringGrid, aClientPoint);
 end;
 
 function GridDescriptionReadAllowed: Boolean;

@@ -150,7 +150,7 @@ begin
     Exit;
   end;
 
-  lControl := TWinControl(aControl);
+  lControl := aControl as TWinControl;
   if not lControl.HandleAllocated or not IsWindowVisible(lControl.Handle) then
   begin
     Exit;

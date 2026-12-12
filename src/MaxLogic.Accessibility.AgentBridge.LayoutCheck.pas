@@ -213,7 +213,7 @@ begin
     Exit;
   end;
 
-  lArray := TJSONArray(lPpisValue);
+  lArray := lPpisValue as TJSONArray;
   lResultList := TList<Integer>.Create;
   try
     for i := 0 to Pred(lArray.Count) do

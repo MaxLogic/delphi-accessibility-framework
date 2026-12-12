@@ -109,12 +109,20 @@ end;
 
 procedure TAccessibilityDocumentationTests.TmsAdvStringGridSelectionArrayAvoidsPerElementSafeArrayPutElement;
 var
-  lText: string;
+  lCoreText: string;
+  lGridCoreText: string;
+  lTmsText: string;
 begin
-  lText := ReadRepoText('src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas');
+  lTmsText := ReadRepoText('src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas');
+  lGridCoreText := ReadRepoText('src\MaxLogic.Accessibility.VclGridCore.pas');
+  lCoreText := ReadRepoText('src\MaxLogic.Accessibility.ProviderCore.pas');
 
-  RequireText(lText, 'SafeArrayAccessData', 'TMS AdvStringGrid selection SAFEARRAY hot path');
-  RejectText(lText, 'SafeArrayPutElement', 'TMS AdvStringGrid selection SAFEARRAY hot path');
+  RequireText(lTmsText, 'TAccessibilityHostedGridProvider', 'TMS AdvStringGrid hosted grid inheritance');
+  RejectText(lTmsText, 'SafeArrayPutElement', 'TMS AdvStringGrid selection SAFEARRAY hot path');
+  RequireText(lGridCoreText, 'CreateProviderSafeArray', 'Hosted grid selection SAFEARRAY helper call');
+  RejectText(lGridCoreText, 'SafeArrayPutElement', 'Hosted grid selection SAFEARRAY hot path');
+  RequireText(lCoreText, 'SafeArrayAccessData', 'ProviderCore selection SAFEARRAY hot path');
+  RejectText(lCoreText, 'SafeArrayPutElement', 'ProviderCore selection SAFEARRAY hot path');
 end;
 
 procedure TAccessibilityDocumentationTests.DemoDocumentsAndWiresAgentBridgeDiagnosticSwitch;

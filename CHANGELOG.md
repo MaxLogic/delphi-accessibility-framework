@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-12
+
+### Fixed
+- Eliminated pointer-invalidation bugs in the `Scanner` and `AgentBridge` class-metadata hash tables when tables rehash mid-operation by using pointer-stable heap entries with explicit cleanup on reset and finalization.
+- Hardened UI Automation and MSAA provider lifecycle boundaries: consistent virtual `IsDisconnected` checks across `ProviderCore`, COM `stdcall` exception guards and `CheckList` subclass detachment in `VclAdapters` and `TmsAdvStringGridAdapters`, immediate detachment when wrapping an already-disconnected node in `Msaa`, non-pinning `UIAutomationCore` export checks with atomic module-handle publication, and read-lock concurrency on `Diagnostics` read-only getters.
+- Fixed Release compilation of `MaxLogicAccessibilityFramework.Tests.dproj` by moving `TAccessibilityAgentBridgePipeServerTests.TearDown` outside `{$IFDEF DEBUG}`.
+
+### Changed
+- Removed legacy `AgentBridge` DOM serialization stack, duplicate parallel collections, and unreachable hook/adapter code paths while preserving 100% of public API signatures and unit names.
+- Unified shared VCL visibility/focus/hit-test helpers (`MaxLogic.Accessibility.VclHelpers`), shared `WindowProc` hook lifecycle base (`MaxLogic.Accessibility.WindowHooks`), and centralized `ProviderCore` `SAFEARRAY` construction; broke all `src/` unit dependency cycles so all 30 units form a strictly acyclic DAG.
+- Decomposed large monolithic implementation units into cohesive internal sub-units while keeping existing public units as backwards-compatible façades:
+  - `AgentBridge` -> `AgentBridge.Properties`, `AgentBridge.Capture`, `AgentBridge.LayoutCheck`
+  - `VclAdapters` -> `VclInvokeDispatch`, `VclControlProvider`, `VclGridCore` (including unified `TAccessibilityHostedGridProvider` / `TAccessibilityHostedGridCellProvider` bases shared by `VclStringGridProvider` and `TmsAdvStringGridAdapters`), `VclListMemoProviders`, `VclStringGridProvider`
+  - `Scanner` -> `EditProtection`
+  - `Manager` -> `RuntimeSync`, `ActionMenus`, `NativeLabels`
+
 ## 2026-12-11
 
 ### Changed

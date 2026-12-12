@@ -905,30 +905,23 @@ function TAccessibilityFormWindowHook.TryGetLiveControlHook(aControl: TWinContro
   out aHook: TAccessibilityControlWindowHook): Boolean;
 var
   lHook: TAccessibilityControlWindowHook;
-  lProbeCount: Integer;
 begin
   Result := False;
   aHook := nil;
-  lProbeCount := 0;
   if aControl = nil then
   begin
     Exit;
   end;
 
-  try
-    Inc(lProbeCount);
-    lHook := nil;
-    Result := fChildHooksByControl.TryGetValue(Pointer(aControl), lHook) and (lHook <> nil) and
-      (lHook.fControl = aControl);
-    if Result then
-    begin
-      aHook := lHook;
-    end else if lHook <> nil then
-    begin
-      fChildHooksByControl.Remove(Pointer(aControl));
-    end;
-  finally
-    TAccessibilityDiagnostics.RecordManagerHookLookup(lProbeCount);
+  lHook := nil;
+  Result := fChildHooksByControl.TryGetValue(Pointer(aControl), lHook) and (lHook <> nil) and
+    (lHook.fControl = aControl);
+  if Result then
+  begin
+    aHook := lHook;
+  end else if lHook <> nil then
+  begin
+    fChildHooksByControl.Remove(Pointer(aControl));
   end;
 end;
 
@@ -2345,11 +2338,6 @@ var
   lRow: Integer;
 begin
   Result := False;
-  if fControl is TCustomListBox then
-  begin
-    TAccessibilityDiagnostics.RecordListBoxGridFocusProbe;
-  end;
-
   if (fProvider = nil) or TAccessibilityGridSelectionEvents.IsPaused(fControl) or
     not TryGetGridCell(fControl, fProvider, lCol, lRow) then
   begin
@@ -2426,10 +2414,6 @@ begin
     Exit(fProviderPublishesNativeWindowHandle);
   end;
 
-  if fControl is TCustomListBox then
-  begin
-    TAccessibilityDiagnostics.RecordListBoxNativeHandlePublicationCheck;
-  end;
   fProviderPublishesNativeWindowHandle := ProviderPublishesNativeWindowHandleForHwnd(fProvider, lHwnd);
   fProviderNativeWindowHandleCheckHwnd := lHwnd;
   fProviderNativeWindowHandleCheckValid := True;

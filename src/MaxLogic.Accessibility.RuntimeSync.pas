@@ -153,7 +153,7 @@ function UiaRectVariant(const aBounds: UiaRect): OleVariant;
 implementation
 
 uses
-  System.Character, System.Diagnostics, System.Generics.Collections, System.SysUtils, System.Variants,
+  System.Character, System.Generics.Collections, System.SysUtils, System.Variants,
   Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
   MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
@@ -747,66 +747,45 @@ end;
 
 function ProviderFocusAnnouncementText(const aProvider: IRawElementProviderSimple): string;
 var
-  lDetailProbeCount: Integer;
   lHelpText: string;
-  lMetricsEnabled: Boolean;
   lName: string;
   lSpeechAccess: IAccessibilityProviderSpeechAccess;
-  lStopwatch: TStopwatch;
   lValueText: string;
 begin
-  lDetailProbeCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
+  lName := '';
+  lValueText := '';
+  lHelpText := '';
+  if not (Supports(aProvider, IAccessibilityProviderSpeechAccess, lSpeechAccess) and
+    lSpeechAccess.TryGetSpeechProperties(lName, lValueText, lHelpText)) then
   begin
-    lStopwatch := TStopwatch.StartNew;
+    lName := ProviderName(aProvider);
+    lValueText := ProviderValueText(aProvider);
+    lHelpText := ProviderHelpText(aProvider);
   end;
-  try
-    lName := '';
-    lValueText := '';
-    lHelpText := '';
-    if Supports(aProvider, IAccessibilityProviderSpeechAccess, lSpeechAccess) and
-      lSpeechAccess.TryGetSpeechProperties(lName, lValueText, lHelpText) then
-    begin
-      Inc(lDetailProbeCount);
-    end else begin
-      lName := ProviderName(aProvider);
-      Inc(lDetailProbeCount);
-      lValueText := ProviderValueText(aProvider);
-      Inc(lDetailProbeCount);
-      lHelpText := ProviderHelpText(aProvider);
-      Inc(lDetailProbeCount);
-    end;
-    lHelpText := TAccessibilityText.RemoveLeadingDuplicate(lHelpText, lValueText);
+  lHelpText := TAccessibilityText.RemoveLeadingDuplicate(lHelpText, lValueText);
 
-    Result := '';
-    if lName <> '' then
-    begin
-      Result := lName;
-    end;
+  Result := '';
+  if lName <> '' then
+  begin
+    Result := lName;
+  end;
 
-    if (lValueText <> '') and (CompareText(Result, lValueText) <> 0) then
+  if (lValueText <> '') and (CompareText(Result, lValueText) <> 0) then
+  begin
+    if Result <> '' then
     begin
-      if Result <> '' then
-      begin
-        Result := Result + ' ';
-      end;
-      Result := Result + lValueText;
+      Result := Result + ' ';
     end;
+    Result := Result + lValueText;
+  end;
 
-    if (lHelpText <> '') and (CompareText(Result, lHelpText) <> 0) then
+  if (lHelpText <> '') and (CompareText(Result, lHelpText) <> 0) then
+  begin
+    if Result <> '' then
     begin
-      if Result <> '' then
-      begin
-        Result := Result + '. ';
-      end;
-      Result := Result + lHelpText;
+      Result := Result + '. ';
     end;
-  finally
-    if lMetricsEnabled then
-    begin
-      TAccessibilityDiagnostics.RecordProviderFocusAnnouncementText(lDetailProbeCount, lStopwatch.ElapsedTicks);
-    end;
+    Result := Result + lHelpText;
   end;
 end;
 

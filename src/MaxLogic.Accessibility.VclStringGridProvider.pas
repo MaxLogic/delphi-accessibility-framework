@@ -13,7 +13,7 @@ function UsesStringGridProvider(const aProvider: IRawElementProviderSimple): Boo
 implementation
 
 uses
-  System.Classes, System.Diagnostics, System.Generics.Collections, System.Math, System.SysUtils, System.Types,
+  System.Classes, System.Generics.Collections, System.Math, System.SysUtils, System.Types,
   Winapi.ActiveX, Winapi.Windows,
   Vcl.Controls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
@@ -88,10 +88,8 @@ type
     function EnsureRowProvider(aRow: Integer): IAccessibilityProviderNode;
     function EnsureRowProviderDirect(aRow: Integer): IAccessibilityProviderNode;
     function CanExposeFocusedItem: Boolean;
-    procedure EnsureVisibleCellProvider(aCol: Integer; aRow: Integer; aMetricsEnabled: Boolean;
-      var aCellProbeCount: Integer; var aCreatedCount: Integer);
-    procedure EnsureVisibleRowProvider(aRow: Integer; aMetricsEnabled: Boolean; var aRowProbeCount: Integer;
-      var aCreatedCount: Integer);
+    procedure EnsureVisibleCellProvider(aCol: Integer; aRow: Integer);
+    procedure EnsureVisibleRowProvider(aRow: Integer);
     function IsVisibleCell(aCol: Integer; aRow: Integer): Boolean;
     procedure RefreshVisibleCells;
     procedure RefreshVisibleRows;
@@ -147,11 +145,8 @@ end;
 
 function TAccessibilityStringGridCellProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
 var
-  lCellProbeCount: Integer;
   lCellRect: TRect;
   lHasRect: Boolean;
-  lMetricsEnabled: Boolean;
-  lStopwatch: TStopwatch;
   lTopLeft: TPoint;
 begin
   aValue := Default(UiaRect);
@@ -161,40 +156,23 @@ begin
     Exit;
   end;
 
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  lCellProbeCount := 0;
-  if lMetricsEnabled then
+  if fGrid is TStringGrid then
   begin
-    lStopwatch := TStopwatch.StartNew;
-    Inc(lCellProbeCount);
+    lHasRect := TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect);
   end else begin
-    lStopwatch := Default(TStopwatch);
+    lHasRect := TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
+  end;
+  if not lHasRect then
+  begin
+    Exit;
   end;
 
-  try
-    if fGrid is TStringGrid then
-    begin
-      lHasRect := TryGetVisibleGridCellRect(fGrid, fCol, fRow, lCellRect);
-    end else begin
-      lHasRect := TryGetClippedGridCellRect(fGrid, fCol, fRow, lCellRect);
-    end;
-    if not lHasRect then
-    begin
-      Exit;
-    end;
-
-    lTopLeft := fGrid.ClientToScreen(lCellRect.TopLeft);
-    aValue.Left := lTopLeft.X;
-    aValue.Top := lTopLeft.Y;
-    aValue.Width := lCellRect.Width;
-    aValue.Height := lCellRect.Height;
-    Result := True;
-  finally
-    if lMetricsEnabled then
-    begin
-      TAccessibilityDiagnostics.RecordStringGridCellBounds(lCellProbeCount, lStopwatch.ElapsedTicks);
-    end;
-  end;
+  lTopLeft := fGrid.ClientToScreen(lCellRect.TopLeft);
+  aValue.Left := lTopLeft.X;
+  aValue.Top := lTopLeft.Y;
+  aValue.Width := lCellRect.Width;
+  aValue.Height := lCellRect.Height;
+  Result := True;
 end;
 
 function TAccessibilityStringGridCellProvider.CellIsMasked: Boolean;
@@ -312,16 +290,13 @@ end;
 
 function TAccessibilityStringGridRowProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
 var
-  lCellProbeCount: Integer;
   lCol: Integer;
   lFirstScrollableCol: Integer;
   lFixedColCount: Integer;
   lHeight: Integer;
   lLastScrollableCol: Integer;
   lLeft: Integer;
-  lMetricsEnabled: Boolean;
   lRight: Integer;
-  lStopwatch: TStopwatch;
   lTop: Integer;
   lTopLeft: TPoint;
   lVisibleCellFound: Boolean;
@@ -339,38 +314,22 @@ begin
   lTop := 0;
   lHeight := 0;
   lVisibleCellFound := False;
-  lCellProbeCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
+  lFixedColCount := Min(fGrid.FixedCols, fGrid.ColCount); //PALOFF WARN52 same-width bounded count
+  for lCol := 0 to Pred(lFixedColCount) do
   begin
-    lStopwatch := TStopwatch.StartNew;
+    IncludeGridRowBoundsCell(fGrid, fRow, lCol, lLeft, lRight, lTop, lHeight, lVisibleCellFound);
   end;
 
-  try
-    lFixedColCount := Min(fGrid.FixedCols, fGrid.ColCount); //PALOFF WARN52 same-width bounded count
-    for lCol := 0 to Pred(lFixedColCount) do
+  if fGrid.ColCount > 0 then
+  begin
+    lFirstScrollableCol := EnsureRange(fGrid.LeftCol, 0, Pred(fGrid.ColCount));
+    lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
+    for lCol := lFirstScrollableCol to lLastScrollableCol do
     begin
-      IncludeGridRowBoundsCell(fGrid, fRow, lCol, lLeft, lRight, lTop, lHeight, lVisibleCellFound,
-        lMetricsEnabled, lCellProbeCount);
-    end;
-
-    if fGrid.ColCount > 0 then
-    begin
-      lFirstScrollableCol := EnsureRange(fGrid.LeftCol, 0, Pred(fGrid.ColCount));
-      lLastScrollableCol := Min(Pred(fGrid.ColCount), lFirstScrollableCol + Max(0, fGrid.VisibleColCount) + 1);
-      for lCol := lFirstScrollableCol to lLastScrollableCol do
+      if lCol >= lFixedColCount then
       begin
-        if lCol >= lFixedColCount then
-        begin
-          IncludeGridRowBoundsCell(fGrid, fRow, lCol, lLeft, lRight, lTop, lHeight, lVisibleCellFound,
-            lMetricsEnabled, lCellProbeCount);
-        end;
+        IncludeGridRowBoundsCell(fGrid, fRow, lCol, lLeft, lRight, lTop, lHeight, lVisibleCellFound);
       end;
-    end;
-  finally
-    if lMetricsEnabled then
-    begin
-      TAccessibilityDiagnostics.RecordStringGridRowBounds(lCellProbeCount, lStopwatch.ElapsedTicks);
     end;
   end;
 
@@ -874,57 +833,35 @@ begin
   end;
 end;
 
-procedure TAccessibilityStringGridProvider.EnsureVisibleCellProvider(aCol: Integer; aRow: Integer;
-  aMetricsEnabled: Boolean; var aCellProbeCount: Integer; var aCreatedCount: Integer);
+procedure TAccessibilityStringGridProvider.EnsureVisibleCellProvider(aCol: Integer; aRow: Integer);
 var
   lCell: IAccessibilityProviderNode;
 begin
-  if aMetricsEnabled then
-  begin
-    Inc(aCellProbeCount);
-  end;
-
   if (CellProvider(aCol, aRow) = nil) and IsVisibleCell(aCol, aRow) then
   begin
     lCell := TAccessibilityStringGridCellProvider.Create(Self, fGrid, aCol, aRow,
       [fProviderRuntimeId, aRow, aCol], fUiaApi);
     AddChild(lCell);
     fCells.Add(CellKey(aCol, aRow), lCell);
-    if aMetricsEnabled then
-    begin
-      Inc(aCreatedCount);
-    end;
   end;
 end;
 
-procedure TAccessibilityStringGridProvider.EnsureVisibleRowProvider(aRow: Integer; aMetricsEnabled: Boolean;
-  var aRowProbeCount: Integer; var aCreatedCount: Integer);
+procedure TAccessibilityStringGridProvider.EnsureVisibleRowProvider(aRow: Integer);
 var
   lRowProvider: IAccessibilityProviderNode;
 begin
-  if aMetricsEnabled then
-  begin
-    Inc(aRowProbeCount);
-  end;
-
   if GridRowIsVisible(fGrid, aRow) and (RowProvider(aRow) = nil) then
   begin
     lRowProvider := TAccessibilityStringGridRowProvider.Create(Self, fGrid, aRow,
       [fProviderRuntimeId, aRow, -1], fUiaApi) as IAccessibilityProviderNode;
     AddChild(lRowProvider);
     fRows.Add(aRow, lRowProvider);
-    if aMetricsEnabled then
-    begin
-      Inc(aCreatedCount);
-    end;
   end;
 end;
 
 procedure TAccessibilityStringGridProvider.RefreshVisibleCells;
 var
-  lCellProbeCount: Integer;
   lCol: Integer;
-  lCreatedCount: Integer;
   lFixedColCount: Integer;
   lFixedRowCount: Integer;
   lFirstScrollableCol: Integer;
@@ -937,10 +874,8 @@ var
   lLastScrollableRow: Integer;
   lGridHasWindow: Boolean;
   lGridIsVisible: Boolean;
-  lMetricsEnabled: Boolean;
   lPair: TPair<Int64, IAccessibilityProviderNode>;
   lRow: Integer;
-  lStopwatch: TStopwatch;
 begin
   if (fGrid = nil) or IsDisconnected or ShouldRetainGridChildren(fGrid) then
   begin
@@ -949,13 +884,6 @@ begin
 
   lGridHasWindow := fGrid.HandleAllocated;
   lGridIsVisible := lGridHasWindow and ControlIsInActiveVisibleTree(fGrid);
-  lCellProbeCount := 0;
-  lCreatedCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
-  begin
-    lStopwatch := TStopwatch.StartNew;
-  end;
 
   lKeysToRemove := nil;
   try
@@ -969,10 +897,6 @@ begin
         if lKeysToRemove = nil then
         begin
           lKeysToRemove := TList<Int64>.Create;
-          if lMetricsEnabled then
-          begin
-            TAccessibilityDiagnostics.RecordStringGridRefreshScratchListAllocation(1);
-          end;
         end;
         lKeysToRemove.Add(lPair.Key);
       end;
@@ -1016,14 +940,14 @@ begin
   begin
     for lCol := 0 to Pred(lFixedColCount) do
     begin
-      EnsureVisibleCellProvider(lCol, lRow, lMetricsEnabled, lCellProbeCount, lCreatedCount);
+      EnsureVisibleCellProvider(lCol, lRow);
     end;
 
     for lCol := lFirstScrollableCol to lLastScrollableCol do
     begin
       if lCol >= lFixedColCount then
       begin
-        EnsureVisibleCellProvider(lCol, lRow, lMetricsEnabled, lCellProbeCount, lCreatedCount);
+        EnsureVisibleCellProvider(lCol, lRow);
       end;
     end;
   end;
@@ -1034,38 +958,31 @@ begin
     begin
       for lCol := 0 to Pred(lFixedColCount) do
       begin
-        EnsureVisibleCellProvider(lCol, lRow, lMetricsEnabled, lCellProbeCount, lCreatedCount);
+        EnsureVisibleCellProvider(lCol, lRow);
       end;
 
       for lCol := lFirstScrollableCol to lLastScrollableCol do
       begin
         if lCol >= lFixedColCount then
         begin
-          EnsureVisibleCellProvider(lCol, lRow, lMetricsEnabled, lCellProbeCount, lCreatedCount);
+          EnsureVisibleCellProvider(lCol, lRow);
         end;
       end;
     end;
   end;
 
-  if lMetricsEnabled then
-  begin
-    TAccessibilityDiagnostics.RecordStringGridRefresh(lCellProbeCount, lCreatedCount, lStopwatch.ElapsedTicks);
-  end;
+  TAccessibilityDiagnostics.RecordStringGridRefresh;
 end;
 
 procedure TAccessibilityStringGridProvider.RefreshVisibleRows;
 var
-  lCreatedCount: Integer;
   lFixedRowCount: Integer;
   lFirstScrollableRow: Integer;
   lLastScrollableRow: Integer;
-  lMetricsEnabled: Boolean;
   lKeysToRemove: TList<Integer>;
   lPair: TPair<Integer, IAccessibilityProviderNode>;
   lRow: Integer;
-  lRowProbeCount: Integer;
   lRowProvider: IAccessibilityProviderNode;
-  lStopwatch: TStopwatch;
 begin
   if ShouldRetainGridChildren(fGrid) then
   begin
@@ -1079,14 +996,6 @@ begin
     Exit;
   end;
 
-  lCreatedCount := 0;
-  lRowProbeCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
-  begin
-    lStopwatch := TStopwatch.StartNew;
-  end;
-
   lKeysToRemove := nil;
   try
     for lPair in fRows do
@@ -1096,10 +1005,6 @@ begin
         if lKeysToRemove = nil then
         begin
           lKeysToRemove := TList<Integer>.Create;
-          if lMetricsEnabled then
-          begin
-            TAccessibilityDiagnostics.RecordStringGridRowRefreshScratchListAllocation(1);
-          end;
         end;
         lKeysToRemove.Add(lPair.Key);
       end;
@@ -1131,21 +1036,18 @@ begin
 
   for lRow := 0 to Pred(lFixedRowCount) do
   begin
-    EnsureVisibleRowProvider(lRow, lMetricsEnabled, lRowProbeCount, lCreatedCount);
+    EnsureVisibleRowProvider(lRow);
   end;
 
   for lRow := lFirstScrollableRow to lLastScrollableRow do
   begin
     if lRow >= lFixedRowCount then
     begin
-      EnsureVisibleRowProvider(lRow, lMetricsEnabled, lRowProbeCount, lCreatedCount);
+      EnsureVisibleRowProvider(lRow);
     end;
   end;
 
-  if lMetricsEnabled then
-  begin
-    TAccessibilityDiagnostics.RecordStringGridRowRefresh(lRowProbeCount, lCreatedCount, lStopwatch.ElapsedTicks);
-  end;
+  TAccessibilityDiagnostics.RecordStringGridRowRefresh;
 end;
 
 procedure TAccessibilityStringGridProvider.RememberChildrenPreparation;

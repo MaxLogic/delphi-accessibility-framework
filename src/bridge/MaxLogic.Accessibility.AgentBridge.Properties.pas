@@ -398,7 +398,6 @@ begin
     Exit(True);
   end;
 
-  TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
   lPropInfo := GetPropInfo(aObject.ClassInfo, aPropertyName);
   if (lPropInfo <> nil) and (lPropInfo.PropType^.Kind in [tkString, tkLString, tkWString, tkUString]) then
   begin
@@ -1398,7 +1397,6 @@ begin
   else
     if not aMeta.HasCaptionProp then
     begin
-      TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
       lPropInfo := GetPropInfo(aControl.ClassInfo, 'Caption');
       if PropertyHasKind(lPropInfo, [tkString, tkLString, tkWString, tkUString]) then
       begin
@@ -1428,7 +1426,6 @@ begin
   else
     if not aMeta.HasTextProp then
     begin
-      TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
       lPropInfo := GetPropInfo(aControl.ClassInfo, 'Text');
       if PropertyHasKind(lPropInfo, [tkString, tkLString, tkWString, tkUString]) then
       begin

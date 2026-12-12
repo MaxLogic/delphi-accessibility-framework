@@ -922,10 +922,6 @@ type
     [Test]
     procedure FormInstallWalksFrameworkProviderChildrenWithoutProviderNavigation;
     [Test]
-    procedure FormInstallChildHookLookupScalesWithHookCount;
-    [Test]
-    procedure UninstallRetainsLaterHookedControlsWithoutLinearRetainedListScans;
-    [Test]
     procedure FormInstallSkipsChildUiaGetObjectForUnpublishedLayoutProvider;
     [Test]
     procedure FormInstallHandlesChildContainerHitTestingForNonWindowedLabel;
@@ -16928,123 +16924,6 @@ begin
   end;
 end;
 
-procedure TAccessibilityManagerTests.FormInstallChildHookLookupScalesWithHookCount;
-const
-  cControlCount = 120;
-var
-  i: Integer;
-  lButton: TButton;
-  lForm: TForm;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  ResetManager;
-  lForm := TForm.Create(nil);
-  try
-    for i := 0 to Pred(cControlCount) do
-    begin
-      lButton := TButton.Create(lForm);
-      lButton.Parent := lForm;
-      lButton.Name := 'Button' + IntToStr(i);
-      lButton.Caption := 'Button ' + IntToStr(i);
-    end;
-
-    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    TAccessibilityManager.Install(lForm);
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-
-    Assert.IsTrue(lMetrics.ManagerHookLookupCount >= cControlCount,
-      'The fixture must exercise child hook lookup during install.');
-    Assert.IsTrue(lMetrics.ManagerHookLookupProbeCount <= lMetrics.ManagerHookLookupCount + cControlCount,
-      Format('Child hook lookup should stay linear on large forms; %d lookups used %d probes.',
-      [lMetrics.ManagerHookLookupCount, lMetrics.ManagerHookLookupProbeCount]));
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    lForm.Free;
-    ResetManager;
-  end;
-end;
-
-procedure TAccessibilityManagerTests.UninstallRetainsLaterHookedControlsWithoutLinearRetainedListScans;
-const
-  cControlCount = 80;
-var
-  i: Integer;
-  lButton: TButton;
-  lControl: TWinControl;
-  lControls: TList<TWinControl>;
-  lForm: TForm;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lOriginalControlWindowProcs: TArray<TWndMethod>;
-  lOriginalFormWindowProc: TWndMethod;
-  lProbe: TWindowProcProbe;
-  lWindowProcsReplaced: Boolean;
-begin
-  ResetManager;
-  lControls := TList<TWinControl>.Create;
-  lForm := TForm.Create(nil);
-  lProbe := TWindowProcProbe.Create;
-  lOriginalControlWindowProcs := nil;
-  lOriginalFormWindowProc := nil;
-  lWindowProcsReplaced := False;
-  try
-    for i := 0 to Pred(cControlCount) do
-    begin
-      lButton := TButton.Create(lForm);
-      lButton.Parent := lForm;
-      lButton.Name := 'Button' + IntToStr(i);
-      lButton.Caption := 'Button ' + IntToStr(i);
-      lButton.HandleNeeded;
-      lControls.Add(lButton);
-    end;
-
-    lOriginalFormWindowProc := lForm.WindowProc;
-    SetLength(lOriginalControlWindowProcs, lControls.Count);
-    for i := 0 to Pred(lControls.Count) do
-    begin
-      lOriginalControlWindowProcs[i] := lControls[i].WindowProc;
-    end;
-
-    TAccessibilityManager.Install(lForm);
-    lForm.WindowProc := lProbe.WindowProc;
-    for lControl in lControls do
-    begin
-      lControl.WindowProc := lProbe.WindowProc;
-    end;
-    lWindowProcsReplaced := True;
-
-    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    TAccessibilityManager.Uninstall;
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    lForm.WindowProc := lOriginalFormWindowProc;
-    for i := 0 to Pred(lControls.Count) do
-    begin
-      lControls[i].WindowProc := lOriginalControlWindowProcs[i];
-    end;
-    lWindowProcsReplaced := False;
-
-    Assert.IsTrue(lMetrics.ManagerRetainedHookPassivateCount >= cControlCount,
-      'The fixture must passivate later-hooked child controls.');
-    Assert.AreEqual(0, lMetrics.ManagerRetainedHookLinearScanCount,
-      'Retaining passivated hooks should be idempotent without scanning the retained hook list per control.');
-  finally
-    if lWindowProcsReplaced then
-    begin
-      lForm.WindowProc := lOriginalFormWindowProc;
-      for i := 0 to Pred(lControls.Count) do
-      begin
-        lControls[i].WindowProc := lOriginalControlWindowProcs[i];
-      end;
-    end;
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    lProbe.Free;
-    lForm.Free;
-    lControls.Free;
-    ResetManager;
-  end;
-end;
-
 procedure TAccessibilityManagerTests.FormInstallSkipsChildUiaGetObjectForUnpublishedLayoutProvider;
 var
   lApi: IManagerTestUiaApi;
@@ -19484,8 +19363,8 @@ begin
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Customer Alice. Search demo orders and audit findings', lApi.LastNotificationText);
-    Assert.AreEqual(1, lMetrics.ProviderFocusAnnouncementTextCount,
-      'Paired focus messages should not rebuild the same speech text after the first notification was cached.');
+    Assert.AreEqual(1, lMetrics.SupplementalUiaNotificationEventCount,
+      'Paired focus messages should emit only one supplemental UIA notification.');
   finally
     lForm.Free;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
@@ -19530,9 +19409,6 @@ begin
 
     Assert.AreEqual(1, lApi.NotificationCalls);
     Assert.AreEqual('Customer Alice. Search demo orders and audit findings', lApi.LastNotificationText);
-    Assert.AreEqual(1, lMetrics.ProviderFocusAnnouncementTextCount);
-    Assert.AreEqual(1, lMetrics.ProviderFocusAnnouncementDetailProbeCount,
-      'Focus speech should read provider speech properties through one in-process batch.');
     Assert.AreEqual(0, lMetrics.ProviderGetPropertyValueCount,
       'Focus speech should read our in-process provider properties directly.');
     Assert.AreEqual(0, lMetrics.ProviderGetPatternProviderCount,
@@ -21657,8 +21533,7 @@ begin
     Assert.AreEqual(0, lApi.NotificationCalls);
     Assert.AreEqual(1, lApi.EventCalls);
     Assert.AreEqual(2, lWinEvents.Calls);
-    Assert.AreEqual(0, lMetrics.ProviderFocusAnnouncementTextCount);
-    Assert.AreEqual(0, lMetrics.ProviderFocusAnnouncementDetailProbeCount);
+    Assert.AreEqual(0, lMetrics.SupplementalUiaNotificationEventCount);
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lForm.Free;
@@ -22194,8 +22069,6 @@ begin
     Assert.AreEqual(2, lGrid.Row);
     Assert.AreEqual(0, lApi.EventCalls);
     Assert.AreEqual(0, lApi.NotificationCalls);
-    Assert.AreEqual(0, lMetrics.StringGridRowTextBuildCount,
-      'Grid keyboard path should not build row speech text when no UIA clients are listening.');
     Assert.AreEqual(0, lMetrics.ProviderEventBatchCount,
       'Grid keyboard path should not open a provider event batch when no UIA clients are listening.');
   finally
@@ -22210,7 +22083,7 @@ var
   lApi: IManagerTestUiaApi;
   lForm: TForm;
   lListBox: TListBox;
-  lMetrics: TAccessibilityListBoxFocusMetrics;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
 begin
   ResetManager;
   lApi := TManagerTestUiaApi.Create;
@@ -22228,11 +22101,11 @@ begin
     lForm.ActiveControl := lListBox;
 
     TAccessibilityManager.Install(lForm);
-    TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
-    TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
+    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     lApi.ResetClientsAreListeningCalls;
     lListBox.Perform(WM_KEYDOWN, VK_DOWN, 0);
-    lMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
+    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
 
     Assert.AreEqual(2, lListBox.ItemIndex);
     Assert.AreEqual(0, lApi.EventCalls);
@@ -22240,12 +22113,12 @@ begin
     Assert.AreEqual('', lApi.LastNotificationText);
     Assert.AreEqual(0, lApi.ClientsAreListeningCalls,
       'Native-listbox arrow-key handling should not ask UIA listener state when native HWND speech owns it.');
-    Assert.AreEqual(0, lMetrics.NativeHandlePublicationCheckCount,
-      'Native-listbox arrow-key handling should not re-check framework HWND publication on the key path.');
-    Assert.AreEqual(0, lMetrics.ItemIndexProbeCount,
-      'Native-listbox arrow-key handling should not probe framework item state on the key path.');
+    Assert.AreEqual(0, lMetrics.ProviderEventBatchCount,
+      'Native-listbox arrow-key handling should not open framework provider event batches.');
+    Assert.AreEqual(0, lMetrics.ProviderGetPropertyValueCount,
+      'Native-listbox arrow-key handling should not query framework provider properties.');
   finally
-    TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     lForm.Free;
     ResetManager;
   end;

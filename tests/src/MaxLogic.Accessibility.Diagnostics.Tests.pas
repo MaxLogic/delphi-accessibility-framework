@@ -109,13 +109,8 @@ type
     [Test]
     procedure ProviderBoundaryMetricsCaptureCoreUiaCallbacks;
     [Test]
-    procedure ProviderHotspotMetricsCaptureSpeechTiming;
-    [Test]
     [Category('StringGrid')]
     procedure StringGridProviderHotspotMetricsCaptureRefresh;
-    [Test]
-    [Category('StringGrid')]
-    procedure StringGridCellBoundsReadsCellRectOnce;
     [Test]
     [Category('StringGrid')]
     procedure StringGridSiblingNavigationReusesPreparedVisibleCells;
@@ -125,12 +120,6 @@ type
     [Test]
     [Category('StringGrid')]
     procedure StringGridRowSelectHotspotMetricsStayVisibleRangeBounded;
-    [Test]
-    [Category('StringGrid')]
-    procedure StringGridRowBoundsUsesVisibleColumnsOnly;
-    [Test]
-    [Category('StringGrid')]
-    procedure StringGridRowTextUsesVisibleColumnsOnly;
     [Test]
     [Category('TmsAdvStringGrid')]
     procedure TmsAdvStringGridProviderHotspotMetricsCaptureRefresh;
@@ -511,8 +500,8 @@ begin
 end;
 
 procedure RunCheckListBoxFocusScenario(aItemCount: Integer; aMoveCount: Integer;
-  out aMetrics: TAccessibilityListBoxFocusMetrics; out aLastNotificationText: string;
-  out aLastNotificationProcessing: NotificationProcessing; aResetAfterInstall: Boolean = True); overload;
+  out aMetrics: TAccessibilityProviderHotspotMetrics; out aLastNotificationText: string;
+  out aLastNotificationProcessing: NotificationProcessing; aResetAfterInstall: Boolean = True);
 var
   i: Integer;
   lApi: IListBoxPerformanceTestUiaApi;
@@ -521,8 +510,8 @@ var
   lMoveIndex: Integer;
 begin
   ResetManager;
-  TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
-  TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
+  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
+  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
   lApi := TListBoxPerformanceTestUiaApi.Create;
   lApi.SetNotificationTickFloor(2);
   TAccessibilityManagerInternals.SetUiaApi(lApi);
@@ -543,142 +532,19 @@ begin
     TAccessibilityManager.Install(lForm);
     if aResetAfterInstall then
     begin
-      TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
+      TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     end;
     for lMoveIndex := 1 to aMoveCount do
     begin
       lListBox.Perform(WM_KEYDOWN, VK_DOWN, 0);
     end;
-    aMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
+    aMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     aLastNotificationText := lApi.LastNotificationText;
     aLastNotificationProcessing := lApi.LastNotificationProcessing;
   finally
     lForm.Free;
     ResetManager;
-    TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
-  end;
-end;
-
-procedure RunCheckListBoxFocusScenario(aItemCount: Integer; out aMetrics: TAccessibilityListBoxFocusMetrics); overload;
-var
-  lLastNotificationProcessing: NotificationProcessing;
-  lLastNotificationText: string;
-begin
-  RunCheckListBoxFocusScenario(aItemCount, 1, aMetrics, lLastNotificationText, lLastNotificationProcessing);
-end;
-
-procedure ExerciseMemoHotspotProvider;
-var
-  i: Integer;
-  lForm: TForm;
-  lLine: IRawElementProviderFragment;
-  lMemo: TMemo;
-  lMemoFragment: IRawElementProviderFragment;
-  lProvider: IAccessibilityProviderNode;
-begin
-  lForm := TForm.Create(nil);
-  try
-    lForm.SetBounds(100, 100, 360, 240);
-    lMemo := TMemo.Create(lForm);
-    lMemo.Parent := lForm;
-    lMemo.SetBounds(16, 16, 280, 120);
-    for i := 0 to 39 do
-    begin
-      lMemo.Lines.Add(Format('Memo line %.4d', [i]));
-    end;
-    lForm.HandleNeeded;
-    lMemo.HandleNeeded;
-    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
-
-    lMemoFragment := DirectChildFragment(lProvider.RawElementProvider, 0, 'Memo provider root');
-    lLine := DirectChildFragment(SimpleProvider(lMemoFragment), 0, 'Memo provider line');
-    Assert.IsNotNull(lLine, 'Memo provider line was not reachable from the memo provider.');
-  finally
-    lForm.Free;
-  end;
-end;
-
-procedure ExerciseMemoSiblingNavigationHotspotProvider;
-var
-  i: Integer;
-  lForm: TForm;
-  lLine: IRawElementProviderFragment;
-  lMemo: TMemo;
-  lMemoFragment: IRawElementProviderFragment;
-  lNavigateResult: HResult;
-  lNextLine: IRawElementProviderFragment;
-  lProvider: IAccessibilityProviderNode;
-begin
-  lForm := TForm.Create(nil);
-  try
-    lForm.SetBounds(100, 100, 360, 240);
-    lMemo := TMemo.Create(lForm);
-    lMemo.Parent := lForm;
-    lMemo.SetBounds(16, 16, 280, 120);
-    for i := 0 to 39 do
-    begin
-      lMemo.Lines.Add(Format('Memo line %.4d', [i]));
-    end;
-    lForm.HandleNeeded;
-    lMemo.HandleNeeded;
-    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
-
-    lNavigateResult := lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lMemoFragment);
-    Assert.IsTrue(lNavigateResult = S_OK, 'Memo provider root navigation failed.');
-    Assert.IsNotNull(lMemoFragment, 'Memo provider was not reachable from the form root.');
-    lNavigateResult := lMemoFragment.Navigate(NavigateDirection_FirstChild, lLine);
-    Assert.IsTrue(lNavigateResult = S_OK, 'Memo provider line navigation failed.');
-    for i := 1 to 4 do
-    begin
-      lNavigateResult := lLine.Navigate(NavigateDirection_NextSibling, lNextLine);
-      Assert.IsTrue(lNavigateResult = S_OK, 'Memo provider next-line navigation failed.');
-      Assert.IsNotNull(lNextLine, 'Memo provider should expose enough prepared visible lines.');
-      lLine := lNextLine;
-    end;
-  finally
-    lForm.Free;
-  end;
-end;
-
-function MeasureMemoPreparationMetrics(aLineCount: Integer;
-  aLineLength: Integer): TAccessibilityProviderHotspotMetrics;
-var
-  i: Integer;
-  lForm: TForm;
-  lLine: IRawElementProviderFragment;
-  lMemo: TMemo;
-  lMemoFragment: IRawElementProviderFragment;
-  lNavigateResult: HResult;
-  lPayload: string;
-  lProvider: IAccessibilityProviderNode;
-begin
-  lForm := TForm.Create(nil);
-  try
-    lForm.SetBounds(100, 100, 360, 240);
-    lMemo := TMemo.Create(lForm);
-    lMemo.Parent := lForm;
-    lMemo.WordWrap := False;
-    lMemo.SetBounds(16, 16, 280, 120);
-    lPayload := StringOfChar('x', aLineLength);
-    for i := 0 to Pred(aLineCount) do
-    begin
-      lMemo.Lines.Add(IntToStr(i) + ' ' + lPayload);
-    end;
-    lForm.HandleNeeded;
-    lMemo.HandleNeeded;
-    lProvider := TAccessibilityVclProviderBuilder.BuildForm(lForm);
-
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lNavigateResult := lProvider.FragmentProvider.Navigate(NavigateDirection_FirstChild, lMemoFragment);
-    Assert.IsTrue(lNavigateResult = S_OK, 'Memo provider root navigation failed.');
-    Assert.IsNotNull(lMemoFragment, 'Memo provider was not reachable from the form root.');
-    lNavigateResult := lMemoFragment.Navigate(NavigateDirection_FirstChild, lLine);
-    Assert.IsTrue(lNavigateResult = S_OK, 'Memo provider line navigation failed.');
-
-    Result := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(1, Result.MemoPrepareChildrenCount);
-  finally
-    lForm.Free;
+    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
 end;
 
@@ -1864,64 +1730,14 @@ begin
     Assert.AreEqual(1, lMetrics.ProviderGetBoundingRectangleCount);
     Assert.AreEqual(1, lMetrics.ProviderGetFragmentRootCount);
     Assert.AreEqual(1, lMetrics.ProviderNavigateCount);
-    Assert.IsTrue(lMetrics.ProviderBoundaryTotalElapsedTicks > 0);
-    Assert.IsTrue(lMetrics.ProviderGetPropertyValueTotalElapsedTicks > 0);
     lJson := lMetrics.ToJson('provider-boundary-timing-fixture', 'Accessibility-Framework');
-    Assert.Contains(lJson, '"providerGetPropertyValueTotalElapsedTicks":');
+    Assert.Contains(lJson, '"providerGetPropertyValueCount":1');
   finally
     if lRuntimeId <> nil then
     begin
       SafeArrayDestroy(lRuntimeId);
     end;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityProviderHotspotPerformanceTests.ProviderHotspotMetricsCaptureSpeechTiming;
-var
-  lApi: IListBoxPerformanceTestUiaApi;
-  lEdit: TEdit;
-  lForm: TForm;
-  lJson: string;
-  lProvider: IAccessibilityProviderNode;
-begin
-  ResetManager;
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  lApi := TListBoxPerformanceTestUiaApi.Create;
-  lApi.SetNotificationTickFloor(2);
-  TAccessibilityManagerInternals.SetUiaApi(lApi);
-  lForm := TForm.Create(nil);
-  try
-    lEdit := TEdit.Create(lForm);
-    lEdit.Parent := lForm;
-    lEdit.Text := 'Alice';
-    lEdit.Hint := 'Search current orders';
-    lEdit.HandleNeeded;
-
-    TAccessibilityManager.Install(lForm);
-    lEdit.Perform(CM_ENTER, 0, 0);
-
-    lProvider := TAccessibilityProviderFactory.CreateRoot([9001], 0);
-    Assert.IsTrue(TAccessibilityProviderEvents.RaiseNotification(lProvider.RawElementProvider,
-      NotificationKind_Other, NotificationProcessing_MostRecent, 'Probe', 'diagnostics-test', lApi));
-
-    lJson := TAccessibilityDiagnostics.ProviderHotspotMetrics.ToJson('speech-timing-fixture',
-      'Accessibility-Framework');
-    Assert.AreEqual(Int64(1), JsonIntValue(lJson, 'providerFocusAnnouncementTextCount'));
-    Assert.IsTrue(JsonIntValue(lJson, 'providerFocusAnnouncementTextLastElapsedTicks') > 0,
-      'Focus announcement text timing should identify whether speech text construction is slow.');
-    Assert.IsTrue(JsonIntValue(lJson, 'providerFocusAnnouncementTextTotalElapsedTicks') > 0,
-      'Focus announcement total timing should accumulate speech text construction cost.');
-    Assert.AreEqual(Int64(2), JsonIntValue(lJson, 'providerNotificationCount'));
-    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationLastElapsedTicks') >= 2,
-      'Notification timing should identify whether UIA event dispatch is slow.');
-    Assert.IsTrue(JsonIntValue(lJson, 'providerNotificationTotalElapsedTicks') >= 4,
-      'Notification total timing should accumulate UIA event dispatch cost.');
-  finally
-    lForm.Free;
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    ResetManager;
   end;
 end;
 
@@ -2627,39 +2443,6 @@ begin
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.IsTrue(lMetrics.Enabled);
     Assert.AreEqual(1, lMetrics.StringGridRefreshCount);
-    Assert.IsTrue(lMetrics.StringGridCellProbeCount <= 24,
-      Format('StringGrid cell probe count was %d; expected visible-range refresh instead of full 12x80 scan.',
-      [lMetrics.StringGridCellProbeCount]));
-    Assert.AreEqual(0, lMetrics.StringGridRefreshScratchListAllocationCount,
-      'StringGrid refresh should not allocate scratch row/column lists on the speech-navigation path.');
-    Assert.IsTrue(lMetrics.ActiveVisibleTreeProbeCount <= 2,
-      Format('StringGrid refresh checked active visibility %d times; expected one refresh-level check plus snapshot remember.',
-      [lMetrics.ActiveVisibleTreeProbeCount]));
-    Assert.IsTrue(lMetrics.StringGridCellProviderCreatedCount > 0, 'StringGrid cell provider creation was not captured.');
-    Assert.IsTrue(lMetrics.StringGridRefreshLastElapsedTicks > 0,
-      'StringGrid refresh elapsed ticks were not captured.');
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityProviderHotspotPerformanceTests.StringGridCellBoundsReadsCellRectOnce;
-var
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    ExerciseStringGridCellBoundsHotspotProvider;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.IsTrue(lMetrics.Enabled);
-    Assert.AreEqual(1, lMetrics.StringGridCellBoundsBuildCount);
-    Assert.AreEqual(1, lMetrics.StringGridCellBoundsCellProbeCount,
-      Format('StringGrid cell bounds probed %d cells; expected one visible CellRect read.',
-      [lMetrics.StringGridCellBoundsCellProbeCount]));
-    Assert.IsTrue(lMetrics.StringGridCellBoundsLastElapsedTicks > 0,
-      'StringGrid cell bounds elapsed ticks were not captured.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2696,8 +2479,6 @@ begin
     Assert.IsTrue(lMetrics.Enabled);
     Assert.AreEqual(0, lMetrics.StringGridRefreshCount,
       'StringGrid focus queries should reuse the prepared visible-cell snapshot when it is still current.');
-    Assert.AreEqual(0, lMetrics.StringGridCellProbeCount,
-      'StringGrid focus queries should not reprobe visible cells when the focused cell is already prepared.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2715,61 +2496,6 @@ begin
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.IsTrue(lMetrics.Enabled);
     Assert.AreEqual(1, lMetrics.StringGridRowRefreshCount);
-    Assert.IsTrue(lMetrics.StringGridRowProbeCount <= 12,
-      Format('StringGrid row-select refresh probed %d rows; expected visible-range refresh instead of full row scan.',
-      [lMetrics.StringGridRowProbeCount]));
-    Assert.AreEqual(0, lMetrics.StringGridRowRefreshScratchListAllocationCount,
-      'StringGrid row-select refresh should not allocate scratch row lists on the speech-navigation path.');
-    Assert.IsTrue(lMetrics.StringGridRowProviderCreatedCount > 0,
-      'StringGrid row provider creation was not captured.');
-    Assert.IsTrue(lMetrics.StringGridRowRefreshLastElapsedTicks > 0,
-      'StringGrid row refresh elapsed ticks were not captured.');
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityProviderHotspotPerformanceTests.StringGridRowTextUsesVisibleColumnsOnly;
-var
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    ExerciseStringGridRowTextHotspotProvider;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.IsTrue(lMetrics.Enabled);
-    Assert.AreEqual(1, lMetrics.StringGridRowTextBuildCount);
-    Assert.IsTrue(lMetrics.StringGridRowTextCellProbeCount <= 8,
-      Format('StringGrid row text probed %d cells; expected fixed plus visible columns only.',
-      [lMetrics.StringGridRowTextCellProbeCount]));
-    Assert.IsTrue(lMetrics.StringGridRowTextHeaderProbeCount <= lMetrics.StringGridRowTextCellProbeCount,
-      'StringGrid row text header probes must stay within the visible cell probe count.');
-    Assert.IsTrue(lMetrics.StringGridRowTextLastElapsedTicks > 0,
-      'StringGrid row text elapsed ticks were not captured.');
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityProviderHotspotPerformanceTests.StringGridRowBoundsUsesVisibleColumnsOnly;
-var
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    ExerciseStringGridRowBoundsHotspotProvider;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.IsTrue(lMetrics.Enabled);
-    Assert.AreEqual(1, lMetrics.StringGridRowBoundsBuildCount);
-    Assert.IsTrue(lMetrics.StringGridRowBoundsCellProbeCount <= 8,
-      Format('StringGrid row bounds probed %d cells; expected fixed plus visible columns only.',
-      [lMetrics.StringGridRowBoundsCellProbeCount]));
-    Assert.IsTrue(lMetrics.StringGridRowBoundsLastElapsedTicks > 0,
-      'StringGrid row bounds elapsed ticks were not captured.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2787,18 +2513,6 @@ begin
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.IsTrue(lMetrics.Enabled);
     Assert.AreEqual(1, lMetrics.TmsAdvStringGridRefreshCount);
-    Assert.IsTrue(lMetrics.TmsAdvStringGridCellProbeCount <= 24,
-      Format('TMS AdvStringGrid cell probe count was %d; expected visible-range refresh instead of full 12x80 scan.',
-      [lMetrics.TmsAdvStringGridCellProbeCount]));
-    Assert.AreEqual(0, lMetrics.TmsAdvStringGridRefreshScratchListAllocationCount,
-      'TMS AdvStringGrid refresh should not allocate scratch row/column lists on the speech-navigation path.');
-    Assert.IsTrue(lMetrics.ActiveVisibleTreeProbeCount <= 2,
-      Format('TMS AdvStringGrid refresh checked active visibility %d times; expected one refresh-level check plus snapshot remember.',
-      [lMetrics.ActiveVisibleTreeProbeCount]));
-    Assert.IsTrue(lMetrics.TmsAdvStringGridCellProviderCreatedCount > 0,
-      'TMS AdvStringGrid cell provider creation was not captured.');
-    Assert.IsTrue(lMetrics.TmsAdvStringGridRefreshLastElapsedTicks > 0,
-      'TMS AdvStringGrid refresh elapsed ticks were not captured.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2818,9 +2532,6 @@ begin
     Assert.IsTrue(lMetrics.TmsAdvStringGridRefreshCount <= 1,
       Format('TMS AdvStringGrid direct-child enumeration refreshed visible cells %d times; expected at most one refresh.',
       [lMetrics.TmsAdvStringGridRefreshCount]));
-    Assert.IsTrue(lMetrics.TmsAdvStringGridCellProbeCount <= 24,
-      Format('TMS AdvStringGrid direct-child enumeration probed %d cells; expected one visible-range refresh.',
-      [lMetrics.TmsAdvStringGridCellProbeCount]));
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2839,8 +2550,6 @@ begin
     Assert.IsTrue(lMetrics.Enabled);
     Assert.AreEqual(0, lMetrics.TmsAdvStringGridRefreshCount,
       'TMS AdvStringGrid focus queries should reuse the prepared visible-cell snapshot when it is still current.');
-    Assert.AreEqual(0, lMetrics.TmsAdvStringGridCellProbeCount,
-      'TMS AdvStringGrid focus queries should not reprobe visible cells when the focused cell is already prepared.');
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
@@ -2873,29 +2582,20 @@ procedure TAccessibilityListBoxPerformanceTests.CheckListBoxRapidFocusMovementUs
 var
   lLastNotificationProcessing: NotificationProcessing;
   lLastNotificationText: string;
-  lMetrics: TAccessibilityListBoxFocusMetrics;
+  lMetrics: TAccessibilityProviderHotspotMetrics;
 begin
   RunCheckListBoxFocusScenario(90, 8, lMetrics, lLastNotificationText, lLastNotificationProcessing);
 
-  Assert.AreEqual(0, lMetrics.FocusMovementCount);
-  Assert.AreEqual(0, lMetrics.AutomationEventCount,
+  Assert.AreEqual(0, lMetrics.SupplementalUiaEventCount,
     'Listbox rapid focus movement should not raise extra custom provider focus/selection events.');
-  Assert.AreEqual(0, lMetrics.SelectionEventCount);
-  Assert.AreEqual(0, lMetrics.GetFocusCount,
-    'Listbox rapid focus movement should not query the custom item provider to speak the focused item.');
-  Assert.AreEqual(0, lMetrics.EnsureItemProviderCount,
-    'Native-HWND listbox movement should not prepare custom item providers.');
-  Assert.AreEqual(0, lMetrics.ItemTextProbeCount,
-    'Listbox rapid focus movement should not clean text through provider item probes.');
-  Assert.AreEqual(0, lMetrics.NotificationCount,
-    'Native-HWND listbox movement should let native accessibility speak items without duplicate framework notifications.');
-  Assert.IsTrue(lMetrics.NativeHandlePublicationCheckCount <= 1,
-    Format('Listbox rapid focus movement checked native-handle publication %d times; expected at most one cached check.',
-    [lMetrics.NativeHandlePublicationCheckCount]));
-  Assert.AreEqual(0, lMetrics.GridFocusProbeCount,
-    'Native-HWND listbox movement should not enter the grid focus-change probe path.');
-  Assert.AreEqual(0, lMetrics.ItemIndexProbeCount,
-    'Native-HWND listbox movement should not probe framework selection state for speech.');
+  Assert.AreEqual(0, lMetrics.SupplementalMsaaEventCount,
+    'Native-HWND listbox movement should not emit supplemental MSAA events.');
+  Assert.AreEqual(0, lMetrics.ProviderEventBatchCount,
+    'Native-HWND listbox movement should not open framework provider event batches.');
+  Assert.AreEqual(0, lMetrics.ProviderGetPropertyValueCount,
+    'Listbox rapid focus movement should not query framework provider properties.');
+  Assert.AreEqual(0, lMetrics.ProviderGetPatternProviderCount,
+    'Listbox rapid focus movement should not query framework provider patterns.');
   Assert.AreEqual(NotificationProcessing_ImportantAll, lLastNotificationProcessing);
   Assert.AreEqual('', lLastNotificationText);
 end;
@@ -2957,7 +2657,6 @@ var
   lGrid: TStringGrid;
   lLabel: TLabel;
   lListBox: TCustomListBox;
-  lMetrics: TAccessibilityListBoxFocusMetrics;
   lOtherForm: TForm;
   lProviderMetrics: TAccessibilityProviderHotspotMetrics;
   lRawProviderReturns: Integer;
@@ -2966,9 +2665,7 @@ var
   lStopwatch: TStopwatch;
 begin
   ResetManager;
-  TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
   TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
   lCoInit := CoInitialize(nil);
   lApi := TListBoxPerformanceTestUiaApi.Create;
   lApi.SetNotificationTickFloor(2);
@@ -3013,9 +2710,7 @@ begin
     lListBox.Perform(WM_GETOBJECT, 0, UiaRootObjectId);
     Assert.AreEqual(lRawProviderReturns, lApi.RawElementProviderReturns,
       'UiaRootObjectId must route to the native listbox window.');
-    TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     lStopwatch := TStopwatch.StartNew;
     for i := 1 to cMsaaQueryCount do
@@ -3038,35 +2733,26 @@ begin
       Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
       Assert.AreEqual(cLabelCaption, string(lName), 'Native label naming must be active before navigation.');
     end;
-    lMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
     lProviderMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(0, lMetrics.GetFocusCount, 'Native MSAA queries must not query framework list focus.');
-    Assert.AreEqual(0, lMetrics.EnsureItemProviderCount,
-      'Native MSAA queries must not prepare framework list items.');
+    Assert.AreEqual(0, lProviderMetrics.ProviderRootGetFocusCount,
+      'Native MSAA queries must not query framework list focus.');
     Assert.AreEqual(0, lProviderMetrics.ProviderGetPatternProviderCount,
       'Native MSAA queries must not query framework patterns.');
     Assert.AreEqual(0, lProviderMetrics.ProviderGetPropertyValueCount,
       'Native MSAA queries must not query framework properties.');
     Assert.AreEqual(0, lProviderMetrics.ProviderEventBatchCount,
       'Native MSAA queries must not publish framework event batches.');
-    Assert.IsTrue(lMetrics.NativeHandlePublicationCheckCount <= 1,
-      Format('Native MSAA queries checked handle publication %d times; expected at most one cached check.',
-      [lMetrics.NativeHandlePublicationCheckCount]));
     Assert.IsTrue(lStopwatch.ElapsedMilliseconds < 2000,
       Format('%d native MSAA list queries took %d ms; expected less than 2000 ms.',
       [cMsaaQueryCount, lStopwatch.ElapsedMilliseconds]));
 
-    TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
     lListBox.Perform(WM_KEYDOWN, VK_DOWN, 0);
-    lMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
-    Assert.IsFalse(lMetrics.Enabled);
-    Assert.AreEqual(0, lMetrics.FocusMovementCount);
+    lProviderMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
+    Assert.IsFalse(lProviderMetrics.Enabled);
+    Assert.AreEqual(0, lProviderMetrics.ProviderEventBatchCount);
 
-    TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     TAccessibilityDiagnostics.EnableScannerMetrics;
     TAccessibilityDiagnostics.ResetScannerMetrics;
@@ -3075,35 +2761,27 @@ begin
     Assert.IsTrue(Assigned(Application.OnIdle));
     lDone := True;
     Application.OnIdle(Application, lDone);
-    lMetrics := TAccessibilityDiagnostics.ListBoxFocusMetrics;
     lProviderMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
 
-    Assert.IsTrue(lMetrics.Enabled);
-    Assert.AreEqual(0, lMetrics.FocusMovementCount);
-    Assert.AreEqual(Int64(0), lMetrics.LastElapsedTicks);
-    Assert.AreEqual(0, lMetrics.NotificationCount,
-      'Native-HWND listbox movement should not raise duplicate framework notifications.');
-    Assert.AreEqual(0, lMetrics.AutomationEventCount,
-      'Listbox focus movement should not raise extra custom provider events.');
-    Assert.AreEqual(0, lMetrics.GetFocusCount, 'Listbox focus movement should not query provider focus.');
-    Assert.AreEqual(0, lMetrics.EnsureItemProviderCount,
-      'Listbox focus movement should not prepare item providers.');
+    Assert.IsTrue(lProviderMetrics.Enabled);
+    Assert.AreEqual(0, lProviderMetrics.SupplementalUiaEventCount,
+      'Native-HWND listbox movement should not raise duplicate framework UIA events.');
+    Assert.AreEqual(0, lProviderMetrics.SupplementalMsaaEventCount,
+      'Native-HWND listbox movement should not raise duplicate framework MSAA events.');
+    Assert.AreEqual(0, lProviderMetrics.ProviderRootGetFocusCount,
+      'Listbox focus movement should not query provider focus.');
     Assert.AreEqual(0, lProviderMetrics.ProviderGetPatternProviderCount,
       'Native-HWND listbox movement should not capture custom provider state.');
     Assert.AreEqual(0, lProviderMetrics.ProviderGetPropertyValueCount,
       'Native-HWND listbox movement should not query framework provider properties.');
     Assert.AreEqual(0, lProviderMetrics.ProviderEventBatchCount,
       'The following idle cycle should not traverse and synchronize the complete provider tree.');
-    Assert.IsTrue(lMetrics.NativeHandlePublicationCheckCount <= 1,
-      Format('Listbox focus movement checked native-handle publication %d times; expected at most one cached check.',
-      [lMetrics.NativeHandlePublicationCheckCount]));
     AssertNoNativeListIdleProbes;
   finally
     TAccessibilityDiagnostics.DisableScannerMetrics;
     lOtherForm.Free;
     lForm.Free;
     ResetManager;
-    TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     if (lCoInit = S_OK) or (lCoInit = S_FALSE) then
     begin

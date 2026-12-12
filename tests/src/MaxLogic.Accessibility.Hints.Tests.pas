@@ -1923,7 +1923,6 @@ begin
 
     lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
     Assert.AreEqual(0, lApi.NotificationCalls);
-    Assert.AreEqual(0, lMetrics.HintTextPreparationCount);
     Assert.AreEqual(0, lMetrics.ProviderEventBatchCount);
   finally
     TAccessibilityDiagnostics.DisableProviderHotspotMetrics;

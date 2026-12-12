@@ -201,7 +201,6 @@ end;
 
 function CleanHintText(const aText: string): string;
 begin
-  TAccessibilityDiagnostics.RecordHintTextPreparation;
   Result := TAccessibilityText.Clean(aText);
 end;
 

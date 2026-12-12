@@ -10,38 +10,6 @@ type
     pbcGetPatternProvider, pbcGetPropertyValue, pbcGetProviderOptions, pbcGetRuntimeId, pbcNavigate, pbcSetFocus,
     pbcRootElementProviderFromPoint, pbcRootGetFocus);
 
-  TAccessibilityListBoxFocusMetrics = record
-  public
-    Enabled: Boolean;
-    FocusMovementCount: Integer;
-    AutomationEventCount: Integer;
-    SelectionEventCount: Integer;
-    NotificationCount: Integer;
-    GetFocusCount: Integer;
-    GetSelectionCount: Integer;
-    PrepareChildrenCount: Integer;
-    VisibleItemProbeCount: Integer;
-    EnsureItemProviderCount: Integer;
-    CreatedItemProviderCount: Integer;
-    ItemTextProbeCount: Integer;
-    NativeHandlePublicationCheckCount: Integer;
-    GridFocusProbeCount: Integer;
-    ItemIndexProbeCount: Integer;
-    LastElapsedTicks: Int64;
-    TotalElapsedTicks: Int64;
-    function ToJson(const aScenario: string; const aSource: string): string;
-  end;
-
-  TAccessibilityAgentBridgePipeMetrics = record
-  public
-    Enabled: Boolean;
-    RequestReadCount: Integer;
-    RequestReadByteCount: Integer;
-    RequestReadResizeCount: Integer;
-    RequestReadLastElapsedTicks: Int64;
-    RequestReadTotalElapsedTicks: Int64;
-  end;
-
   TAccessibilityScannerMetrics = record
   public
     Enabled: Boolean;
@@ -62,62 +30,9 @@ type
   TAccessibilityProviderHotspotMetrics = record
   public
     Enabled: Boolean;
-    MemoPrepareChildrenCount: Integer;
-    MemoLineProbeCount: Integer;
-    MemoLineProviderCreatedCount: Integer;
-    MemoPrepareChildrenLastElapsedTicks: Int64;
-    MemoPrepareChildrenTotalElapsedTicks: Int64;
     StringGridRefreshCount: Integer;
-    StringGridCellProbeCount: Integer;
-    StringGridCellProviderCreatedCount: Integer;
-    StringGridRefreshScratchListAllocationCount: Integer;
-    StringGridRefreshLastElapsedTicks: Int64;
-    StringGridRefreshTotalElapsedTicks: Int64;
-    StringGridCellBoundsBuildCount: Integer;
-    StringGridCellBoundsCellProbeCount: Integer;
-    StringGridCellBoundsLastElapsedTicks: Int64;
-    StringGridCellBoundsTotalElapsedTicks: Int64;
     StringGridRowRefreshCount: Integer;
-    StringGridRowProbeCount: Integer;
-    StringGridRowProviderCreatedCount: Integer;
-    StringGridRowRefreshScratchListAllocationCount: Integer;
-    StringGridRowRefreshLastElapsedTicks: Int64;
-    StringGridRowRefreshTotalElapsedTicks: Int64;
-    StringGridRowBoundsBuildCount: Integer;
-    StringGridRowBoundsCellProbeCount: Integer;
-    StringGridRowBoundsLastElapsedTicks: Int64;
-    StringGridRowBoundsTotalElapsedTicks: Int64;
-    StringGridRowTextBuildCount: Integer;
-    StringGridRowTextCellProbeCount: Integer;
-    StringGridRowTextHeaderProbeCount: Integer;
-    StringGridRowTextLastElapsedTicks: Int64;
-    StringGridRowTextTotalElapsedTicks: Int64;
     TmsAdvStringGridRefreshCount: Integer;
-    TmsAdvStringGridCellProbeCount: Integer;
-    TmsAdvStringGridCellProviderCreatedCount: Integer;
-    TmsAdvStringGridRefreshScratchListAllocationCount: Integer;
-    TmsAdvStringGridRefreshLastElapsedTicks: Int64;
-    TmsAdvStringGridRefreshTotalElapsedTicks: Int64;
-    ListBoxGetSelectionCount: Integer;
-    ListBoxSelectionItemProbeCount: Integer;
-    ListBoxSelectionProviderCount: Integer;
-    ListBoxSelectionProviderListAllocationCount: Integer;
-    ListBoxGetSelectionLastElapsedTicks: Int64;
-    ListBoxGetSelectionTotalElapsedTicks: Int64;
-    AgentBridgeChildClientOriginProbeCount: Integer;
-    AgentBridgeFocusProbeCount: Integer;
-    AgentBridgeRttiPropertyLookupCount: Integer;
-    AgentBridgeScreenRectProbeCount: Integer;
-    ActiveVisibleTreeProbeCount: Integer;
-    VclAdapterRttiPropertyLookupCount: Integer;
-    HintTextPreparationCount: Integer;
-    ProviderFocusAnnouncementTextCount: Integer;
-    ProviderFocusAnnouncementDetailProbeCount: Integer;
-    ProviderFocusAnnouncementTextLastElapsedTicks: Int64;
-    ProviderFocusAnnouncementTextTotalElapsedTicks: Int64;
-    ProviderNotificationCount: Integer;
-    ProviderNotificationLastElapsedTicks: Int64;
-    ProviderNotificationTotalElapsedTicks: Int64;
     ProviderEventBatchCount: Integer;
     IdleProbeCounts: array[TAccessibilityIdleProbe] of Integer;
     SupplementalUiaEventCount: Integer;
@@ -136,38 +51,18 @@ type
     SupplementalMsaaStateChangeEventCount: Integer;
     SupplementalMsaaSelectionEventCount: Integer;
     SupplementalMsaaOtherEventCount: Integer;
-    ManagerHookLookupCount: Integer;
-    ManagerHookLookupProbeCount: Integer;
-    ManagerRetainedHookPassivateCount: Integer;
-    ManagerRetainedHookLinearScanCount: Integer;
-    ProviderBoundaryTotalElapsedTicks: Int64;
-    ProviderCallsOffMainThread: Int64; // Process lifetime total, independent of timing metric resets.
-    ProviderChildListAllocationCount: Integer;
-    ProviderRuntimeIdBlockCopyCount: Integer;
-    ProviderRuntimeIdBlockCopyElementCount: Integer;
-    ProviderRuntimeIdElementCopyCount: Integer;
+    ProviderCallsOffMainThread: Int64; // Process lifetime total, independent of metric resets.
     ProviderGetBoundingRectangleCount: Integer;
-    ProviderGetBoundingRectangleTotalElapsedTicks: Int64;
     ProviderGetFragmentRootCount: Integer;
-    ProviderGetFragmentRootTotalElapsedTicks: Int64;
     ProviderGetHostRawElementProviderCount: Integer;
-    ProviderGetHostRawElementProviderTotalElapsedTicks: Int64;
     ProviderGetPatternProviderCount: Integer;
-    ProviderGetPatternProviderTotalElapsedTicks: Int64;
     ProviderGetPropertyValueCount: Integer;
-    ProviderGetPropertyValueTotalElapsedTicks: Int64;
     ProviderGetProviderOptionsCount: Integer;
-    ProviderGetProviderOptionsTotalElapsedTicks: Int64;
     ProviderGetRuntimeIdCount: Integer;
-    ProviderGetRuntimeIdTotalElapsedTicks: Int64;
     ProviderNavigateCount: Integer;
-    ProviderNavigateTotalElapsedTicks: Int64;
     ProviderSetFocusCount: Integer;
-    ProviderSetFocusTotalElapsedTicks: Int64;
     ProviderRootElementProviderFromPointCount: Integer;
-    ProviderRootElementProviderFromPointTotalElapsedTicks: Int64;
     ProviderRootGetFocusCount: Integer;
-    ProviderRootGetFocusTotalElapsedTicks: Int64;
     function ToJson(const aScenario: string; const aSource: string): string;
   end;
 
@@ -176,19 +71,11 @@ type
     class procedure CheckProviderThread(const aMethodName: string); static;
     class procedure Configure(const aLogFile: string); static;
     class procedure Disable; static;
-    class procedure DisableAgentBridgePipeMetrics; static;
-    class procedure DisableListBoxFocusMetrics; static;
     class procedure DisableProviderHotspotMetrics; static;
     class procedure DisableScannerMetrics; static;
     class function Enabled: Boolean; static;
-    class function AgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics; static;
-    class function AgentBridgePipeMetricsEnabled: Boolean; static;
-    class procedure EnableAgentBridgePipeMetrics; static;
-    class procedure EnableListBoxFocusMetrics; static;
     class procedure EnableProviderHotspotMetrics; static;
     class procedure EnableScannerMetrics; static;
-    class function ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics; static;
-    class function ListBoxFocusMetricsEnabled: Boolean; static;
     class procedure Log(const aMessage: string); static;
     // ABI entry points that invoke adapter or application code log exceptions before returning a failure.
     class procedure LogBoundaryException(const aBoundary: string; aError: TObject); overload; static;
@@ -198,40 +85,8 @@ type
     class function BoundaryFailureCount: NativeUInt; static;
     class function ProviderCallSucceeded(aStatus: HResult; aPreviousFailures: NativeUInt; const aOperation: string;
       aPropagateFailure: Boolean = False): Boolean; static;
-    class procedure RecordAgentBridgePipeRequestRead(aByteCount: Integer; aResizeCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordAgentBridgeChildClientOriginProbe; static;
-    class procedure RecordAgentBridgeFocusProbe; static;
-    class procedure RecordAgentBridgeRttiPropertyLookup; static;
-    class procedure RecordAgentBridgeScreenRectProbe; static;
-    class procedure RecordActiveVisibleTreeProbe; static;
-    class procedure RecordVclAdapterRttiPropertyLookup; static;
     class function ProviderHotspotMetrics: TAccessibilityProviderHotspotMetrics; static;
     class function ProviderHotspotMetricsEnabled: Boolean; static;
-    class procedure RecordListBoxAutomationEvent(aEventId: Integer); static;
-    class procedure RecordListBoxEnsureItemProvider(aCreated: Boolean); static;
-    class procedure RecordListBoxFocusMovement(aElapsedTicks: Int64); static;
-    class procedure RecordListBoxGetFocus; static;
-    class procedure RecordListBoxGetSelection; static;
-    class procedure RecordListBoxItemTextProbe; static;
-    class procedure RecordListBoxNativeHandlePublicationCheck; static;
-    class procedure RecordListBoxGridFocusProbe; static;
-    class procedure RecordListBoxItemIndexProbe; static;
-    class procedure RecordListBoxNotification(aDisplayStringLength: Integer); static;
-    class procedure RecordListBoxPrepareChildren; static;
-    class procedure RecordListBoxVisibleItemProbe; static;
-    class procedure RecordMemoPrepareChildren(aLineProbeCount: Integer; aProviderCreatedCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordProviderHotspotListBoxGetSelection(aItemProbeCount: Integer; aProviderCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordProviderHotspotListBoxSelectionProviderListAllocation; static;
-    class procedure RecordHintTextPreparation; static;
-    class procedure RecordManagerHookLookup(aProbeCount: Integer); static;
-    class procedure RecordManagerRetainedHookPassivation(aLinearScanCount: Integer); static;
-    class procedure RecordProviderFocusAnnouncementText(aDetailProbeCount: Integer); overload; static;
-    class procedure RecordProviderFocusAnnouncementText(aDetailProbeCount: Integer; aElapsedTicks: Int64); overload;
-      static;
-    class procedure RecordProviderNotification(aElapsedTicks: Int64); static;
     class procedure RecordProviderEventBatch; static;
     class procedure RecordIdleProbe(aProbe: TAccessibilityIdleProbe); static;
     class procedure RecordSupplementalMsaaEvent(aEvent: Cardinal); static;
@@ -239,32 +94,15 @@ type
     class procedure RecordSupplementalUiaNotificationEvent; static;
     class procedure RecordSupplementalUiaPropertyChangedEvent(aPropertyId: Integer); static;
     class procedure RecordSupplementalUiaStructureChangedEvent; static;
-    class procedure RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall); overload; static;
-    class procedure RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall; aElapsedTicks: Int64);
-      overload; static;
-    class procedure RecordProviderChildListAllocation; static;
-    class procedure RecordProviderRuntimeIdBlockCopy(aElementCount: Integer); static;
-    class procedure RecordProviderRuntimeIdElementCopy(aElementCount: Integer); static;
+    class procedure RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall); static;
     class procedure RecordScannerFlattenedNodesBuild(aItemCount: Integer); static;
     class procedure RecordScannerFlattenedNodesSnapshot(aItemCount: Integer); static;
     class procedure RecordScannerRttiPropertyCacheKeyBuild; static;
     class procedure RecordScannerRttiPropertyLookup; static;
     class procedure RecordScannerSortedChildren(aItemCount: Integer; aSorted: Boolean); static;
-    class procedure RecordStringGridRefresh(aCellProbeCount: Integer; aProviderCreatedCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordStringGridRefreshScratchListAllocation(aCount: Integer); static;
-    class procedure RecordStringGridCellBounds(aCellProbeCount: Integer; aElapsedTicks: Int64); static;
-    class procedure RecordStringGridRowRefresh(aRowProbeCount: Integer; aProviderCreatedCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordStringGridRowRefreshScratchListAllocation(aCount: Integer); static;
-    class procedure RecordStringGridRowBounds(aCellProbeCount: Integer; aElapsedTicks: Int64); static;
-    class procedure RecordStringGridRowText(aCellProbeCount: Integer; aHeaderProbeCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordTmsAdvStringGridRefresh(aCellProbeCount: Integer; aProviderCreatedCount: Integer;
-      aElapsedTicks: Int64); static;
-    class procedure RecordTmsAdvStringGridRefreshScratchListAllocation(aCount: Integer); static;
-    class procedure ResetListBoxFocusMetrics; static;
-    class procedure ResetAgentBridgePipeMetrics; static;
+    class procedure RecordStringGridRefresh; static;
+    class procedure RecordStringGridRowRefresh; static;
+    class procedure RecordTmsAdvStringGridRefresh; static;
     class procedure ResetProviderHotspotMetrics; static;
     class procedure ResetScannerMetrics; static;
     class function ScannerMetrics: TAccessibilityScannerMetrics; static;
@@ -379,14 +217,10 @@ threadvar
 var
   gProviderCallsOffMainThread: Int64;
   gProviderThreadViolationLogged: Integer;
-  gAgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
-  gAgentBridgePipeMetricsEnabled: Boolean;
   gDiagnosticsLock: TLightweightMREW;
   gDiagnosticsLogEnabled: Integer;
   gDiagnosticsWriter: TAccessibilityDiagnosticWriter;
   gDiagnosticsWriterLock: TLightweightMREW;
-  gListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
-  gListBoxFocusMetricsEnabled: Boolean;
   gNativeLabelNameSynchronizationCount: Integer;
   gProviderHotspotMetrics: TAccessibilityProviderHotspotMetrics;
   gProviderHotspotMetricsEnabled: Boolean;
@@ -926,23 +760,6 @@ begin
   end;
 end;
 
-function TAccessibilityListBoxFocusMetrics.ToJson(const aScenario: string; const aSource: string): string;
-begin
-  Result := '{"scenario":"' + JsonEscape(aScenario) + '","source":"' + JsonEscape(aSource) + '","enabled":' +
-    JsonBoolean(Enabled) + ',"focusMovementCount":' + IntToStr(FocusMovementCount) + ',"automationEventCount":' +
-    IntToStr(AutomationEventCount) + ',"selectionEventCount":' + IntToStr(SelectionEventCount) +
-    ',"notificationCount":' + IntToStr(NotificationCount) + ',"getFocusCount":' + IntToStr(GetFocusCount) +
-    ',"getSelectionCount":' + IntToStr(GetSelectionCount) + ',"prepareChildrenCount":' +
-    IntToStr(PrepareChildrenCount) + ',"visibleItemProbeCount":' + IntToStr(VisibleItemProbeCount) +
-    ',"ensureItemProviderCount":' + IntToStr(EnsureItemProviderCount) + ',"createdItemProviderCount":' +
-    IntToStr(CreatedItemProviderCount) + ',"itemTextProbeCount":' + IntToStr(ItemTextProbeCount) +
-    ',"nativeHandlePublicationCheckCount":' + IntToStr(NativeHandlePublicationCheckCount) +
-    ',"gridFocusProbeCount":' + IntToStr(GridFocusProbeCount) +
-    ',"itemIndexProbeCount":' + IntToStr(ItemIndexProbeCount) +
-    ',"lastElapsedTicks":' + IntToStr(LastElapsedTicks) + ',"totalElapsedTicks":' +
-    IntToStr(TotalElapsedTicks) + '}';
-end;
-
 function SupplementalEventFanoutToJson(const aMetrics: TAccessibilityProviderHotspotMetrics): string;
 begin
   Result := ',"supplementalUiaEventCount":' + IntToStr(aMetrics.SupplementalUiaEventCount) +
@@ -973,106 +790,46 @@ end;
 function TAccessibilityProviderHotspotMetrics.ToJson(const aScenario: string; const aSource: string): string;
 begin
   Result := '{"scenario":"' + JsonEscape(aScenario) + '","source":"' + JsonEscape(aSource) + '","enabled":' +
-    JsonBoolean(Enabled) + ',"memoPrepareChildrenCount":' + IntToStr(MemoPrepareChildrenCount) +
-    ',"memoLineProbeCount":' + IntToStr(MemoLineProbeCount) + ',"memoLineProviderCreatedCount":' +
-    IntToStr(MemoLineProviderCreatedCount) + ',"memoPrepareChildrenLastElapsedTicks":' +
-    IntToStr(MemoPrepareChildrenLastElapsedTicks) + ',"memoPrepareChildrenTotalElapsedTicks":' +
-    IntToStr(MemoPrepareChildrenTotalElapsedTicks) + ',"stringGridRefreshCount":' +
-    IntToStr(StringGridRefreshCount) + ',"stringGridCellProbeCount":' + IntToStr(StringGridCellProbeCount) +
-    ',"stringGridCellProviderCreatedCount":' + IntToStr(StringGridCellProviderCreatedCount) +
-    ',"stringGridRefreshScratchListAllocationCount":' +
-    IntToStr(StringGridRefreshScratchListAllocationCount) +
-    ',"stringGridRefreshLastElapsedTicks":' + IntToStr(StringGridRefreshLastElapsedTicks) +
-    ',"stringGridRefreshTotalElapsedTicks":' + IntToStr(StringGridRefreshTotalElapsedTicks) +
-    ',"stringGridCellBoundsBuildCount":' + IntToStr(StringGridCellBoundsBuildCount) +
-    ',"stringGridCellBoundsCellProbeCount":' + IntToStr(StringGridCellBoundsCellProbeCount) +
-    ',"stringGridCellBoundsLastElapsedTicks":' + IntToStr(StringGridCellBoundsLastElapsedTicks) +
-    ',"stringGridCellBoundsTotalElapsedTicks":' + IntToStr(StringGridCellBoundsTotalElapsedTicks) +
+    JsonBoolean(Enabled) + ',"stringGridRefreshCount":' + IntToStr(StringGridRefreshCount) +
     ',"stringGridRowRefreshCount":' + IntToStr(StringGridRowRefreshCount) +
-    ',"stringGridRowProbeCount":' + IntToStr(StringGridRowProbeCount) +
-    ',"stringGridRowProviderCreatedCount":' + IntToStr(StringGridRowProviderCreatedCount) +
-    ',"stringGridRowRefreshScratchListAllocationCount":' +
-    IntToStr(StringGridRowRefreshScratchListAllocationCount) +
-    ',"stringGridRowRefreshLastElapsedTicks":' + IntToStr(StringGridRowRefreshLastElapsedTicks) +
-    ',"stringGridRowRefreshTotalElapsedTicks":' + IntToStr(StringGridRowRefreshTotalElapsedTicks) +
-    ',"stringGridRowBoundsBuildCount":' + IntToStr(StringGridRowBoundsBuildCount) +
-    ',"stringGridRowBoundsCellProbeCount":' + IntToStr(StringGridRowBoundsCellProbeCount) +
-    ',"stringGridRowBoundsLastElapsedTicks":' + IntToStr(StringGridRowBoundsLastElapsedTicks) +
-    ',"stringGridRowBoundsTotalElapsedTicks":' + IntToStr(StringGridRowBoundsTotalElapsedTicks) +
-    ',"stringGridRowTextBuildCount":' + IntToStr(StringGridRowTextBuildCount) +
-    ',"stringGridRowTextCellProbeCount":' + IntToStr(StringGridRowTextCellProbeCount) +
-    ',"stringGridRowTextHeaderProbeCount":' + IntToStr(StringGridRowTextHeaderProbeCount) +
-    ',"stringGridRowTextLastElapsedTicks":' + IntToStr(StringGridRowTextLastElapsedTicks) +
-    ',"stringGridRowTextTotalElapsedTicks":' + IntToStr(StringGridRowTextTotalElapsedTicks) +
     ',"tmsAdvStringGridRefreshCount":' + IntToStr(TmsAdvStringGridRefreshCount) +
-    ',"tmsAdvStringGridCellProbeCount":' + IntToStr(TmsAdvStringGridCellProbeCount) +
-    ',"tmsAdvStringGridCellProviderCreatedCount":' + IntToStr(TmsAdvStringGridCellProviderCreatedCount) +
-    ',"tmsAdvStringGridRefreshScratchListAllocationCount":' +
-    IntToStr(TmsAdvStringGridRefreshScratchListAllocationCount) +
-    ',"tmsAdvStringGridRefreshLastElapsedTicks":' + IntToStr(TmsAdvStringGridRefreshLastElapsedTicks) +
-    ',"tmsAdvStringGridRefreshTotalElapsedTicks":' + IntToStr(TmsAdvStringGridRefreshTotalElapsedTicks) +
-    ',"listBoxGetSelectionCount":' + IntToStr(ListBoxGetSelectionCount) + ',"listBoxSelectionItemProbeCount":' +
-    IntToStr(ListBoxSelectionItemProbeCount) + ',"listBoxSelectionProviderCount":' +
-    IntToStr(ListBoxSelectionProviderCount) + ',"listBoxSelectionProviderListAllocationCount":' +
-    IntToStr(ListBoxSelectionProviderListAllocationCount) + ',"listBoxGetSelectionLastElapsedTicks":' +
-    IntToStr(ListBoxGetSelectionLastElapsedTicks) + ',"listBoxGetSelectionTotalElapsedTicks":' +
-    IntToStr(ListBoxGetSelectionTotalElapsedTicks) + ',"agentBridgeChildClientOriginProbeCount":' +
-    IntToStr(AgentBridgeChildClientOriginProbeCount) + ',"agentBridgeFocusProbeCount":' +
-    IntToStr(AgentBridgeFocusProbeCount) + ',"agentBridgeRttiPropertyLookupCount":' +
-    IntToStr(AgentBridgeRttiPropertyLookupCount) + ',"agentBridgeScreenRectProbeCount":' +
-    IntToStr(AgentBridgeScreenRectProbeCount) + ',"activeVisibleTreeProbeCount":' +
-    IntToStr(ActiveVisibleTreeProbeCount) + ',"vclAdapterRttiPropertyLookupCount":' +
-    IntToStr(VclAdapterRttiPropertyLookupCount) + ',"hintTextPreparationCount":' +
-    IntToStr(HintTextPreparationCount) + ',"providerFocusAnnouncementTextCount":' +
-    IntToStr(ProviderFocusAnnouncementTextCount) + ',"providerFocusAnnouncementDetailProbeCount":' +
-    IntToStr(ProviderFocusAnnouncementDetailProbeCount) +
-    ',"providerFocusAnnouncementTextLastElapsedTicks":' +
-    IntToStr(ProviderFocusAnnouncementTextLastElapsedTicks) +
-    ',"providerFocusAnnouncementTextTotalElapsedTicks":' +
-    IntToStr(ProviderFocusAnnouncementTextTotalElapsedTicks) + ',"providerNotificationCount":' +
-    IntToStr(ProviderNotificationCount) + ',"providerNotificationLastElapsedTicks":' +
-    IntToStr(ProviderNotificationLastElapsedTicks) + ',"providerNotificationTotalElapsedTicks":' +
-    IntToStr(ProviderNotificationTotalElapsedTicks) + ',"providerEventBatchCount":' +
-    IntToStr(ProviderEventBatchCount) + SupplementalEventFanoutToJson(Self) +
+    ',"providerEventBatchCount":' + IntToStr(ProviderEventBatchCount) + SupplementalEventFanoutToJson(Self) +
     ',"idleFormMarkerProbeCount":' + IntToStr(IdleProbeCounts[aipFormMarker]) +
     ',"idleLabelStateProbeCount":' + IntToStr(IdleProbeCounts[aipLabelState]) +
     ',"idlePropertySnapshotProbeCount":' + IntToStr(IdleProbeCounts[aipPropertySnapshot]) +
     ',"idleGridNameProbeCount":' + IntToStr(IdleProbeCounts[aipGridName]) +
     ',"idleGridShapeProbeCount":' + IntToStr(IdleProbeCounts[aipGridShape]) +
     ',"idleFormWalkCount":' + IntToStr(IdleProbeCounts[aipFormWalk]) +
-    ',"managerHookLookupCount":' + IntToStr(ManagerHookLookupCount) +
-    ',"managerHookLookupProbeCount":' + IntToStr(ManagerHookLookupProbeCount) +
-    ',"managerRetainedHookPassivateCount":' + IntToStr(ManagerRetainedHookPassivateCount) +
-    ',"managerRetainedHookLinearScanCount":' + IntToStr(ManagerRetainedHookLinearScanCount) +
-    ',"providerBoundaryTotalElapsedTicks":' +
-    IntToStr(ProviderBoundaryTotalElapsedTicks) + ',"providerCallsOffMainThread":' +
-    IntToStr(ProviderCallsOffMainThread) + ',"providerChildListAllocationCount":' +
-    IntToStr(ProviderChildListAllocationCount) + ',"providerRuntimeIdBlockCopyCount":' +
-    IntToStr(ProviderRuntimeIdBlockCopyCount) + ',"providerRuntimeIdBlockCopyElementCount":' +
-    IntToStr(ProviderRuntimeIdBlockCopyElementCount) + ',"providerRuntimeIdElementCopyCount":' +
-    IntToStr(ProviderRuntimeIdElementCopyCount) + ',"providerGetBoundingRectangleCount":' +
-    IntToStr(ProviderGetBoundingRectangleCount) + ',"providerGetBoundingRectangleTotalElapsedTicks":' +
-    IntToStr(ProviderGetBoundingRectangleTotalElapsedTicks) + ',"providerGetFragmentRootCount":' +
-    IntToStr(ProviderGetFragmentRootCount) + ',"providerGetFragmentRootTotalElapsedTicks":' +
-    IntToStr(ProviderGetFragmentRootTotalElapsedTicks) + ',"providerGetHostRawElementProviderCount":' +
-    IntToStr(ProviderGetHostRawElementProviderCount) + ',"providerGetHostRawElementProviderTotalElapsedTicks":' +
-    IntToStr(ProviderGetHostRawElementProviderTotalElapsedTicks) + ',"providerGetPatternProviderCount":' +
-    IntToStr(ProviderGetPatternProviderCount) + ',"providerGetPatternProviderTotalElapsedTicks":' +
-    IntToStr(ProviderGetPatternProviderTotalElapsedTicks) + ',"providerGetPropertyValueCount":' +
-    IntToStr(ProviderGetPropertyValueCount) + ',"providerGetPropertyValueTotalElapsedTicks":' +
-    IntToStr(ProviderGetPropertyValueTotalElapsedTicks) + ',"providerGetProviderOptionsCount":' +
-    IntToStr(ProviderGetProviderOptionsCount) + ',"providerGetProviderOptionsTotalElapsedTicks":' +
-    IntToStr(ProviderGetProviderOptionsTotalElapsedTicks) + ',"providerGetRuntimeIdCount":' +
-    IntToStr(ProviderGetRuntimeIdCount) + ',"providerGetRuntimeIdTotalElapsedTicks":' +
-    IntToStr(ProviderGetRuntimeIdTotalElapsedTicks) + ',"providerNavigateCount":' + IntToStr(ProviderNavigateCount) +
-    ',"providerNavigateTotalElapsedTicks":' + IntToStr(ProviderNavigateTotalElapsedTicks) +
+    ',"providerCallsOffMainThread":' + IntToStr(ProviderCallsOffMainThread) +
+    ',"providerGetBoundingRectangleCount":' + IntToStr(ProviderGetBoundingRectangleCount) +
+    ',"providerGetFragmentRootCount":' + IntToStr(ProviderGetFragmentRootCount) +
+    ',"providerGetHostRawElementProviderCount":' + IntToStr(ProviderGetHostRawElementProviderCount) +
+    ',"providerGetPatternProviderCount":' + IntToStr(ProviderGetPatternProviderCount) +
+    ',"providerGetPropertyValueCount":' + IntToStr(ProviderGetPropertyValueCount) +
+    ',"providerGetProviderOptionsCount":' + IntToStr(ProviderGetProviderOptionsCount) +
+    ',"providerGetRuntimeIdCount":' + IntToStr(ProviderGetRuntimeIdCount) +
+    ',"providerNavigateCount":' + IntToStr(ProviderNavigateCount) +
     ',"providerSetFocusCount":' + IntToStr(ProviderSetFocusCount) +
-    ',"providerSetFocusTotalElapsedTicks":' + IntToStr(ProviderSetFocusTotalElapsedTicks) +
     ',"providerRootElementProviderFromPointCount":' + IntToStr(ProviderRootElementProviderFromPointCount) +
-    ',"providerRootElementProviderFromPointTotalElapsedTicks":' +
-    IntToStr(ProviderRootElementProviderFromPointTotalElapsedTicks) + ',"providerRootGetFocusCount":' +
-    IntToStr(ProviderRootGetFocusCount) + ',"providerRootGetFocusTotalElapsedTicks":' +
-    IntToStr(ProviderRootGetFocusTotalElapsedTicks) + '}';
+    ',"providerRootGetFocusCount":' + IntToStr(ProviderRootGetFocusCount) + '}';
+end;
+
+procedure IncrementHotspotCounter(var aCounter: Integer);
+begin
+  if not gProviderHotspotMetricsEnabled then
+  begin
+    Exit;
+  end;
+
+  gDiagnosticsLock.BeginWrite;
+  try
+    if gProviderHotspotMetricsEnabled then
+    begin
+      Inc(aCounter);
+    end;
+  finally
+    gDiagnosticsLock.EndWrite;
+  end;
 end;
 
 procedure ReportProviderThreadViolation(const aMethodName: string; aThreadId: DWORD);
@@ -1126,28 +883,6 @@ begin
   end;
 end;
 
-class procedure TAccessibilityDiagnostics.DisableAgentBridgePipeMetrics;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    gAgentBridgePipeMetricsEnabled := False;
-    gAgentBridgePipeMetrics := Default(TAccessibilityAgentBridgePipeMetrics);
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    gListBoxFocusMetricsEnabled := False;
-    gListBoxFocusMetrics := Default(TAccessibilityListBoxFocusMetrics);
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
 class procedure TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
 begin
   gDiagnosticsLock.BeginWrite;
@@ -1171,47 +906,9 @@ begin
   end;
 end;
 
-class function TAccessibilityDiagnostics.AgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
-begin
-  gDiagnosticsLock.BeginRead;
-  try
-    Result := gAgentBridgePipeMetrics;
-    Result.Enabled := gAgentBridgePipeMetricsEnabled;
-  finally
-    gDiagnosticsLock.EndRead;
-  end;
-end;
-
-class function TAccessibilityDiagnostics.AgentBridgePipeMetricsEnabled: Boolean;
-begin
-  Result := gAgentBridgePipeMetricsEnabled;
-end;
-
 class function TAccessibilityDiagnostics.Enabled: Boolean;
 begin
-  Result := gDiagnosticsLogEnabled <> 0;
-end;
-
-class procedure TAccessibilityDiagnostics.EnableAgentBridgePipeMetrics;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    gAgentBridgePipeMetricsEnabled := True;
-    gAgentBridgePipeMetrics.Enabled := True;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.EnableListBoxFocusMetrics;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    gListBoxFocusMetricsEnabled := True;
-    gListBoxFocusMetrics.Enabled := True;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  Result := TInterlocked.CompareExchange(gDiagnosticsLogEnabled, 0, 0) <> 0;
 end;
 
 class procedure TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
@@ -1233,17 +930,6 @@ begin
     gScannerMetrics.Enabled := True;
   finally
     gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class function TAccessibilityDiagnostics.ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
-begin
-  gDiagnosticsLock.BeginRead;
-  try
-    Result := gListBoxFocusMetrics;
-    Result.Enabled := gListBoxFocusMetricsEnabled;
-  finally
-    gDiagnosticsLock.EndRead;
   end;
 end;
 
@@ -1278,142 +964,6 @@ end;
 class function TAccessibilityDiagnostics.ScannerMetricsEnabled: Boolean;
 begin
   Result := gScannerMetricsEnabled;
-end;
-
-class function TAccessibilityDiagnostics.ListBoxFocusMetricsEnabled: Boolean;
-begin
-  Result := gListBoxFocusMetricsEnabled;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(aByteCount: Integer;
-  aResizeCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gAgentBridgePipeMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gAgentBridgePipeMetricsEnabled then
-    begin
-      Inc(gAgentBridgePipeMetrics.RequestReadCount);
-      Inc(gAgentBridgePipeMetrics.RequestReadByteCount, aByteCount);
-      Inc(gAgentBridgePipeMetrics.RequestReadResizeCount, aResizeCount);
-      gAgentBridgePipeMetrics.RequestReadLastElapsedTicks := aElapsedTicks;
-      Inc(gAgentBridgePipeMetrics.RequestReadTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordAgentBridgeChildClientOriginProbe;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.AgentBridgeChildClientOriginProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.AgentBridgeFocusProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.AgentBridgeRttiPropertyLookupCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordAgentBridgeScreenRectProbe;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.AgentBridgeScreenRectProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordActiveVisibleTreeProbe;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ActiveVisibleTreeProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordVclAdapterRttiPropertyLookup;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.VclAdapterRttiPropertyLookupCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
 end;
 
 procedure EnqueueDiagnosticRecord(const aMessage: string; const aOnEnter: System.SysUtils.TProc);
@@ -1530,218 +1080,14 @@ begin
   end;
 end;
 
-class procedure TAccessibilityDiagnostics.RecordMemoPrepareChildren(aLineProbeCount: Integer; aProviderCreatedCount:
-  Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.MemoPrepareChildrenCount);
-      Inc(gProviderHotspotMetrics.MemoLineProbeCount, aLineProbeCount);
-      Inc(gProviderHotspotMetrics.MemoLineProviderCreatedCount, aProviderCreatedCount);
-      gProviderHotspotMetrics.MemoPrepareChildrenLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.MemoPrepareChildrenTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderHotspotListBoxGetSelection(aItemProbeCount: Integer;
-  aProviderCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ListBoxGetSelectionCount);
-      Inc(gProviderHotspotMetrics.ListBoxSelectionItemProbeCount, aItemProbeCount);
-      Inc(gProviderHotspotMetrics.ListBoxSelectionProviderCount, aProviderCount);
-      gProviderHotspotMetrics.ListBoxGetSelectionLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.ListBoxGetSelectionTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderHotspotListBoxSelectionProviderListAllocation;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ListBoxSelectionProviderListAllocationCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall);
-begin
-  RecordProviderBoundaryCall(aCall, 0);
-end;
-
-class procedure TAccessibilityDiagnostics.RecordHintTextPreparation;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.HintTextPreparationCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordManagerHookLookup(aProbeCount: Integer);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ManagerHookLookupCount);
-      Inc(gProviderHotspotMetrics.ManagerHookLookupProbeCount, aProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordManagerRetainedHookPassivation(aLinearScanCount: Integer);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ManagerRetainedHookPassivateCount);
-      Inc(gProviderHotspotMetrics.ManagerRetainedHookLinearScanCount, aLinearScanCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderFocusAnnouncementText(aDetailProbeCount: Integer);
-begin
-  RecordProviderFocusAnnouncementText(aDetailProbeCount, 0);
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderFocusAnnouncementText(aDetailProbeCount: Integer;
-  aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderFocusAnnouncementTextCount);
-      Inc(gProviderHotspotMetrics.ProviderFocusAnnouncementDetailProbeCount, aDetailProbeCount);
-      if aElapsedTicks > 0 then
-      begin
-        gProviderHotspotMetrics.ProviderFocusAnnouncementTextLastElapsedTicks := aElapsedTicks;
-        Inc(gProviderHotspotMetrics.ProviderFocusAnnouncementTextTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-      end;
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderNotification(aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderNotificationCount);
-      if aElapsedTicks > 0 then
-      begin
-        gProviderHotspotMetrics.ProviderNotificationLastElapsedTicks := aElapsedTicks;
-        Inc(gProviderHotspotMetrics.ProviderNotificationTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-      end;
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
 class procedure TAccessibilityDiagnostics.RecordIdleProbe(aProbe: TAccessibilityIdleProbe);
 begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.IdleProbeCounts[aProbe]);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  IncrementHotspotCounter(gProviderHotspotMetrics.IdleProbeCounts[aProbe]);
 end;
 
 class procedure TAccessibilityDiagnostics.RecordProviderEventBatch;
 begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderEventBatchCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  IncrementHotspotCounter(gProviderHotspotMetrics.ProviderEventBatchCount);
 end;
 
 class procedure TAccessibilityDiagnostics.RecordSupplementalMsaaEvent(aEvent: Cardinal);
@@ -1864,71 +1210,7 @@ begin
   end;
 end;
 
-class procedure TAccessibilityDiagnostics.RecordProviderChildListAllocation;
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderChildListAllocationCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderRuntimeIdBlockCopy(aElementCount: Integer);
-begin
-  if (aElementCount <= 0) or (not gProviderHotspotMetricsEnabled) then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderRuntimeIdBlockCopyCount);
-      Inc(gProviderHotspotMetrics.ProviderRuntimeIdBlockCopyElementCount, aElementCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderRuntimeIdElementCopy(aElementCount: Integer);
-begin
-  if (aElementCount <= 0) or (not gProviderHotspotMetricsEnabled) then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.ProviderRuntimeIdElementCopyCount, aElementCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall;
-  aElapsedTicks: Int64);
-
-  procedure AddBoundaryMetrics(var aCount: Integer; var aTotalElapsedTicks: Int64);
-  begin
-    Inc(aCount);
-    Inc(aTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    Inc(gProviderHotspotMetrics.ProviderBoundaryTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-  end;
-
+class procedure TAccessibilityDiagnostics.RecordProviderBoundaryCall(aCall: TAccessibilityProviderBoundaryCall);
 begin
   if not gProviderHotspotMetricsEnabled then
   begin
@@ -1944,38 +1226,27 @@ begin
 
     case aCall of
       pbcGetBoundingRectangle:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetBoundingRectangleCount,
-          gProviderHotspotMetrics.ProviderGetBoundingRectangleTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetBoundingRectangleCount);
       pbcGetFragmentRoot:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetFragmentRootCount,
-          gProviderHotspotMetrics.ProviderGetFragmentRootTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetFragmentRootCount);
       pbcGetHostRawElementProvider:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetHostRawElementProviderCount,
-          gProviderHotspotMetrics.ProviderGetHostRawElementProviderTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetHostRawElementProviderCount);
       pbcGetPatternProvider:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetPatternProviderCount,
-          gProviderHotspotMetrics.ProviderGetPatternProviderTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetPatternProviderCount);
       pbcGetPropertyValue:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetPropertyValueCount,
-          gProviderHotspotMetrics.ProviderGetPropertyValueTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetPropertyValueCount);
       pbcGetProviderOptions:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetProviderOptionsCount,
-          gProviderHotspotMetrics.ProviderGetProviderOptionsTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetProviderOptionsCount);
       pbcGetRuntimeId:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderGetRuntimeIdCount,
-          gProviderHotspotMetrics.ProviderGetRuntimeIdTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderGetRuntimeIdCount);
       pbcNavigate:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderNavigateCount,
-          gProviderHotspotMetrics.ProviderNavigateTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderNavigateCount);
       pbcSetFocus:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderSetFocusCount,
-          gProviderHotspotMetrics.ProviderSetFocusTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderSetFocusCount);
       pbcRootElementProviderFromPoint:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderRootElementProviderFromPointCount,
-          gProviderHotspotMetrics.ProviderRootElementProviderFromPointTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderRootElementProviderFromPointCount);
       pbcRootGetFocus:
-        AddBoundaryMetrics(gProviderHotspotMetrics.ProviderRootGetFocusCount,
-          gProviderHotspotMetrics.ProviderRootGetFocusTotalElapsedTicks);
+        Inc(gProviderHotspotMetrics.ProviderRootGetFocusCount);
     end;
   finally
     gDiagnosticsLock.EndWrite;
@@ -2081,452 +1352,19 @@ begin
   end;
 end;
 
-class procedure TAccessibilityDiagnostics.RecordStringGridRefresh(aCellProbeCount: Integer; aProviderCreatedCount:
-  Integer; aElapsedTicks: Int64);
+class procedure TAccessibilityDiagnostics.RecordStringGridRefresh;
 begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRefreshCount);
-      Inc(gProviderHotspotMetrics.StringGridCellProbeCount, aCellProbeCount);
-      Inc(gProviderHotspotMetrics.StringGridCellProviderCreatedCount, aProviderCreatedCount);
-      gProviderHotspotMetrics.StringGridRefreshLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.StringGridRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  IncrementHotspotCounter(gProviderHotspotMetrics.StringGridRefreshCount);
 end;
 
-class procedure TAccessibilityDiagnostics.RecordStringGridRefreshScratchListAllocation(aCount: Integer);
+class procedure TAccessibilityDiagnostics.RecordStringGridRowRefresh;
 begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRefreshScratchListAllocationCount, aCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  IncrementHotspotCounter(gProviderHotspotMetrics.StringGridRowRefreshCount);
 end;
 
-class procedure TAccessibilityDiagnostics.RecordStringGridCellBounds(aCellProbeCount: Integer; aElapsedTicks: Int64);
+class procedure TAccessibilityDiagnostics.RecordTmsAdvStringGridRefresh;
 begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridCellBoundsBuildCount);
-      Inc(gProviderHotspotMetrics.StringGridCellBoundsCellProbeCount, aCellProbeCount);
-      gProviderHotspotMetrics.StringGridCellBoundsLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.StringGridCellBoundsTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordStringGridRowRefresh(aRowProbeCount: Integer;
-  aProviderCreatedCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRowRefreshCount);
-      Inc(gProviderHotspotMetrics.StringGridRowProbeCount, aRowProbeCount);
-      Inc(gProviderHotspotMetrics.StringGridRowProviderCreatedCount, aProviderCreatedCount);
-      gProviderHotspotMetrics.StringGridRowRefreshLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.StringGridRowRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordStringGridRowRefreshScratchListAllocation(aCount: Integer);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRowRefreshScratchListAllocationCount, aCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordStringGridRowText(aCellProbeCount: Integer;
-  aHeaderProbeCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRowTextBuildCount);
-      Inc(gProviderHotspotMetrics.StringGridRowTextCellProbeCount, aCellProbeCount);
-      Inc(gProviderHotspotMetrics.StringGridRowTextHeaderProbeCount, aHeaderProbeCount);
-      gProviderHotspotMetrics.StringGridRowTextLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.StringGridRowTextTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordStringGridRowBounds(aCellProbeCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.StringGridRowBoundsBuildCount);
-      Inc(gProviderHotspotMetrics.StringGridRowBoundsCellProbeCount, aCellProbeCount);
-      gProviderHotspotMetrics.StringGridRowBoundsLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.StringGridRowBoundsTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordTmsAdvStringGridRefreshScratchListAllocation(aCount: Integer);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.TmsAdvStringGridRefreshScratchListAllocationCount, aCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordTmsAdvStringGridRefresh(aCellProbeCount: Integer;
-  aProviderCreatedCount: Integer; aElapsedTicks: Int64);
-begin
-  if not gProviderHotspotMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gProviderHotspotMetricsEnabled then
-    begin
-      Inc(gProviderHotspotMetrics.TmsAdvStringGridRefreshCount);
-      Inc(gProviderHotspotMetrics.TmsAdvStringGridCellProbeCount, aCellProbeCount);
-      Inc(gProviderHotspotMetrics.TmsAdvStringGridCellProviderCreatedCount, aProviderCreatedCount);
-      gProviderHotspotMetrics.TmsAdvStringGridRefreshLastElapsedTicks := aElapsedTicks;
-      Inc(gProviderHotspotMetrics.TmsAdvStringGridRefreshTotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxAutomationEvent(aEventId: Integer);
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if not gListBoxFocusMetricsEnabled then
-    begin
-      Exit;
-    end;
-
-    Inc(gListBoxFocusMetrics.AutomationEventCount);
-    if aEventId = UIA_SelectionItem_ElementSelectedEventId then
-    begin
-      Inc(gListBoxFocusMetrics.SelectionEventCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxEnsureItemProvider(aCreated: Boolean);
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if not gListBoxFocusMetricsEnabled then
-    begin
-      Exit;
-    end;
-
-    Inc(gListBoxFocusMetrics.EnsureItemProviderCount);
-    if aCreated then
-    begin
-      Inc(gListBoxFocusMetrics.CreatedItemProviderCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxFocusMovement(aElapsedTicks: Int64);
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if not gListBoxFocusMetricsEnabled then
-    begin
-      Exit;
-    end;
-
-    Inc(gListBoxFocusMetrics.FocusMovementCount);
-    gListBoxFocusMetrics.LastElapsedTicks := aElapsedTicks;
-    Inc(gListBoxFocusMetrics.TotalElapsedTicks, aElapsedTicks); //PALOFF WARN63 same-width counter increment
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxGetFocus;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.GetFocusCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxGetSelection;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.GetSelectionCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxItemTextProbe;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.ItemTextProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxNativeHandlePublicationCheck;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.NativeHandlePublicationCheckCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxGridFocusProbe;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.GridFocusProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxItemIndexProbe;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.ItemIndexProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxNotification(aDisplayStringLength: Integer);
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled and (aDisplayStringLength > 0) then
-    begin
-      Inc(gListBoxFocusMetrics.NotificationCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxPrepareChildren;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.PrepareChildrenCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.RecordListBoxVisibleItemProbe;
-begin
-  if not gListBoxFocusMetricsEnabled then
-  begin
-    Exit;
-  end;
-
-  gDiagnosticsLock.BeginWrite;
-  try
-    if gListBoxFocusMetricsEnabled then
-    begin
-      Inc(gListBoxFocusMetrics.VisibleItemProbeCount);
-    end;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.ResetAgentBridgePipeMetrics;
-var
-  lEnabled: Boolean;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    lEnabled := gAgentBridgePipeMetricsEnabled;
-    gAgentBridgePipeMetrics := Default(TAccessibilityAgentBridgePipeMetrics);
-    gAgentBridgePipeMetrics.Enabled := lEnabled;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
-end;
-
-class procedure TAccessibilityDiagnostics.ResetListBoxFocusMetrics;
-var
-  lEnabled: Boolean;
-begin
-  gDiagnosticsLock.BeginWrite;
-  try
-    lEnabled := gListBoxFocusMetricsEnabled;
-    gListBoxFocusMetrics := Default(TAccessibilityListBoxFocusMetrics);
-    gListBoxFocusMetrics.Enabled := lEnabled;
-  finally
-    gDiagnosticsLock.EndWrite;
-  end;
+  IncrementHotspotCounter(gProviderHotspotMetrics.TmsAdvStringGridRefreshCount);
 end;
 
 class procedure TAccessibilityDiagnostics.ResetProviderHotspotMetrics;

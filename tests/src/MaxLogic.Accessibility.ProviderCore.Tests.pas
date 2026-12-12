@@ -37,13 +37,9 @@ type
     [Test]
     procedure RuntimeIdCreationAvoidsPerElementSafeArrayCalls;
     [Test]
-    procedure ProviderRuntimeIdsAreCopiedByBlock;
-    [Test]
     procedure StaticPropertiesUseTypedStorageAndPreserveValues;
     [Test]
     procedure CommonTypedStoragePreservesFallbackVariants;
-    [Test]
-    procedure LeafProviderCreationDoesNotAllocateChildLists;
     [Test]
     procedure DirectPatternSupportUsesStatePropertiesBeforePatternProvider;
     [Test]
@@ -1424,44 +1420,6 @@ begin
     [lShortTicks, lLongTicks]));
 end;
 
-procedure TProviderCoreTests.ProviderRuntimeIdsAreCopiedByBlock;
-const
-  cProviderCount = 40;
-  cRuntimeIdLength = 64;
-var
-  i: Integer;
-  lApi: ITestUiaApi;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lProvider: IAccessibilityProviderNode;
-  lRuntimeId: TArray<Integer>;
-begin
-  lApi := TTestUiaApi.Create;
-  lApi.SetClientsAreListening(True);
-  lRuntimeId := BuildRuntimeId(cRuntimeIdLength, 9000);
-
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    for i := 1 to cProviderCount do
-    begin
-      lProvider := TAccessibilityProviderFactory.CreateFragment(lRuntimeId, lApi);
-    end;
-
-    Assert.IsTrue(TAccessibilityProviderEvents.RaiseStructureChanged(lProvider.RawElementProvider,
-      StructureChangeType_ChildAdded, lRuntimeId, lApi));
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(cProviderCount + 1, lMetrics.ProviderRuntimeIdBlockCopyCount,
-      'Provider runtime ids should be copied with one native block copy per destination array.');
-    Assert.AreEqual((cProviderCount + 1) * cRuntimeIdLength, lMetrics.ProviderRuntimeIdBlockCopyElementCount,
-      'Runtime id block-copy diagnostics should record the copied element volume.');
-    Assert.AreEqual(0, lMetrics.ProviderRuntimeIdElementCopyCount,
-      'Provider runtime ids should not be copied one Integer assignment at a time.');
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
 procedure TProviderCoreTests.StaticPropertiesUseTypedStorageAndPreserveValues;
 var
   lProvider: IAccessibilityProviderNode;
@@ -1553,31 +1511,6 @@ begin
   lProvider.SetProperty(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId);
   Assert.IsTrue(lDirectAccess.TryGetIntegerProperty(UIA_ControlTypePropertyId, lControlType));
   Assert.AreEqual(UIA_ButtonControlTypeId, lControlType);
-end;
-
-procedure TProviderCoreTests.LeafProviderCreationDoesNotAllocateChildLists;
-const
-  cProviderCount = 256;
-var
-  i: Integer;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lProvider: IAccessibilityProviderNode;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    for i := 1 to cProviderCount do
-    begin
-      lProvider := TAccessibilityProviderFactory.CreateFragment([1000 + i]);
-      lProvider.SetProperty(UIA_NamePropertyId, 'Leaf');
-    end;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(0, lMetrics.ProviderChildListAllocationCount,
-      'Leaf provider creation should not allocate child-list storage.');
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
 end;
 
 procedure TProviderCoreTests.DirectPatternSupportUsesStatePropertiesBeforePatternProvider;

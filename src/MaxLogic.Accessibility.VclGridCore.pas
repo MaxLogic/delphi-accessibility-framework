@@ -252,8 +252,7 @@ function StringGridCellDescriptionIsMasked(aGrid: TStringGrid; aCol, aRow: Integ
 function GridRowIsMasked(aGrid: TDrawGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): Boolean;
 function GridRowAccessibleText(aGrid: TDrawGrid; aRow: Integer; aProvider: TAccessibilityProviderNode): string;
 procedure IncludeGridRowBoundsCell(aGrid: TDrawGrid; aRow: Integer; aCol: Integer; var aLeft: Integer;
-  var aRight: Integer; var aTop: Integer; var aHeight: Integer; var aVisibleCellFound: Boolean;
-  aMetricsEnabled: Boolean; var aCellProbeCount: Integer);
+  var aRight: Integer; var aTop: Integer; var aHeight: Integer; var aVisibleCellFound: Boolean);
 function GridRowIsVisible(aGrid: TDrawGrid; aRow: Integer): Boolean;
 function ShouldRetainGridChildren(aGrid: TWinControl): Boolean;
 function SetHostedGridFocus(aGrid: TWinControl): HResult;
@@ -271,7 +270,7 @@ procedure SetGridManagerCallbacks(const aSuppressed: TAccessibilityGridDescripti
 implementation
 
 uses
-  System.Diagnostics, System.Math, System.SysUtils, System.Variants,
+  System.Math, System.SysUtils, System.Variants,
   Winapi.CommCtrl, Winapi.Messages,
   Vcl.Forms, Vcl.Graphics,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclHelpers;
@@ -1244,25 +1243,20 @@ type
     Heading: string;
   end;
 var
-  lCellProbeCount: Integer;
   lCells: TArray<TCellText>;
   lCol: Integer;
   lCount: Integer;
   lFixedColCount: Integer;
   lFirstScrollableCol: Integer;
-  lHeaderProbeCount: Integer;
   lHeaderRow: Integer;
   lIndex: Integer;
   lLastScrollableCol: Integer;
-  lMetricsEnabled: Boolean;
   lSize: TSize;
-  lStopwatch: TStopwatch;
   lStringGrid: TStringGrid;
   lUseHeaderFormat: Boolean;
 
   procedure CollectCell(aCol: Integer);
   begin
-    Inc(lCellProbeCount);
     if not GridCellIsVisible(lStringGrid, aCol, aRow) then
     begin
       Exit;
@@ -1285,14 +1279,6 @@ begin
     Exit;
   end;
 
-  lCellProbeCount := 0;
-  lHeaderProbeCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.ProviderHotspotMetricsEnabled;
-  if lMetricsEnabled then
-  begin
-    lStopwatch := TStopwatch.StartNew;
-  end;
-
   lStringGrid := aGrid as TStringGrid;
   lHeaderRow := Pred(aGrid.FixedRows);
   lSize := TSize.Create(aGrid.ColCount, aGrid.RowCount);
@@ -1302,87 +1288,73 @@ begin
   lCount := 0;
   lUseHeaderFormat := False;
   SetLength(lCells, lFixedColCount + Max(0, lLastScrollableCol - lFirstScrollableCol + 1));
-  try
-    for lCol := 0 to Pred(lFixedColCount) do
-    begin
-      CollectCell(lCol);
-    end;
-    for lCol := lFirstScrollableCol to lLastScrollableCol do
-    begin
-      CollectCell(lCol);
-    end;
+  for lCol := 0 to Pred(lFixedColCount) do
+  begin
+    CollectCell(lCol);
+  end;
+  for lCol := lFirstScrollableCol to lLastScrollableCol do
+  begin
+    CollectCell(lCol);
+  end;
 
-    for lIndex := 0 to Pred(lCount) do
+  for lIndex := 0 to Pred(lCount) do
+  begin
+    if lCells[lIndex].Text = '' then
     begin
-      if lCells[lIndex].Text = '' then
-      begin
-        Continue;
-      end;
-      lCol := lCells[lIndex].Col;
+      Continue;
+    end;
+    lCol := lCells[lIndex].Col;
+    if not TAccessibilityEditProtection.ProcessAllowsReadback and
+      TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, aRow) then
+    begin
+      lCells[lIndex].Text := '';
+    end;
+    if not GridNameSourceCurrent(aGrid, aProvider, lSize) then
+    begin
+      Exit;
+    end;
+    if lUseHeaderFormat and (lCells[lIndex].Text <> '') then
+    begin
       if not TAccessibilityEditProtection.ProcessAllowsReadback and
-        TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, aRow) then
+        TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, lHeaderRow) then
       begin
-        lCells[lIndex].Text := '';
+        lCells[lIndex].Heading := '';
       end;
       if not GridNameSourceCurrent(aGrid, aProvider, lSize) then
       begin
         Exit;
       end;
-      if lUseHeaderFormat and (lCells[lIndex].Text <> '') then
-      begin
-        Inc(lHeaderProbeCount);
-        if not TAccessibilityEditProtection.ProcessAllowsReadback and
-          TAccessibilityGridText.CellIsMasked(lStringGrid, lCol, lHeaderRow) then
-        begin
-          lCells[lIndex].Heading := '';
-        end;
-        if not GridNameSourceCurrent(aGrid, aProvider, lSize) then
-        begin
-          Exit;
-        end;
-      end;
     end;
+  end;
 
-    for lIndex := 0 to Pred(lCount) do
+  for lIndex := 0 to Pred(lCount) do
+  begin
+    if (lCells[lIndex].Text = '') or not GridCellIsVisible(aGrid, lCells[lIndex].Col, aRow) then
     begin
-      if (lCells[lIndex].Text = '') or not GridCellIsVisible(aGrid, lCells[lIndex].Col, aRow) then
-      begin
-        Continue;
-      end;
-      if Result <> '' then
-      begin
-        if lUseHeaderFormat then
-        begin
-          Result := Result + sLineBreak + sLineBreak;
-        end else begin
-          Result := Result + ', ';
-        end;
-      end;
-      if lCells[lIndex].Heading <> '' then
-      begin
-        Result := Result + lCells[lIndex].Heading + ': ';
-      end;
-      Result := Result + lCells[lIndex].Text;
+      Continue;
     end;
-  finally
-    if lMetricsEnabled then
+    if Result <> '' then
     begin
-      TAccessibilityDiagnostics.RecordStringGridRowText(lCellProbeCount, lHeaderProbeCount, lStopwatch.ElapsedTicks);
+      if lUseHeaderFormat then
+      begin
+        Result := Result + sLineBreak + sLineBreak;
+      end else begin
+        Result := Result + ', ';
+      end;
     end;
+    if lCells[lIndex].Heading <> '' then
+    begin
+      Result := Result + lCells[lIndex].Heading + ': ';
+    end;
+    Result := Result + lCells[lIndex].Text;
   end;
 end;
 
 procedure IncludeGridRowBoundsCell(aGrid: TDrawGrid; aRow: Integer; aCol: Integer; var aLeft: Integer;
-  var aRight: Integer; var aTop: Integer; var aHeight: Integer; var aVisibleCellFound: Boolean;
-  aMetricsEnabled: Boolean; var aCellProbeCount: Integer);
+  var aRight: Integer; var aTop: Integer; var aHeight: Integer; var aVisibleCellFound: Boolean);
 var
   lCellRect: TRect;
 begin
-  if aMetricsEnabled then
-  begin
-    Inc(aCellProbeCount);
-  end;
-
   if TryGetVisibleGridCellRect(aGrid, aCol, aRow, lCellRect) then
   begin
     aLeft := Min(aLeft, lCellRect.Left);

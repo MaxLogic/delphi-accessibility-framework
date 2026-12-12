@@ -39,8 +39,7 @@ function SameWndMethod(const aLeft: TWndMethod; const aRight: TWndMethod): Boole
 implementation
 
 uses
-  System.Generics.Collections, System.SysUtils,
-  MaxLogic.Accessibility.Diagnostics;
+  System.Generics.Collections, System.SysUtils;
 
 var
   gRetainedWindowHooks: TList<TAccessibilityWindowProcHook>;
@@ -100,10 +99,6 @@ begin
   if gRetainedWindowHooks = nil then
   begin
     gRetainedWindowHooks := TList<TAccessibilityWindowProcHook>.Create;
-  end;
-  if fHookKind in [whkManagerForm, whkManagerControl] then
-  begin
-    TAccessibilityDiagnostics.RecordManagerRetainedHookPassivation(0);
   end;
   if not fRetained then
   begin

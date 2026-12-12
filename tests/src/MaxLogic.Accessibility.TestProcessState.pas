@@ -251,10 +251,10 @@ procedure AllocateFrameworkLockMonitors;
 begin
   // System.TMonitor.Create allocates the monitor of an object on its first lock with SysAllocMem (64 bytes), and the
   // monitor lives as long as the object. The framework's unit-lifetime lock objects get theirs on first use: the pipe
-  // server lock (Running) and the diagnostics lock (AgentBridgePipeMetrics). ReleaseCaches below locks the
+  // server lock (Running) and the diagnostics lock (ProviderHotspotMetrics). ReleaseCaches below locks the
   // agent-bridge command and capture-admission locks.
   TAccessibilityAgentBridgePipeServer.Running;
-  TAccessibilityDiagnostics.AgentBridgePipeMetrics;
+  TAccessibilityDiagnostics.ProviderHotspotMetrics;
 end;
 
 procedure LoadDefaultUiaApi;

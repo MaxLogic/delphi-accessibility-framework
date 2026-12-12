@@ -17,19 +17,13 @@ function WindowUnderPointMatchesControl(aControl: TControl; const aPoint: TPoint
 implementation
 
 uses
-  Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls,
-  MaxLogic.Accessibility.Diagnostics;
+  Vcl.Buttons, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Forms, Vcl.StdCtrls;
 
 function ControlIsInActiveVisibleTree(aControl: TControl; aRecordProbe: Boolean): Boolean;
 var
   lControl: TControl;
   lTabSheet: TTabSheet;
 begin
-  if aRecordProbe then
-  begin
-    TAccessibilityDiagnostics.RecordActiveVisibleTreeProbe;
-  end;
-
   Result := False;
   lControl := aControl;
   while lControl <> nil do

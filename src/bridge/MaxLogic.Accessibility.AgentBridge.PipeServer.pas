@@ -775,9 +775,7 @@ var
   lChunkStart: PByte;
   lHasCr: Boolean;
   lLength: Integer;
-  lMetricsEnabled: Boolean;
   lPtr: PByte;
-  lResizeCount: Integer;
   lRunStart: PByte;
   lSpanLen: Integer;
   lStopwatch: TStopwatch;
@@ -800,7 +798,6 @@ var
         lCapacity := lCapacity * 2;
       end;
       SetLength(fRequestBytes, lCapacity);
-      Inc(lResizeCount);
     end;
     Move(aSrc^, fRequestBytes[lLength], aCount);
     Inc(lLength, aCount);
@@ -811,8 +808,6 @@ begin
   lByteCount := 0;
   lCapacity := Length(fRequestBytes);
   lLength := 0;
-  lResizeCount := 0;
-  lMetricsEnabled := TAccessibilityDiagnostics.AgentBridgePipeMetricsEnabled;
   lStopwatch := TStopwatch.StartNew;
   while not Terminated do
   begin
@@ -844,11 +839,6 @@ begin
         begin
           aBuffer.Offset := DWORD((lPtr - PByte(@aBuffer.Bytes[0])) + 1);
           aRequest := DecodeUtf8Slice(lChunkStart, lSpanLen);
-          if lMetricsEnabled then
-          begin
-            TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount,
-              lStopwatch.ElapsedTicks);
-          end;
           Exit(rrRequest);
         end;
         AppendSpan(lRunStart, lSpanLen);
@@ -858,10 +848,6 @@ begin
           aRequest := '';
         end else begin
           aRequest := DecodeUtf8Slice(@fRequestBytes[0], lLength);
-        end;
-        if lMetricsEnabled then
-        begin
-          TAccessibilityDiagnostics.RecordAgentBridgePipeRequestRead(lByteCount, lResizeCount, lStopwatch.ElapsedTicks);
         end;
         Exit(rrRequest);
       end;

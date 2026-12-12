@@ -69,14 +69,6 @@ type
     [Test]
     procedure FormMapGeometryVisibleOnlyScalesOnDeepNestedControls;
     [Test]
-    procedure FormMapGeometrySkipsClientOriginForLeafWindowedControls;
-    [Test]
-    procedure FormMapGeometryReadsFocusedHandleOnceForFlatWindowedControls;
-    [Test]
-    procedure FormMapFullCachesRepeatedRttiPropertyLookups;
-    [Test]
-    procedure FormMapFullAvoidsRttiForStandardVclStringProperties;
-    [Test]
     procedure FormMapDoesNotAllocateHiddenControlHandles;
     [TestCase('Form summary', 'forms.list,False')]
     [TestCase('Window geometry', 'window.info,False')]
@@ -99,13 +91,9 @@ type
     [Category('AgentBridge,AgentBridgeNamedTargets')]
     procedure FocusFailureReportsEffectiveVclContext;
     [Test]
-    procedure ControlInfoReusesSnapshotRectangleForMappedControl;
-    [Test]
     procedure ControlsInfoBatchesSnapshotRefsWithOneFocusProbe;
     [Test]
     procedure HitTestReturnsControlFromLastSnapshot;
-    [Test]
-    procedure HitTestUsesSnapshotRectanglesForMappedControls;
     [Test]
     procedure HitTestSkipsSubtreesOutsideTheTargetPoint;
     [Test]
@@ -2793,132 +2781,6 @@ begin
     Format('Visible geometry map should scale close to control count. small=%d large=%d', [lSmallTicks, lLargeTicks]));
 end;
 
-procedure TAccessibilityAgentBridgeTests.FormMapGeometrySkipsClientOriginForLeafWindowedControls;
-const
-  cControlCount = 700;
-var
-  lForm: TForm;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    lForm := BuildFlatGeometryMapForm(cControlCount, True);
-    try
-      lMap := MapForm(lForm, False, True, 'geometry');
-      try
-        AssertOk(lMap);
-      finally
-        lMap.Free;
-      end;
-
-      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-      Assert.AreEqual(1, lMetrics.AgentBridgeChildClientOriginProbeCount,
-        'Leaf windowed controls should not compute child client origins beyond the form root.');
-    finally
-      lForm.Free;
-    end;
-
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityAgentBridgeTests.FormMapGeometryReadsFocusedHandleOnceForFlatWindowedControls;
-const
-  cControlCount = 700;
-var
-  lForm: TForm;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    lForm := BuildFlatGeometryMapForm(cControlCount, True);
-    try
-      lMap := MapForm(lForm, False, True, 'geometry');
-      try
-        AssertOk(lMap);
-      finally
-        lMap.Free;
-      end;
-
-      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-      Assert.AreEqual(1, lMetrics.AgentBridgeFocusProbeCount,
-        'Flat windowed geometry maps should read the focused HWND once, not once per control.');
-    finally
-      lForm.Free;
-    end;
-
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityAgentBridgeTests.FormMapFullCachesRepeatedRttiPropertyLookups;
-const
-  cControlCount = 150;
-  cMaxRttiLookups = 6;
-var
-  lForm: TForm;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    lForm := BuildFallbackTextMapForm(cControlCount);
-    try
-      lMap := MapForm(lForm, False, False);
-      try
-        AssertOk(lMap);
-      finally
-        lMap.Free;
-      end;
-
-      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-      Assert.IsTrue(lMetrics.AgentBridgeRttiPropertyLookupCount <= cMaxRttiLookups,
-        Format('Full bridge map should cache RTTI property lookups by class/property; got %d lookups for %d controls.',
-        [lMetrics.AgentBridgeRttiPropertyLookupCount, cControlCount]));
-    finally
-      lForm.Free;
-    end;
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
-procedure TAccessibilityAgentBridgeTests.FormMapFullAvoidsRttiForStandardVclStringProperties;
-var
-  lForm: TForm;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  try
-    lForm := BuildStandardNativeStringMapForm;
-    try
-      lMap := MapForm(lForm, False, True);
-      try
-        AssertOk(lMap);
-      finally
-        lMap.Free;
-      end;
-
-      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-      Assert.AreEqual(0, lMetrics.AgentBridgeRttiPropertyLookupCount,
-        'Standard VCL bridge maps should use typed VCL access or known-empty string fast paths, not RTTI misses.');
-    finally
-      lForm.Free;
-    end;
-  finally
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
 procedure TAccessibilityAgentBridgeTests.FormMapDoesNotAllocateHiddenControlHandles;
 var
   lActivePage: TTabSheet;
@@ -3326,47 +3188,6 @@ begin
   end;
 end;
 
-procedure TAccessibilityAgentBridgeTests.ControlInfoReusesSnapshotRectangleForMappedControl;
-var
-  lButton: TButton;
-  lButtonRef: string;
-  lEdit: TEdit;
-  lForm: TForm;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lResponse: TJSONObject;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  BuildBridgeTestForm(lForm, lEdit, lButton);
-  try
-    lMap := MapForm(lForm, False, True, 'geometry');
-    try
-      AssertOk(lMap);
-      lButtonRef := ControlRefByName(lMap, 'ApplyButton');
-    finally
-      lMap.Free;
-    end;
-
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
-      '{"cmd":"control.info","ref":"' + lButtonRef + '"}'));
-    try
-      AssertOk(lResponse);
-      Assert.AreEqual('ApplyButton', JsonText(JsonObjectValue(lResponse, 'control'), 'name'));
-    finally
-      lResponse.Free;
-    end;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(0, lMetrics.AgentBridgeScreenRectProbeCount,
-      'control.info should reuse screen rectangles from the current form.map snapshot.');
-  finally
-    lForm.Free;
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-  end;
-end;
-
 procedure TAccessibilityAgentBridgeTests.ControlsInfoBatchesSnapshotRefsWithOneFocusProbe;
 var
   lButton: TButton;
@@ -3376,11 +3197,8 @@ var
   lEditRef: string;
   lForm: TForm;
   lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
   lResponse: TJSONObject;
 begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
   BuildBridgeTestForm(lForm, lEdit, lButton);
   try
     lMap := MapForm(lForm, False, True, 'geometry');
@@ -3392,7 +3210,6 @@ begin
       lMap.Free;
     end;
 
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
     lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
       '{"cmd":"controls.info","refs":["' + lEditRef + '","' + lButtonRef + '"]}'));
     try
@@ -3408,15 +3225,8 @@ begin
     finally
       lResponse.Free;
     end;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(1, lMetrics.AgentBridgeFocusProbeCount,
-      'controls.info should read the focused HWND once for the whole batch.');
-    Assert.AreEqual(0, lMetrics.AgentBridgeScreenRectProbeCount,
-      'controls.info should reuse screen rectangles from the current form.map snapshot.');
   finally
     lForm.Free;
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
 end;
 
@@ -3453,47 +3263,6 @@ begin
     end;
   finally
     lForm.Free;
-  end;
-end;
-
-procedure TAccessibilityAgentBridgeTests.HitTestUsesSnapshotRectanglesForMappedControls;
-var
-  lButton: TButton;
-  lEdit: TEdit;
-  lForm: TForm;
-  lHit: TJSONObject;
-  lMap: TJSONObject;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lPoint: TPoint;
-begin
-  TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-  TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-  BuildBridgeTestForm(lForm, lEdit, lButton);
-  try
-    lMap := MapForm(lForm, False, True, 'geometry');
-    try
-      AssertOk(lMap);
-    finally
-      lMap.Free;
-    end;
-
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    lPoint := lEdit.ClientToScreen(Point(lEdit.Width div 2, lEdit.Height div 2));
-    lHit := JsonObjectFrom(TAccessibilityAgentBridge.Execute(
-      Format('{"cmd":"hitTest","x":%d,"y":%d}', [lPoint.X, lPoint.Y])));
-    try
-      AssertOk(lHit);
-      Assert.AreEqual('SearchEdit', JsonText(lHit, 'name'));
-    finally
-      lHit.Free;
-    end;
-
-    lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-    Assert.AreEqual(0, lMetrics.AgentBridgeScreenRectProbeCount,
-      'hitTest should reuse screen rectangles from the current form.map snapshot.');
-  finally
-    lForm.Free;
-    TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
   end;
 end;
 
@@ -3542,13 +3311,9 @@ begin
 
     TAccessibilityDiagnostics.RecordProviderBoundaryCall(pbcNavigate);
     TAccessibilityDiagnostics.RecordProviderBoundaryCall(pbcGetPropertyValue);
-    TAccessibilityDiagnostics.RecordAgentBridgeChildClientOriginProbe;
-    TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
-    TAccessibilityDiagnostics.RecordAgentBridgeRttiPropertyLookup;
-    TAccessibilityDiagnostics.RecordAgentBridgeScreenRectProbe;
-    TAccessibilityDiagnostics.RecordManagerRetainedHookPassivation(7);
-    TAccessibilityDiagnostics.RecordProviderRuntimeIdBlockCopy(3);
-    TAccessibilityDiagnostics.RecordProviderRuntimeIdElementCopy(5);
+    TAccessibilityDiagnostics.RecordStringGridRefresh;
+    TAccessibilityDiagnostics.RecordProviderEventBatch;
+    TAccessibilityDiagnostics.RecordIdleProbe(aipFormWalk);
 
     lResponse := JsonObjectFrom(TAccessibilityAgentBridge.Execute('{"cmd":"diagnostics.providerHotspots"}'));
     try
@@ -3558,15 +3323,9 @@ begin
       Assert.AreEqual('true', JsonText(lMetrics, 'enabled'));
       Assert.AreEqual(1, JsonInt(lMetrics, 'providerNavigateCount'));
       Assert.AreEqual(1, JsonInt(lMetrics, 'providerGetPropertyValueCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'agentBridgeChildClientOriginProbeCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'agentBridgeFocusProbeCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'agentBridgeRttiPropertyLookupCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'agentBridgeScreenRectProbeCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'managerRetainedHookPassivateCount'));
-      Assert.AreEqual(7, JsonInt(lMetrics, 'managerRetainedHookLinearScanCount'));
-      Assert.AreEqual(1, JsonInt(lMetrics, 'providerRuntimeIdBlockCopyCount'));
-      Assert.AreEqual(3, JsonInt(lMetrics, 'providerRuntimeIdBlockCopyElementCount'));
-      Assert.AreEqual(5, JsonInt(lMetrics, 'providerRuntimeIdElementCopyCount'));
+      Assert.AreEqual(1, JsonInt(lMetrics, 'stringGridRefreshCount'));
+      Assert.AreEqual(1, JsonInt(lMetrics, 'providerEventBatchCount'));
+      Assert.AreEqual(1, JsonInt(lMetrics, 'idleFormWalkCount'));
     finally
       lResponse.Free;
     end;

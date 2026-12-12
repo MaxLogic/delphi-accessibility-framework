@@ -426,7 +426,6 @@ begin
   end;
 
   lRect := ControlScreenRectFromSnapshot(aControl);
-  TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
   lFocusedHandle := GetFocus;
   if aDetail = abmdFull then
   begin
@@ -504,7 +503,6 @@ begin
       end;
     end;
 
-    TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
     lFocusedHandle := GetFocus;
     if aDetail = abmdFull then
     begin
@@ -902,7 +900,6 @@ var
   lTargetPoints: TJSONObject;
 begin
   lRect := ControlScreenRect(aControl);
-  TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
   lFocusedHandle := GetFocus;
   CaptureControlRecord(aControl, '', 0, lRect, nil, nil, abmdGeometry, lFocusedHandle, nil, False, lCapture);
 
@@ -1019,7 +1016,6 @@ begin
   end;
 
   lRootRect := ControlScreenRect(aForm);
-  TAccessibilityDiagnostics.RecordAgentBridgeFocusProbe;
   lContext.FocusedHandle := GetFocus;
 
   Result := TAgentBridgeFormMapPayload.Create;
@@ -1188,7 +1184,6 @@ begin
 
   if (aControl is TWinControl) and TWinControl(aControl).HandleAllocated then
   begin
-    TAccessibilityDiagnostics.RecordAgentBridgeChildClientOriginProbe;
     Exit(aControl.ClientToScreen(Point(0, 0)));
   end;
 
@@ -1208,7 +1203,6 @@ begin
     Exit(Rect(0, 0, 0, 0));
   end;
 
-  TAccessibilityDiagnostics.RecordAgentBridgeScreenRectProbe;
   if (aControl is TWinControl) and TWinControl(aControl).HandleAllocated then
   begin
     Exit(aControl.ClientToScreen(Rect(0, 0, aControl.Width, aControl.Height)));

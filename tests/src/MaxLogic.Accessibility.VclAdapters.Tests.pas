@@ -16,8 +16,6 @@ type
     [Test]
     procedure DefaultAdaptersExposeUsefulNonWindowedControlsOnly;
     [Test]
-    procedure DefaultAdaptersCacheRepeatedCustomControlRttiLookups;
-    [Test]
     procedure DisabledSpeedButtonAutomationDoesNotInvokeClickOrToggle;
     [Test]
     procedure ProviderTreeExposesVclControlProperties;
@@ -997,45 +995,6 @@ begin
     Assert.AreEqual('Custom graphic', lTree.FindNode(lGraphic).Name);
     Assert.AreEqual('Graphic help', lTree.FindNode(lGraphic).HelpText);
     Assert.IsNull(lTree.FindNode(lDecorativeGraphic));
-  finally
-    lForm.Free;
-  end;
-end;
-
-procedure TAccessibilityVclAdaptersTests.DefaultAdaptersCacheRepeatedCustomControlRttiLookups;
-const
-  cControlCount = 60;
-  cMaxRttiLookups = 0;
-var
-  i: Integer;
-  lForm: TForm;
-  lGraphic: TColdCaptionGraphicControl;
-  lMetrics: TAccessibilityProviderHotspotMetrics;
-  lRegistry: IAccessibilityAdapterRegistry;
-  lTree: IAccessibilityScanTree;
-begin
-  lForm := TForm.Create(nil);
-  try
-    for i := 1 to cControlCount do
-    begin
-      lGraphic := TColdCaptionGraphicControl.Create(lForm);
-      lGraphic.Caption := Format('Custom graphic %d', [i]);
-      lGraphic.Parent := lForm;
-    end;
-
-    lRegistry := TAccessibilityVclAdapters.CreateDefaultRegistry;
-    TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
-    TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
-    try
-      lTree := TAccessibilityScanner.ScanForm(lForm, lRegistry);
-      Assert.IsNotNull(lTree.FindNode(lGraphic));
-      lMetrics := TAccessibilityDiagnostics.ProviderHotspotMetrics;
-      Assert.IsTrue(lMetrics.VclAdapterRttiPropertyLookupCount <= cMaxRttiLookups,
-        Format('VCL adapters should reuse scanner fallback text instead of rereading RTTI. Expected <= %d, got %d.',
-        [cMaxRttiLookups, lMetrics.VclAdapterRttiPropertyLookupCount]));
-    finally
-      TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
-    end;
   finally
     lForm.Free;
   end;

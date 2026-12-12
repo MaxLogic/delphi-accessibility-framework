@@ -526,7 +526,6 @@ begin
 
     if not lProperties.TryGetValue(aPropertyName, Result) then
     begin
-      TAccessibilityDiagnostics.RecordVclAdapterRttiPropertyLookup;
       Result := GetPropInfo(lClassInfo, aPropertyName);
       lProperties.Add(aPropertyName, Result);
     end;
@@ -559,7 +558,6 @@ begin
     Exit(gVclAdapterRttiPropertyCache.Lookup(aObject, aPropertyName));
   end;
 
-  TAccessibilityDiagnostics.RecordVclAdapterRttiPropertyLookup;
   Result := GetPropInfo(aObject.ClassInfo, aPropertyName);
 end;
 

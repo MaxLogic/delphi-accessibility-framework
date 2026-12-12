@@ -116,6 +116,8 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.Diagnostics.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.Manager.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclHelpers.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.WindowHooks.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.WindowMessages.pas" />
     <DCCReference Include="..\lib\MaxLogicFoundation\MaxLogic.MadExcept.AiRunner.pas" />
     <BuildConfiguration Include="Base">

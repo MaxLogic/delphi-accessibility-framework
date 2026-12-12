@@ -12,6 +12,8 @@ uses
   MaxLogic.Accessibility.TmsAdvStringGridAdapters in '..\src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas',
   MaxLogic.Accessibility.UIAutomationCore in '..\src\MaxLogic.Accessibility.UIAutomationCore.pas',
   MaxLogic.Accessibility.VclAdapters in '..\src\MaxLogic.Accessibility.VclAdapters.pas',
+  MaxLogic.Accessibility.VclHelpers in '..\src\MaxLogic.Accessibility.VclHelpers.pas',
+  MaxLogic.Accessibility.WindowHooks in '..\src\MaxLogic.Accessibility.WindowHooks.pas',
   MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';
 
 type

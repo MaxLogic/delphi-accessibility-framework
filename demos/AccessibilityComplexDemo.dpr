@@ -17,6 +17,8 @@ uses
   MaxLogic.Accessibility.AgentBridge in '..\src\MaxLogic.Accessibility.AgentBridge.pas',
   MaxLogic.Accessibility.AgentBridge.PipeServer in '..\src\MaxLogic.Accessibility.AgentBridge.PipeServer.pas',
   MaxLogic.Accessibility.Diagnostics in '..\src\MaxLogic.Accessibility.Diagnostics.pas',
+  MaxLogic.Accessibility.VclHelpers in '..\src\MaxLogic.Accessibility.VclHelpers.pas',
+  MaxLogic.Accessibility.WindowHooks in '..\src\MaxLogic.Accessibility.WindowHooks.pas',
   MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';
 
 const

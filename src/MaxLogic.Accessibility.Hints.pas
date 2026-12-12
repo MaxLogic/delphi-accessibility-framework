@@ -3,10 +3,13 @@ unit MaxLogic.Accessibility.Hints;
 interface
 
 uses
-  System.Classes, System.Generics.Collections, Winapi.Windows, Vcl.Controls, Vcl.Forms,
+  System.Classes, System.Generics.Collections, System.Types,
+  Winapi.Windows,
+  Vcl.Controls, Vcl.Forms,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore;
 
 type
+  TAccessibilityHintGridCellMaskCheck = function(aControl: TControl; const aClientPoint: TPoint): Boolean;
   TAccessibilityHintController = class(TComponent)
   private
     fApi: IAccessibilityUiaApi;
@@ -80,6 +83,7 @@ type
     class function ObserverRefreshCount(aController: TAccessibilityHintController): Integer; static;
     class procedure ReleaseRetainedControlHooks; static;
     class procedure ResetProcessCaches; static;
+    class procedure SetGridCellMaskCheck(const aCheck: TAccessibilityHintGridCellMaskCheck); static;
   end;
 
 function CreateFormNotificationSender(aHwnd: HWND; const aApi: IAccessibilityUiaApi): IRawElementProviderSimple;
@@ -89,9 +93,11 @@ function CreateFormLiveRegionSender(aHwnd: HWND; const aApi: IAccessibilityUiaAp
 implementation
 
 uses
-  System.SysUtils, System.Variants, Winapi.Messages, Vcl.Grids, Vcl.StdActns,
+  System.SysUtils, System.Variants,
+  Winapi.Messages,
+  Vcl.StdActns,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.WindowHooks;
 
 type
   TAccessibilityHintNotificationProvider = class(TInterfacedObject, IRawElementProviderSimple)
@@ -110,25 +116,16 @@ type
 
   TAccessibilityHintFormObserver = class;
 
-  TAccessibilityHintControlHook = class(TComponent)
+  TAccessibilityHintControlHook = class(TAccessibilityWindowProcHook)
   private
-    fControl: TWinControl;
-    fDispatchDepth: Integer;
     fObserver: TAccessibilityHintFormObserver;
-    fOriginalWindowProc: TWndMethod;
-    fPassive: Boolean;
-    fRetained: Boolean;
-    procedure Detach;
     function Passivate: Boolean;
-    procedure ReleaseIfUnchained;
-    procedure RetainPassively;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
     constructor Create(aObserver: TAccessibilityHintFormObserver; aControl: TWinControl); reintroduce;
-    destructor Destroy; override;
     function IsDetached: Boolean;
-    procedure WindowProc(var aMessage: TMessage);
+    procedure WindowProc(var aMessage: TMessage); override;
   end;
 
   TAccessibilityHintFormObserver = class(TComponent)
@@ -148,8 +145,8 @@ type
   end;
 
 var
+  gGridCellMaskCheck: TAccessibilityHintGridCellMaskCheck;
   gRetainedHintControllers: TList<TAccessibilityHintController>;
-  gRetainedHintControlHooks: TList<TAccessibilityHintControlHook>;
 
 threadvar
   gHintWindowController: TAccessibilityHintController;
@@ -258,28 +255,9 @@ begin
   end;
 end;
 
-procedure ReleaseRetainedHintControlHooks;
-var
-  lHook: TAccessibilityHintControlHook;
-begin
-  if gRetainedHintControlHooks = nil then
-  begin
-    Exit;
-  end;
-
-  while gRetainedHintControlHooks.Count > 0 do
-  begin
-    lHook := gRetainedHintControlHooks[Pred(gRetainedHintControlHooks.Count)];
-    gRetainedHintControlHooks.Delete(Pred(gRetainedHintControlHooks.Count));
-    lHook.fRetained := False;
-    // A later WindowProc can still call this hook while VCL destroys the control.
-    lHook.ReleaseIfUnchained;
-  end;
-end;
-
 class procedure TAccessibilityHintControllerInternals.ReleaseRetainedControlHooks;
 begin
-  ReleaseRetainedHintControlHooks;
+  TAccessibilityWindowProcHook.ReleaseRetainedHooks([whkHint]);
 end;
 
 class procedure TAccessibilityHintControllerInternals.ResetProcessCaches;
@@ -290,10 +268,13 @@ begin
   begin
     FreeAndNil(gRetainedHintControllers);
   end;
-  if (gRetainedHintControlHooks <> nil) and (gRetainedHintControlHooks.Count = 0) then
-  begin
-    FreeAndNil(gRetainedHintControlHooks);
-  end;
+  TAccessibilityWindowProcHook.ResetProcessCaches;
+end;
+
+class procedure TAccessibilityHintControllerInternals.SetGridCellMaskCheck(
+  const aCheck: TAccessibilityHintGridCellMaskCheck);
+begin
+  gGridCellMaskCheck := aCheck;
 end;
 
 procedure ReleaseRetainedHintControllers;
@@ -416,45 +397,9 @@ end;
 
 constructor TAccessibilityHintControlHook.Create(aObserver: TAccessibilityHintFormObserver; aControl: TWinControl);
 begin
-  inherited Create(nil);
+  inherited CreateHook(whkHint);
   fObserver := aObserver;
-  fControl := aControl;
-  fOriginalWindowProc := aControl.WindowProc;
-  fControl.FreeNotification(Self);
-  fControl.WindowProc := WindowProc;
-end;
-
-destructor TAccessibilityHintControlHook.Destroy;
-begin
-  if fRetained then
-  begin
-    gRetainedHintControlHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
-  end;
-  Detach;
-  inherited Destroy;
-end;
-
-procedure TAccessibilityHintControlHook.Detach;
-begin
-  if fControl <> nil then
-  begin
-    if SameWndMethod(fControl.WindowProc, WindowProc) then
-    begin
-      fControl.WindowProc := fOriginalWindowProc;
-    end;
-
-    fControl.RemoveFreeNotification(Self);
-    fControl := nil;
-  end;
-end;
-
-procedure TAccessibilityHintControlHook.ReleaseIfUnchained;
-begin
-  if (fDispatchDepth = 0) and fPassive and
-    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
-  begin
-    Free; //FI:W515 - Safe after the hook's final dispatch returns.
-  end;
+  AttachWindowProc(aControl);
 end;
 
 function TAccessibilityHintControlHook.IsDetached: Boolean;
@@ -467,7 +412,7 @@ begin
   inherited Notification(aComponent, aOperation);
   if (aOperation = opRemove) and (aComponent = fControl) then
   begin
-    if SameWndMethod(fControl.WindowProc, WindowProc) then
+    if WindowProcIsActiveOnControl then
     begin
       fControl.WindowProc := fOriginalWindowProc;
     end;
@@ -485,53 +430,8 @@ end;
 
 function TAccessibilityHintControlHook.Passivate: Boolean;
 begin
-  Result := False;
   fObserver := nil;
-  if fDispatchDepth > 0 then
-  begin
-    if (fControl <> nil) and (not SameWndMethod(fControl.WindowProc, WindowProc)) then
-    begin
-      RetainPassively;
-    end else begin
-      if fControl <> nil then
-      begin
-        Detach;
-      end;
-
-      fPassive := True;
-    end;
-
-    Result := True;
-    Exit;
-  end;
-
-  if fControl = nil then
-  begin
-    Exit;
-  end;
-
-  if SameWndMethod(fControl.WindowProc, WindowProc) then
-  begin
-    Detach;
-  end else begin
-    RetainPassively;
-    Result := True;
-  end;
-end;
-
-procedure TAccessibilityHintControlHook.RetainPassively;
-begin
-  fPassive := True;
-  if gRetainedHintControlHooks = nil then
-  begin
-    gRetainedHintControlHooks := TList<TAccessibilityHintControlHook>.Create;
-  end;
-
-  if not fRetained then
-  begin
-    gRetainedHintControlHooks.Add(Self);
-    fRetained := True;
-  end;
+  Result := PassivateWindowProc;
 end;
 
 procedure TAccessibilityHintControlHook.WindowProc(var aMessage: TMessage);
@@ -816,8 +716,7 @@ begin
 
     // TMS can put cell text in HintStr before VCL calls this event.
     if aCanShow and (aHintStr <> '') and not TAccessibilityEditProtection.ProcessAllowsReadback and
-      (aHintInfo.HintControl is TStringGrid) and
-      TAccessibilityGridText.HintCellIsMasked(aHintInfo.HintControl as TStringGrid, aHintInfo.CursorPos) then
+      Assigned(gGridCellMaskCheck) and gGridCellMaskCheck(aHintInfo.HintControl, aHintInfo.CursorPos) then
     begin
       ClearShownHint;
       ClearPendingBalloonFollowUp;
@@ -1552,9 +1451,8 @@ end;
 initialization
 
 finalization
-  ReleaseRetainedHintControlHooks;
+  TAccessibilityWindowProcHook.ReleaseRetainedHooks([whkHint]);
   ReleaseRetainedHintControllers;
-  FreeAndNil(gRetainedHintControlHooks);
   gRetainedHintControllers.Free;
 
 end.

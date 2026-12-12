@@ -174,7 +174,8 @@ uses
   System.TypInfo, System.Variants,
   Winapi.Messages,
   Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ToolWin,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text;
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Text, MaxLogic.Accessibility.VclHelpers,
+  MaxLogic.Accessibility.WindowHooks;
 
 type
   TSortedChildEntry = record
@@ -370,24 +371,16 @@ type
 
   TAccessibilityObservedFormScan = class;
 
-  TAccessibilityControlHook = class(TComponent)
+  TAccessibilityControlHook = class(TAccessibilityWindowProcHook)
   private
-    fControl: TWinControl;
-    fDispatchDepth: Integer;
     fObservedScan: TAccessibilityObservedFormScan;
-    fOriginalWindowProc: TWndMethod;
-    fPassive: Boolean;
-    fRetained: Boolean;
-    procedure Detach;
     function Passivate: Boolean;
-    procedure ReleaseIfUnchained;
   protected
     procedure Notification(aComponent: TComponent; aOperation: TOperation); override;
   public
     class procedure ReleaseRetainedHooks; static;
     constructor Create(aObservedScan: TAccessibilityObservedFormScan; aControl: TWinControl); reintroduce;
-    destructor Destroy; override;
-    procedure WindowProc(var aMessage: TMessage);
+    procedure WindowProc(var aMessage: TMessage); override;
   end;
 
   TAccessibilityObservedFormScan = class(TInterfacedObject, IAccessibilityObservedFormScan)
@@ -419,12 +412,6 @@ var
   gClassInfoBuckets: TArray<PScannerClassInfo>;
   gClassInfoCount: Integer;
   gClassInfoMask: NativeUInt;
-  gRetainedHooks: TList<TAccessibilityControlHook>;
-
-function SameWndMethod(const aLeft: TWndMethod; const aRight: TWndMethod): Boolean;
-begin
-  Result := (TMethod(aLeft).Code = TMethod(aRight).Code) and (TMethod(aLeft).Data = TMethod(aRight).Data);
-end;
 
 function ComputeClassFlags(aClass: TClass): TScannerClassFlags;
 begin
@@ -502,7 +489,7 @@ begin
       Include(Result, scfIsCustomLabel);
       Include(Result, scfIsLabelControl);
       Include(Result, scfDirectCaption);
-    end else if aClass.InheritsFrom(TToolButton) then
+    end else if aClass.InheritsFrom(TToolButton) or aClass.InheritsFrom(TSpeedButton) then
     begin
       Include(Result, scfDirectCaption);
     end;
@@ -748,23 +735,9 @@ begin
   Result := scfIsLabelControl in GetScannerClassInfo(aControl).Flags;
 end;
 
-function ControlIsInActiveVisibleTree(aControl: TControl): Boolean;
-var
-  lControl: TControl;
+function ControlIsInActiveVisibleTree(aControl: TControl): Boolean; inline;
 begin
-  Result := False;
-  lControl := aControl;
-  while lControl <> nil do
-  begin
-    if not (lControl is TCustomForm) and not lControl.Visible then
-    begin
-      Exit;
-    end;
-
-    lControl := lControl.Parent;
-  end;
-
-  Result := True;
+  Result := MaxLogic.Accessibility.VclHelpers.ControlIsInActiveVisibleTree(aControl, False);
 end;
 
 function SortedChildren(aParent: TWinControl; aOwnerOrder: TDictionary<TComponent, Integer> = nil):
@@ -2621,37 +2594,9 @@ end;
 
 constructor TAccessibilityControlHook.Create(aObservedScan: TAccessibilityObservedFormScan; aControl: TWinControl);
 begin
-  inherited Create(nil);
+  inherited CreateHook(whkScanner);
   fObservedScan := aObservedScan;
-  fControl := aControl;
-  fOriginalWindowProc := aControl.WindowProc;
-  fControl.FreeNotification(Self);
-  aControl.WindowProc := WindowProc;
-end;
-
-destructor TAccessibilityControlHook.Destroy;
-begin
-  if fRetained then
-  begin
-    gRetainedHooks.Remove(Self); //PALOFF WARN44 retention list does not own hooks
-  end;
-  Detach;
-
-  inherited Destroy;
-end;
-
-procedure TAccessibilityControlHook.Detach;
-begin
-  if fControl <> nil then
-  begin
-    if SameWndMethod(fControl.WindowProc, WindowProc) then
-    begin
-      fControl.WindowProc := fOriginalWindowProc;
-    end;
-
-    fControl.RemoveFreeNotification(Self);
-    fControl := nil;
-  end;
+  AttachWindowProc(aControl);
 end;
 
 procedure TAccessibilityControlHook.Notification(aComponent: TComponent; aOperation: TOperation);
@@ -2666,7 +2611,7 @@ begin
     end;
     fPassive := True;
 
-    if SameWndMethod(fControl.WindowProc, WindowProc) then
+    if WindowProcIsActiveOnControl then
     begin
       fControl.WindowProc := fOriginalWindowProc;
     end;
@@ -2679,54 +2624,12 @@ end;
 function TAccessibilityControlHook.Passivate: Boolean;
 begin
   fObservedScan := nil;
-  fPassive := True;
-  if fControl = nil then
-  begin
-    Exit(fDispatchDepth > 0);
-  end;
-
-  if SameWndMethod(fControl.WindowProc, WindowProc) then
-  begin
-    Detach;
-    Exit(fDispatchDepth > 0);
-  end;
-
-  if gRetainedHooks = nil then
-  begin
-    gRetainedHooks := TList<TAccessibilityControlHook>.Create;
-  end;
-  gRetainedHooks.Add(Self);
-  fRetained := True;
-  Result := True;
-end;
-
-procedure TAccessibilityControlHook.ReleaseIfUnchained;
-begin
-  if (fDispatchDepth = 0) and fPassive and
-    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
-  begin
-    Free; //FI:W515 - Safe when the retired scanner hook is idle and detached or ready to restore its predecessor.
-  end;
+  Result := PassivateWindowProc;
 end;
 
 class procedure TAccessibilityControlHook.ReleaseRetainedHooks;
-var
-  lHook: TAccessibilityControlHook;
 begin
-  if gRetainedHooks = nil then
-  begin
-    Exit;
-  end;
-
-  while gRetainedHooks.Count > 0 do
-  begin
-    lHook := gRetainedHooks[Pred(gRetainedHooks.Count)];
-    gRetainedHooks.Delete(Pred(gRetainedHooks.Count));
-    lHook.fRetained := False;
-    // VCL destroys live controls after this unit finalizes. Covered hooks
-    // stay callable until the control is destroyed or the chain unwinds.
-    lHook.ReleaseIfUnchained;
-  end;
+  TAccessibilityWindowProcHook.ReleaseRetainedHooks([whkScanner]);
 end;
 
 procedure TAccessibilityControlHook.WindowProc(var aMessage: TMessage);
@@ -3498,10 +3401,7 @@ begin
   // Test hook: forget the per-class metadata/mask lookups and drop the empty retained hook list, so a test leaves the
   // scanner as it found it. Both are rebuilt on demand; production code never calls this.
   ClearClassInfoTable;
-  if (gRetainedHooks <> nil) and (gRetainedHooks.Count = 0) then
-  begin
-    FreeAndNil(gRetainedHooks);
-  end;
+  TAccessibilityWindowProcHook.ResetProcessCaches;
 end;
 
 class function TAccessibilityScannerInternals.ScanSingleControl(aForm: TCustomForm;
@@ -3593,7 +3493,6 @@ initialization
 
 finalization
   TAccessibilityScanner.ReleaseRetainedControlHooks;
-  FreeAndNil(gRetainedHooks);
   ClearClassInfoTable;
   gMaskRtti.Free;
 

@@ -22,7 +22,7 @@ uses
   Vcl.ComCtrls, Vcl.Controls, Vcl.Forms, Vcl.Grids,
   AdvHTML, AdvObj, AsgHTMLE, BaseGrid,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.VclHelpers;
 
 type
   TAccessibilityAdvStringGridAccess = class(TAdvStringGrid);
@@ -150,7 +150,6 @@ type
     function CheckCellLayout(aRemember: Boolean): Boolean;
     function CurrentProviderCell: TPoint;
     function TryGetFocusableCell(out aCell: TPoint): Boolean;
-    function CreateSelectionArray(const aProvider: IRawElementProviderSimple): PSafeArray;
     function EnsureCellProvider(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
     function EnsureCellProviderDirect(aCol: Integer; aRow: Integer): IAccessibilityProviderNode;
     procedure EnsureVisibleCellProvider(aCol: Integer; aRow: Integer; aMetricsEnabled: Boolean;
@@ -409,57 +408,6 @@ end;
 function IsNonEmptyRect(const aRect: TRect): Boolean;
 begin
   Result := (aRect.Width > 0) and (aRect.Height > 0);
-end;
-
-function ControlIsInActiveVisibleTree(aControl: TControl): Boolean;
-var
-  lControl: TControl;
-  lTabSheet: TTabSheet;
-begin
-  TAccessibilityDiagnostics.RecordActiveVisibleTreeProbe;
-  Result := False;
-  lControl := aControl;
-  while lControl <> nil do
-  begin
-    if not (lControl is TCustomForm) and not lControl.Visible then
-    begin
-      Exit;
-    end;
-
-    if lControl is TTabSheet then
-    begin
-      lTabSheet := TTabSheet(lControl);
-      if (lTabSheet.PageControl <> nil) and (lTabSheet.PageControl.ActivePage <> lTabSheet) then
-      begin
-        Exit;
-      end;
-    end;
-
-    lControl := lControl.Parent;
-  end;
-
-  Result := True;
-end;
-
-function WindowUnderPointMatchesControl(aControl: TControl; const aPoint: TPoint): Boolean;
-var
-  lControl: TWinControl;
-  lWindow: TWinControl;
-begin
-  Result := True;
-  if not (aControl is TWinControl) then
-  begin
-    Exit;
-  end;
-
-  lControl := TWinControl(aControl); //PALOFF STWA6 guarded by is TWinControl
-  if not lControl.HandleAllocated or not IsWindowVisible(lControl.Handle) then
-  begin
-    Exit;
-  end;
-
-  lWindow := FindVCLWindow(aPoint);
-  Result := (lWindow = lControl) or ((lWindow <> nil) and lControl.ContainsControl(lWindow));
 end;
 
 function TAdvStringGridAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
@@ -1144,34 +1092,107 @@ begin
   Result := False;
 end;
 
+type
+  TAdvColumnEditorCacheEntry = record
+    GridClass: TClass;
+    ColumnsProp: PPropInfo;
+    ItemClass: TClass;
+    EditorProp: PPropInfo;
+    HasColumnsProp: Boolean;
+  end;
+
+var
+  gAdvColumnEditorCache: array[0..3] of TAdvColumnEditorCacheEntry;
+  gAdvColumnEditorCacheCount: Integer;
+
 function AdvGridColumnEditor(aGrid: TAdvStringGrid; aCol: Integer): TEditorType;
 var
+  i: Integer;
   lClass: TClass;
   lColumns: TCollection;
+  lColumnsProp: PPropInfo;
+  lEditorProp: PPropInfo;
+  lGridClass: TClass;
   lItem: TCollectionItem;
-  lProp: PPropInfo;
+  lSlot: Integer;
 begin
   Result := aGrid.DefaultEditor;
-  lClass := aGrid.ClassType;
-  while (lClass <> nil) and (lClass <> TAdvStringGrid) do
+  lGridClass := aGrid.ClassType;
+  if lGridClass = TAdvStringGrid then
   begin
-    if (lClass.ClassNameIs('TAdvColumnGrid') and SameText(lClass.UnitName, 'AdvCGrid')) or
-      (lClass.ClassNameIs('TDBAdvGrid') and SameText(lClass.UnitName, 'DBAdvGrid')) then
+    Exit;
+  end;
+
+  lSlot := -1;
+  for i := 0 to Pred(gAdvColumnEditorCacheCount) do
+  begin
+    if gAdvColumnEditorCache[i].GridClass = lGridClass then
     begin
-      // Read the vendor's published collection. GetCellEditor can change the active EditLink and FloatFormat.
-      lColumns := GetObjectProp(aGrid, GetPropInfo(lClass, 'Columns'), TCollection) as TCollection;
-      if (lColumns <> nil) and (aCol < lColumns.Count) then
-      begin
-        lItem := lColumns.Items[aCol];
-        lProp := GetPropInfo(lItem, 'Editor');
-        if (lProp <> nil) and (lProp.PropType^ = TypeInfo(TEditorType)) then
-        begin
-          Result := TEditorType(GetOrdProp(lItem, lProp));
-        end;
-      end;
+      lSlot := i;
+      Break;
+    end;
+  end;
+
+  if lSlot >= 0 then
+  begin
+    if not gAdvColumnEditorCache[lSlot].HasColumnsProp then
+    begin
       Exit;
     end;
-    lClass := lClass.ClassParent;
+    lColumnsProp := gAdvColumnEditorCache[lSlot].ColumnsProp;
+  end else begin
+    lColumnsProp := nil;
+    lClass := lGridClass;
+    while (lClass <> nil) and (lClass <> TAdvStringGrid) do
+    begin
+      if (lClass.ClassNameIs('TAdvColumnGrid') and SameText(lClass.UnitName, 'AdvCGrid')) or
+        (lClass.ClassNameIs('TDBAdvGrid') and SameText(lClass.UnitName, 'DBAdvGrid')) then
+      begin
+        lColumnsProp := GetPropInfo(lClass, 'Columns');
+        Break;
+      end;
+      lClass := lClass.ClassParent;
+    end;
+    if gAdvColumnEditorCacheCount < Length(gAdvColumnEditorCache) then
+    begin
+      lSlot := gAdvColumnEditorCacheCount;
+      Inc(gAdvColumnEditorCacheCount);
+      gAdvColumnEditorCache[lSlot].GridClass := lGridClass;
+      gAdvColumnEditorCache[lSlot].ColumnsProp := lColumnsProp;
+      gAdvColumnEditorCache[lSlot].HasColumnsProp := lColumnsProp <> nil;
+      gAdvColumnEditorCache[lSlot].ItemClass := nil;
+      gAdvColumnEditorCache[lSlot].EditorProp := nil;
+    end;
+    if lColumnsProp = nil then
+    begin
+      Exit;
+    end;
+  end;
+
+  // Read the vendor's published collection. GetCellEditor can change the active EditLink and FloatFormat.
+  lColumns := GetObjectProp(aGrid, lColumnsProp, TCollection) as TCollection;
+  if (lColumns <> nil) and (aCol < lColumns.Count) then
+  begin
+    lItem := lColumns.Items[aCol];
+    if (lSlot >= 0) and (gAdvColumnEditorCache[lSlot].ItemClass = lItem.ClassType) then
+    begin
+      lEditorProp := gAdvColumnEditorCache[lSlot].EditorProp;
+    end else begin
+      lEditorProp := GetPropInfo(lItem, 'Editor');
+      if (lEditorProp <> nil) and (lEditorProp.PropType^ <> TypeInfo(TEditorType)) then
+      begin
+        lEditorProp := nil;
+      end;
+      if lSlot >= 0 then
+      begin
+        gAdvColumnEditorCache[lSlot].ItemClass := lItem.ClassType;
+        gAdvColumnEditorCache[lSlot].EditorProp := lEditorProp;
+      end;
+    end;
+    if lEditorProp <> nil then
+    begin
+      Result := TEditorType(GetOrdProp(lItem, lEditorProp));
+    end;
   end;
 end;
 
@@ -1621,41 +1642,6 @@ begin
   Result := True;
 end;
 
-function TAccessibilityAdvStringGridProvider.CreateSelectionArray(
-  const aProvider: IRawElementProviderSimple): PSafeArray;
-var
-  lData: Pointer;
-  lUnknown: IUnknown;
-begin
-  if aProvider = nil then
-  begin
-    Exit(SafeArrayCreateVector(VT_UNKNOWN, 0, 0));
-  end;
-
-  Result := SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
-  if Result = nil then
-  begin
-    Exit;
-  end;
-
-  lUnknown := aProvider as IUnknown;
-  lData := nil;
-  if (SafeArrayAccessData(Result, lData) <> S_OK) or (lData = nil) then
-  begin
-    SafeArrayDestroy(Result);
-    Result := nil;
-    Exit;
-  end;
-
-  try
-    TAccessibilityProviderCoreInternals.MarkProviderExposedToUia(aProvider);
-    PPointer(lData)^ := Pointer(lUnknown);
-    lUnknown._AddRef;
-  finally
-    SafeArrayUnaccessData(Result);
-  end;
-end;
-
 function TAccessibilityAdvStringGridProvider.CurrentProviderCell: TPoint;
 var
   lRealCell: TPoint;
@@ -2096,9 +2082,9 @@ begin
     lCell := EnsureCellProvider(lCurrentCell.X, lCurrentCell.Y);
     if lCell = nil then
     begin
-      aRetVal := CreateSelectionArray(nil);
+      aRetVal := TAccessibilityProviderCoreInternals.CreateProviderSafeArray(nil);
     end else begin
-      aRetVal := CreateSelectionArray(lCell.RawElementProvider);
+      aRetVal := TAccessibilityProviderCoreInternals.CreateProviderSafeArray(lCell.RawElementProvider);
     end;
 
     if aRetVal = nil then

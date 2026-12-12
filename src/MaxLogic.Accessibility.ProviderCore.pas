@@ -346,6 +346,9 @@ type
 
   TAccessibilityProviderCoreInternals = record
   public
+    class function CreateProviderSafeArray(const aProvider: IRawElementProviderSimple): PSafeArray; overload; static;
+    class function CreateProviderSafeArray(const aProviders: TList<IRawElementProviderSimple>;
+      out aRetVal: PSafeArray): HResult; overload; static;
     class function LiveNodeCount: Integer; static;
     class procedure MarkProviderExposedToUia(const aProvider: IUnknown); static;
     class procedure MarkVariantProviderExposedToUia(const aValue: OleVariant); static;
@@ -473,6 +476,94 @@ begin
   end;
 
   Result := gDefaultUiaApi;
+end;
+
+class function TAccessibilityProviderCoreInternals.CreateProviderSafeArray(
+  const aProvider: IRawElementProviderSimple): PSafeArray;
+var
+  lData: Pointer;
+  lUnknown: IUnknown;
+begin
+  if aProvider = nil then
+  begin
+    Exit(SafeArrayCreateVector(VT_UNKNOWN, 0, 0));
+  end;
+
+  Result := SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+  if Result = nil then
+  begin
+    Exit;
+  end;
+
+  lData := nil;
+  if (SafeArrayAccessData(Result, lData) <> S_OK) or (lData = nil) then
+  begin
+    SafeArrayDestroy(Result);
+    Result := nil;
+    Exit;
+  end;
+
+  try
+    MarkProviderExposedToUia(aProvider);
+    lUnknown := aProvider as IUnknown;
+    PPointer(lData)^ := Pointer(lUnknown);
+    lUnknown._AddRef;
+  finally
+    SafeArrayUnaccessData(Result);
+  end;
+end;
+
+class function TAccessibilityProviderCoreInternals.CreateProviderSafeArray(
+  const aProviders: TList<IRawElementProviderSimple>; out aRetVal: PSafeArray): HResult;
+var
+  lArray: PSafeArray;
+  lCount: Integer;
+  lData: Pointer;
+  lElement: PPointer;
+  lProvider: IRawElementProviderSimple;
+begin
+  aRetVal := nil;
+  lCount := 0;
+  if aProviders <> nil then
+  begin
+    lCount := aProviders.Count;
+  end;
+
+  lArray := SafeArrayCreateVector(VT_UNKNOWN, 0, lCount);
+  if lArray = nil then
+  begin
+    Exit(E_OUTOFMEMORY);
+  end;
+  try
+    if (aProviders <> nil) and (lCount > 0) then
+    begin
+      Result := SafeArrayAccessData(lArray, lData);
+      if Failed(Result) then
+      begin
+        Exit;
+      end;
+      try
+        lElement := PPointer(lData);
+        for lProvider in aProviders do
+        begin
+          MarkProviderExposedToUia(lProvider);
+          lProvider._AddRef;
+          lElement^ := Pointer(lProvider);
+          Inc(lElement);
+        end;
+      finally
+        SafeArrayUnaccessData(lArray);
+      end;
+    end;
+    aRetVal := lArray;
+    lArray := nil;
+    Result := S_OK;
+  finally
+    if lArray <> nil then
+    begin
+      SafeArrayDestroy(lArray);
+    end;
+  end;
 end;
 
 class function TAccessibilityProviderCoreInternals.LiveNodeCount: Integer;

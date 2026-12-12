@@ -83,7 +83,7 @@ uses
   Winapi.Messages,
   Vcl.ActnMan, Vcl.ActnMenus, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowMessages;
+  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.WindowHooks, MaxLogic.Accessibility.WindowMessages;
 
 const
   cInstallDuringOperationMessage = 'TAccessibilityManager.Install cannot run while an accessibility install or ' +
@@ -267,7 +267,7 @@ type
     procedure Request(aHook: TAccessibilityControlWindowHook);
   end;
 
-  TAccessibilityFormWindowHook = class(TComponent)
+  TAccessibilityFormWindowHook = class(TAccessibilityWindowProcHook)
   private
     fApi: IAccessibilityUiaApi;
     fChildHooksByControl: TDictionary<Pointer, TAccessibilityControlWindowHook>;
@@ -282,12 +282,8 @@ type
     fNativeNameUnavailableLogged: Boolean;
     fObservedRevision: Integer;
     fObservedScan: IAccessibilityObservedFormScan;
-    fOriginalWindowProc: TWndMethod;
-    fPassive: Boolean;
     fProvider: IAccessibilityProviderNode;
-    fRetained: Boolean;
     fRuntimeInternal: IAccessibilityVclProviderRuntimeInternal;
-    fDispatchDepth: Integer;
     fRuntimeGridNames: TDictionary<IUnknown, TRuntimeGridItemSnapshot>;
     fRuntimeGridShapes: THashSet<Pointer>;
     fRuntimeGridVisited: TDictionary<IUnknown, Byte>;
@@ -303,7 +299,6 @@ type
     function TryGetLiveControlHook(aControl: TWinControl; out aHook: TAccessibilityControlWindowHook): Boolean;
     procedure Detach;
     procedure HandleActiveWindowMessage(var aMessage: TMessage);
-    procedure ReleaseIfUnchained;
     procedure DisconnectProvider;
     procedure HookChildProviderWindows;
     procedure HookControlWindow(aControl: TWinControl; const aProvider: IRawElementProviderSimple;
@@ -345,7 +340,7 @@ type
       const aObservedScan: IAccessibilityObservedFormScan = nil;
       const aInitialTree: IAccessibilityScanTree = nil); reintroduce;
     destructor Destroy; override;
-    procedure WindowProc(var aMessage: TMessage);
+    procedure WindowProc(var aMessage: TMessage); override;
   end;
 
   TControlHookFlag = (
@@ -360,10 +355,9 @@ type
   );
   TControlHookFlags = set of TControlHookFlag;
 
-  TAccessibilityControlWindowHook = class(TComponent)
+  TAccessibilityControlWindowHook = class(TAccessibilityWindowProcHook)
   private
     fApi: IAccessibilityUiaApi;
-    fControl: TWinControl;
     fControlFlags: TControlHookFlags;
     fControlKey: Pointer;
     fFocusPublished: Boolean;
@@ -382,8 +376,6 @@ type
     fNativeListDispatchActive: Boolean;
     fCheckListStateAnnotatedHwnd: HWND;
     fCheckListSpaceInProgress: Boolean;
-    fOriginalWindowProc: TWndMethod;
-    fPassive: Boolean;
     fPreserveNativeWindowAccessibility: Boolean;
     fProvider: IRawElementProviderSimple;
     fProviderIsGrid: Boolean;
@@ -401,8 +393,6 @@ type
     fProviderNativeWindowHandleCheckValid: Boolean;
     fProviderPublishesNativeWindowHandle: Boolean;
     fProviderStateMessageDepth: Integer;
-    fRetained: Boolean;
-    fDispatchDepth: Integer;
     fRootProvider: IRawElementProviderSimple;
     fUiaProviderReturned: Boolean;
     procedure Detach;
@@ -422,7 +412,6 @@ type
     procedure DetachCheckListStateAnnotation;
     procedure HandleCheckListToggle(var aMessage: TMessage);
     procedure NotifyCheckListItemStateChange(aIndex: Integer; aBefore, aAfter: TCheckBoxState);
-    procedure ReleaseIfUnchained;
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
     procedure InitializeGridCellTracking;
@@ -459,7 +448,7 @@ type
       aPreserveNativeWindowAccessibility: Boolean; aFormHook: TAccessibilityFormWindowHook;
       aDirectGridEditor: Boolean = False); reintroduce;
     destructor Destroy; override;
-    procedure WindowProc(var aMessage: TMessage);
+    procedure WindowProc(var aMessage: TMessage); override;
   end;
 
   // The install or uninstall body that is running. Nested public calls are serialized against it.
@@ -589,8 +578,6 @@ var
   // The handler that preceded the framework's active-form handler. It outlives the state, so the class handler keeps
   // forwarding to it after an uninstall under a covering handler and after unit finalization.
   gPreviousActiveFormChange: TNotifyEvent;
-  gRetainedControlHooks: TList<TAccessibilityControlWindowHook>;
-  gRetainedFormHooks: TList<TAccessibilityFormWindowHook>;
   gWinEventSink: IAccessibilityWinEventSink;
 
 procedure AccessibilityActionMenuWinEventProc(aHook: THandle; aEvent: DWORD; aHwnd: HWND; aObjectId,
@@ -719,11 +706,6 @@ begin
   gIdleHandlers.Items[gIdleHandlers.Count] := aHandler;
   gIdleHandlers.Count := Succ(gIdleHandlers.Count);
   Inc(gIdleGeneration);
-end;
-
-function SameWndMethod(const aLeft: TWndMethod; const aRight: TWndMethod): Boolean;
-begin
-  Result := (TMethod(aLeft).Code = TMethod(aRight).Code) and (TMethod(aLeft).Data = TMethod(aRight).Data);
 end;
 
 function SameRegistry(const aLeft: IAccessibilityAdapterRegistry;
@@ -2653,7 +2635,7 @@ var
   lNativeLabelNames: Boolean;
   lTree: IAccessibilityScanTree;
 begin
-  inherited Create(nil);
+  inherited CreateHook(whkManagerForm);
   if aForm = nil then
   begin
     raise EArgumentException.Create('Form must not be nil.');
@@ -2685,15 +2667,13 @@ begin
     fObservedRevision := fObservedScan.Revision;
     lTree := nil;
   end;
-  fOriginalWindowProc := aForm.WindowProc;
   HookChildProviderWindows;
   if aObservedScan = nil then
   begin
     ReconcileRuntimeHierarchy(False);
   end;
   RefreshRuntimeProperties(False);
-  fForm.FreeNotification(Self);
-  fForm.WindowProc := WindowProc;
+  AttachWindowProc(fForm);
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed form hook form=%s hwnd=%d childHooks=%d',
@@ -2714,10 +2694,6 @@ end;
 destructor TAccessibilityFormWindowHook.Destroy;
 begin
   Destroying;
-  if fRetained then
-  begin
-    gRetainedFormHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
-  end;
   ClearNativeLabelNames;
   FreeAndNil(fNativeLabelNames);
   Detach;
@@ -3071,13 +3047,8 @@ procedure TAccessibilityFormWindowHook.Detach;
 begin
   if fForm <> nil then
   begin
-    if SameWndMethod(fForm.WindowProc, WindowProc) then
-    begin
-      fForm.WindowProc := fOriginalWindowProc;
-    end;
-
     fObservedScan := nil;
-    fForm.RemoveFreeNotification(Self);
+    DetachWindowProc;
     fForm := nil;
   end;
 end;
@@ -3378,11 +3349,12 @@ begin
     // The provider disconnect can call out; the dispatch guard keeps a nested uninstall from freeing this hook here.
     Inc(fDispatchDepth);
     try
-      if SameWndMethod(fForm.WindowProc, WindowProc) then
+      if WindowProcIsActiveOnControl then
       begin
         fForm.WindowProc := fOriginalWindowProc;
       end;
 
+      fControl := nil;
       fForm := nil;
       fObservedScan := nil;
       // VCL destroys the HWND and its children before sending the form's component notification.
@@ -3405,32 +3377,15 @@ begin
   ClearNativeLabelNames;
   ReleaseChildHooks;
   fApi := nil;
-  if fForm = nil then
+  if (fForm <> nil) and not WindowProcIsActiveOnControl then
   begin
-    fPassive := fDispatchDepth > 0;
-    Exit(fPassive);
-  end;
-
-  if SameWndMethod(fForm.WindowProc, WindowProc) then
-  begin
-    Detach;
-    fPassive := fDispatchDepth > 0;
-    Result := fPassive;
-  end else begin
     fObservedScan := nil;
-    fPassive := True;
-    Result := True;
-    if gRetainedFormHooks = nil then
-    begin
-      gRetainedFormHooks := TList<TAccessibilityFormWindowHook>.Create;
-    end;
-
-    TAccessibilityDiagnostics.RecordManagerRetainedHookPassivation(0);
-    if not fRetained then
-    begin
-      gRetainedFormHooks.Add(Self);
-      fRetained := True;
-    end;
+  end;
+  Result := PassivateWindowProc;
+  if fControl = nil then
+  begin
+    fObservedScan := nil;
+    fForm := nil;
   end;
 end;
 
@@ -3456,23 +3411,8 @@ begin
 end;
 
 class procedure TAccessibilityFormWindowHook.ReleaseRetainedHooks;
-var
-  lHook: TAccessibilityFormWindowHook;
 begin
-  if gRetainedFormHooks = nil then
-  begin
-    Exit;
-  end;
-
-  while gRetainedFormHooks.Count > 0 do
-  begin
-    lHook := gRetainedFormHooks[Pred(gRetainedFormHooks.Count)];
-    gRetainedFormHooks.Delete(Pred(gRetainedFormHooks.Count));
-    lHook.fRetained := False;
-    // VCL destroys live windows after this unit finalizes. A retained
-    // predecessor stays callable until its control dies or its chain unwinds.
-    lHook.ReleaseIfUnchained;
-  end;
+  TAccessibilityWindowProcHook.ReleaseRetainedHooks([whkManagerForm]);
 end;
 
 function SameUiaRect(const aLeft: UiaRect; const aRight: UiaRect): Boolean;
@@ -4357,15 +4297,6 @@ begin
   end;
 end;
 
-procedure TAccessibilityFormWindowHook.ReleaseIfUnchained;
-begin
-  if (fDispatchDepth = 0) and fPassive and not (csDestroying in ComponentState) and
-    ((fForm = nil) or SameWndMethod(fForm.WindowProc, WindowProc)) then
-  begin
-    Free; //FI:W515 - Safe when the retired form hook is idle and detached or ready to restore its predecessor.
-  end;
-end;
-
 procedure TAccessibilityFormWindowHook.WindowProc(var aMessage: TMessage);
 begin
   try
@@ -4504,7 +4435,7 @@ var
   lProviderNode: IAccessibilityProviderNodeInternal;
   lProviderObject: TObject;
 begin
-  inherited Create(nil);
+  inherited CreateHook(whkManagerControl);
   if aControl = nil then
   begin
     raise EArgumentException.Create('Control must not be nil.');
@@ -4560,7 +4491,6 @@ begin
   fGridEditorLoadedCell := Point(-1, -1);
   fGridEditorReplacementCell := fGridEditorLoadedCell;
   fPreserveNativeWindowAccessibility := aPreserveNativeWindowAccessibility;
-  fOriginalWindowProc := aControl.WindowProc;
   InitializeGridCellTracking;
   InitializeListBoxItemTracking;
   if (fControl is TCustomListBox) and fControl.HandleAllocated then
@@ -4571,8 +4501,7 @@ begin
   begin
     AttachCheckListStateAnnotation(fControl.Handle);
   end;
-  fControl.FreeNotification(Self);
-  fControl.WindowProc := WindowProc;
+  AttachWindowProc(fControl);
   if Supports(fProvider, IAccessibilityListBoxSelectionTracker, fListBoxSelectionTracker) then
   begin
     fListBoxSelectionTracker.StartSelectionTracking;
@@ -4587,10 +4516,6 @@ end;
 destructor TAccessibilityControlWindowHook.Destroy;
 begin
   DetachCheckListStateAnnotation;
-  if fRetained then
-  begin
-    gRetainedControlHooks.Remove(Self); //PALOFF WARN44 membership is tracked by fRetained
-  end;
   Detach;
 
   inherited Destroy;
@@ -4603,13 +4528,7 @@ begin
   fHoverCache.Clear;
   if fControl <> nil then
   begin
-    if SameWndMethod(fControl.WindowProc, WindowProc) then
-    begin
-      fControl.WindowProc := fOriginalWindowProc;
-    end;
-
-    fControl.RemoveFreeNotification(Self);
-    fControl := nil;
+    DetachWindowProc;
     fFormHook := nil;
   end;
 end;
@@ -5016,32 +4935,11 @@ begin
   fProviderIsGrid := False;
   fProviderIsHostedGrid := False;
   fRootProvider := nil;
-  if fControl = nil then
-  begin
-    fPassive := fDispatchDepth > 0;
-    Exit(fPassive);
-  end;
-
-  if SameWndMethod(fControl.WindowProc, WindowProc) then
+  if (fControl <> nil) and WindowProcIsActiveOnControl then
   begin
     Detach;
-    fPassive := fDispatchDepth > 0;
-    Result := fPassive;
-  end else begin
-    fPassive := True;
-    Result := True;
-    if gRetainedControlHooks = nil then
-    begin
-      gRetainedControlHooks := TList<TAccessibilityControlWindowHook>.Create;
-    end;
-
-    TAccessibilityDiagnostics.RecordManagerRetainedHookPassivation(0);
-    if not fRetained then
-    begin
-      gRetainedControlHooks.Add(Self);
-      fRetained := True;
-    end;
   end;
+  Result := PassivateWindowProc;
 end;
 
 procedure TAccessibilityControlWindowHook.NotifyFocusHint;
@@ -5215,32 +5113,8 @@ begin
 end;
 
 class procedure TAccessibilityControlWindowHook.ReleaseRetainedHooks;
-var
-  lHook: TAccessibilityControlWindowHook;
 begin
-  if gRetainedControlHooks = nil then
-  begin
-    Exit;
-  end;
-
-  while gRetainedControlHooks.Count > 0 do
-  begin
-    lHook := gRetainedControlHooks[Pred(gRetainedControlHooks.Count)];
-    gRetainedControlHooks.Delete(Pred(gRetainedControlHooks.Count));
-    lHook.fRetained := False;
-    // VCL destroys live windows after this unit finalizes. A retained
-    // predecessor stays callable until its control dies or its chain unwinds.
-    lHook.ReleaseIfUnchained;
-  end;
-end;
-
-procedure TAccessibilityControlWindowHook.ReleaseIfUnchained;
-begin
-  if (fDispatchDepth = 0) and fPassive and
-    ((fControl = nil) or SameWndMethod(fControl.WindowProc, WindowProc)) then
-  begin
-    Free; //FI:W515 - Safe when the retired control hook is idle and detached or ready to restore its predecessor.
-  end;
+  TAccessibilityWindowProcHook.ReleaseRetainedHooks([whkManagerControl]);
 end;
 
 function IsWatchedControlMessage(aMsg: Cardinal): Boolean; inline;
@@ -8027,14 +7901,7 @@ begin
   begin
     FreeAndNil(gInstalledFormMarkers);
   end;
-  if (gRetainedControlHooks <> nil) and (gRetainedControlHooks.Count = 0) then
-  begin
-    FreeAndNil(gRetainedControlHooks);
-  end;
-  if (gRetainedFormHooks <> nil) and (gRetainedFormHooks.Count = 0) then
-  begin
-    FreeAndNil(gRetainedFormHooks);
-  end;
+  TAccessibilityWindowProcHook.ResetProcessCaches;
   if gManagerState = nil then
   begin
     Exit;
@@ -8120,11 +7987,29 @@ begin
   end;
 end;
 
+function GridDescriptionReadsSuppressedCallback: Boolean;
+begin
+  Result := TAccessibilityManagerInternals.GridDescriptionReadsSuppressed;
+end;
+
+procedure NotifyDrawGridDescriptionChangedCallback(aGrid: TWinControl);
+begin
+  TAccessibilityManagerInternals.NotifyDrawGridDescriptionChanged(aGrid);
+end;
+
+procedure NotifyGridHeadersChangedCallback(aGrid: TWinControl);
+begin
+  TAccessibilityManagerInternals.NotifyGridHeadersChanged(aGrid);
+end;
+
 initialization
   gManagerState := TAccessibilityManagerState.Create;
   TAccessibilityEditProtection.RegisterInplaceEditorLoadedText(GridEditorLoadedTextState);
+  TAccessibilityVclAdaptersInternals.SetGridManagerCallbacks(GridDescriptionReadsSuppressedCallback,
+    NotifyDrawGridDescriptionChangedCallback, NotifyGridHeadersChangedCallback);
 
 finalization
+  TAccessibilityVclAdaptersInternals.SetGridManagerCallbacks(nil, nil, nil);
   TAccessibilityEditProtection.RegisterInplaceEditorLoadedText(nil);
   gManagerFinalized := True;
   try
@@ -8134,8 +8019,6 @@ finalization
     ReleaseRetainedManagerWindowHooks;
     gDefaultVclRegistry := nil;
     FreeAndNil(gInstalledFormMarkers);
-    FreeAndNil(gRetainedControlHooks);
-    FreeAndNil(gRetainedFormHooks);
   end;
 
 end.

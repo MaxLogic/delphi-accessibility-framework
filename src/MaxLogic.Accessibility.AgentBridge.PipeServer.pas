@@ -56,6 +56,48 @@ resourcestring
 type
   TPipeReadResult = (rrDisconnected, rrRequest, rrTooLarge);
 
+  // Windows IO_STATUS_BLOCK and FILE_PIPE_LOCAL_INFORMATION layouts.
+  TPipeIoStatusBlock = record
+    fStatusOrPointer: NativeUInt;
+    fInformation: NativeUInt;
+  end;
+
+  TPipeLocalInformation = record
+    fNamedPipeType: ULONG;
+    fNamedPipeConfiguration: ULONG;
+    fMaximumInstances: ULONG;
+    fCurrentInstances: ULONG;
+    fInboundQuota: ULONG;
+    fReadDataAvailable: ULONG;
+    fOutboundQuota: ULONG;
+    fWriteQuotaAvailable: ULONG;
+    fNamedPipeState: ULONG;
+    fNamedPipeEnd: ULONG;
+  end;
+
+function NtQueryInformationFile(aFile: THandle; out aIoStatus: TPipeIoStatusBlock;
+  out aInformation: TPipeLocalInformation; aLength, aInformationClass: ULONG): LongInt; stdcall;
+  external 'ntdll.dll';
+
+function PipeClientConnected(aPipe: THandle): Boolean;
+const
+  cFilePipeLocalInformation = 24;
+  cFilePipeConnectedState = 3;
+var
+  lInformation: TPipeLocalInformation;
+  lIoStatus: TPipeIoStatusBlock;
+begin
+  if aPipe = 0 then
+  begin
+    Exit(True);
+  end;
+  // PeekNamedPipe can succeed in the closing state when unread bytes remain.
+  Result := (NtQueryInformationFile(aPipe, lIoStatus, lInformation, SizeOf(lInformation),
+    cFilePipeLocalInformation) = 0) and (lInformation.fNamedPipeState = cFilePipeConnectedState);
+end;
+
+type
+
   TPipeReadBuffer = record
     Bytes: array[0..8191] of Byte;
     Count: DWORD;
@@ -664,7 +706,8 @@ begin
         end;
       rrRequest:
         begin
-          lResponse := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(lRequest, fStopEvent.Handle, aPipe);
+          lResponse := TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(lRequest, fStopEvent.Handle, aPipe,
+            PipeClientConnected);
           if Terminated or (lResponse = '') or not WriteResponse(aPipe, lResponse) then
           begin
             Exit;

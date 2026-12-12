@@ -101,6 +101,8 @@ type
   end;
 
   TAccessibilityCheckListStateServer = class(TInterfacedObject, IAccPropServer)
+  private
+    fServices: IAccPropServicesHwnd;
   public
     function GetPropValue(var aIdString: Byte; aIdStringLen: LongWord; aPropertyId: TGUID;
       out aValue: OleVariant; out aHasProp: Integer): HResult; stdcall;
@@ -275,7 +277,6 @@ var
   lList: TCustomCheckListBox;
   lNativeState: OleVariant;
   lObjectId: DWORD;
-  lServices: IAccPropServicesHwnd;
   lState: TCheckBoxState;
   lStateBits: Integer;
   lStdAcc: IAccessible;
@@ -289,12 +290,15 @@ begin
     begin
       Exit;
     end;
-    if Failed(CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER,
-      IAccPropServicesHwnd, lServices)) or (lServices = nil) then
+    if fServices = nil then
     begin
-      Exit;
+      if Failed(CoCreateInstance(CLSID_AccPropServices, nil, CLSCTX_INPROC_SERVER,
+        IAccPropServicesHwnd, fServices)) or (fServices = nil) then
+      begin
+        Exit;
+      end;
     end;
-    if Failed(lServices.DecomposeHwndIdentityString(@aIdString, aIdStringLen, lHwnd, lObjectId, lChildId)) then
+    if Failed(fServices.DecomposeHwndIdentityString(@aIdString, aIdStringLen, lHwnd, lObjectId, lChildId)) then
     begin
       Exit;
     end;

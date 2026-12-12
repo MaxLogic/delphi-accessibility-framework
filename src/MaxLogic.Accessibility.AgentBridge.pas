@@ -41,13 +41,15 @@ type
   TAgentBridgeAdmissionElapsed = reference to function: Int64;
 {$ENDIF}
 
+  TAgentBridgePipeLivenessCheck = function(aPipe: THandle): Boolean;
+
   TAccessibilityAgentBridgeInternals = record
   public
     class function ExecuteTransportRequest(const aRequestJson: string): string; overload; static;
     class function TransportErrorResponse(const aErrorCode, aMessage: string): string; static;
     class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle: THandle): string; overload; static;
-    class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle, aPipe: THandle): string;
-      overload; static;
+    class function ExecuteTransportRequest(const aRequestJson: string; aStopHandle, aPipe: THandle;
+      aPipeConnected: TAgentBridgePipeLivenessCheck = nil): string; overload; static;
     class function SerializeProviderNode(const aProvider: IRawElementProviderSimple; aFullDetail: Boolean;
       aMaxDepth: Integer; aMaxChildren: Integer): string; static;
     class procedure ResetProcessState; static;
@@ -68,7 +70,7 @@ uses
   Vcl.Grids, Vcl.Menus, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Framework, MaxLogic.Accessibility.Manager,
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.VclAdapters;
+  MaxLogic.Accessibility.VclAdapters, MaxLogic.Accessibility.VclHelpers;
 
 type
   TAccessibilityAgentBridgeMapDetail = (abmdFull, abmdGeometry);
@@ -726,14 +728,6 @@ begin
   else
     Result := 'full';
   end;
-end;
-
-function ControlHasDirectCaption(aControl: TControl): Boolean;
-begin
-  Result := (aControl is TCustomForm) or (aControl is TCustomLabel) or (aControl is TStaticText) or
-    (aControl is TCustomButton) or (aControl is TCustomCheckBox) or (aControl is TRadioButton) or
-    (aControl is TCustomGroupBox) or (aControl is TCustomPanel) or (aControl is TTabSheet) or
-    (aControl is TSpeedButton) or (aControl is TToolButton);
 end;
 
 function ControlHasKnownEmptyCaption(aControl: TControl): Boolean;
@@ -6807,7 +6801,8 @@ type
 
   IAgentBridgeCaptureAdmission = interface
     ['{C99D17B7-44EB-40EF-A7C8-B30AA6FA3EC0}']
-    function Acquire(aStopHandle, aPipe: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    function Acquire(aStopHandle, aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck;
+      aWaitMs: DWORD): TAgentBridgeAdmissionResult;
     procedure Release;
   end;
 
@@ -6818,7 +6813,8 @@ type
   public
     constructor Create;
     destructor Destroy; override;
-    function Acquire(aStopHandle, aPipe: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+    function Acquire(aStopHandle, aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck;
+      aWaitMs: DWORD): TAgentBridgeAdmissionResult;
     procedure Release;
   end;
 
@@ -6841,6 +6837,7 @@ type
     fCaptureTicks: Int64;
     fCompleted: TEvent;
     fPipe: THandle;
+    fPipeConnected: TAgentBridgePipeLivenessCheck;
     fPrepared: TAgentBridgePreparedResponse;
     fRequest: TJSONObject;
     fState: Integer;
@@ -6850,7 +6847,7 @@ type
     function TryStart: Boolean;
     procedure ReleaseAdmission;
   public
-    constructor Create(var aRequest: TJSONObject; aPipe: THandle);
+    constructor Create(var aRequest: TJSONObject; aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck);
     destructor Destroy; override;
     function Admit(aStopHandle: THandle; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
     function CancelPending: Boolean;
@@ -6913,45 +6910,13 @@ begin
   end;
 end;
 
-type
-  // Windows IO_STATUS_BLOCK and FILE_PIPE_LOCAL_INFORMATION layouts.
-  TPipeIoStatusBlock = record
-    fStatusOrPointer: NativeUInt;
-    fInformation: NativeUInt;
-  end;
-
-  TPipeLocalInformation = record
-    fNamedPipeType: ULONG;
-    fNamedPipeConfiguration: ULONG;
-    fMaximumInstances: ULONG;
-    fCurrentInstances: ULONG;
-    fInboundQuota: ULONG;
-    fReadDataAvailable: ULONG;
-    fOutboundQuota: ULONG;
-    fWriteQuotaAvailable: ULONG;
-    fNamedPipeState: ULONG;
-    fNamedPipeEnd: ULONG;
-  end;
-
-function NtQueryInformationFile(aFile: THandle; out aIoStatus: TPipeIoStatusBlock;
-  out aInformation: TPipeLocalInformation; aLength, aInformationClass: ULONG): LongInt; stdcall;
-  external 'ntdll.dll';
-
-function PipeClientConnected(aPipe: THandle): Boolean;
-const
-  cFilePipeLocalInformation = 24;
-  cFilePipeConnectedState = 3;
-var
-  lInformation: TPipeLocalInformation;
-  lIoStatus: TPipeIoStatusBlock;
+function IsPipeClientConnected(aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck): Boolean;
 begin
-  if aPipe = 0 then
+  if (aPipe = 0) or not Assigned(aPipeConnected) then
   begin
     Exit(True);
   end;
-  // PeekNamedPipe can succeed in the closing state when unread bytes remain.
-  Result := (NtQueryInformationFile(aPipe, lIoStatus, lInformation, SizeOf(lInformation),
-    cFilePipeLocalInformation) = 0) and (lInformation.fNamedPipeState = cFilePipeConnectedState);
+  Result := aPipeConnected(aPipe);
 end;
 
 function AdmissionElapsedMilliseconds(const aStopwatch: TStopwatch): Int64;
@@ -6978,7 +6943,7 @@ begin
 end;
 
 function TAgentBridgeCaptureAdmission.Acquire(aStopHandle, aPipe: THandle;
-  aWaitMs: DWORD): TAgentBridgeAdmissionResult;
+  aPipeConnected: TAgentBridgePipeLivenessCheck; aWaitMs: DWORD): TAgentBridgeAdmissionResult;
 var
   lElapsedMs: Int64;
   lStopWait: DWORD;
@@ -7001,7 +6966,7 @@ var
         Exit;
       end;
     end;
-    Result := PipeClientConnected(aPipe);
+    Result := IsPipeClientConnected(aPipe, aPipeConnected);
   end;
 
 begin
@@ -7097,7 +7062,8 @@ begin
   end;
 end;
 
-constructor TAgentBridgeCapture.Create(var aRequest: TJSONObject; aPipe: THandle);
+constructor TAgentBridgeCapture.Create(var aRequest: TJSONObject; aPipe: THandle;
+  aPipeConnected: TAgentBridgePipeLivenessCheck);
 {$IFDEF DEBUG}
 var
   lEventClass: TAgentBridgeCompletionEventClass;
@@ -7116,6 +7082,7 @@ begin
 {$ENDIF}
   fState := Ord(abcsPending);
   fPipe := aPipe;
+  fPipeConnected := aPipeConnected;
   fRequest := aRequest;
   aRequest := nil;
 end;
@@ -7136,7 +7103,7 @@ var
   lAdmission: IAgentBridgeCaptureAdmission;
 begin
   lAdmission := CaptureAdmission;
-  Result := lAdmission.Acquire(aStopHandle, fPipe, aWaitMs);
+  Result := lAdmission.Acquire(aStopHandle, fPipe, fPipeConnected, aWaitMs);
   if Result = abarAdmitted then
   begin
     fAdmission := lAdmission;
@@ -7172,7 +7139,7 @@ begin
   // cancels, it may close or reuse the pipe without racing a queued callback.
   System.TMonitor.Enter(Self);
   try
-    Result := (fState = Ord(abcsPending)) and PipeClientConnected(fPipe);
+    Result := (fState = Ord(abcsPending)) and IsPipeClientConnected(fPipe, fPipeConnected);
     if Result then
     begin
       fState := Ord(abcsRunning);
@@ -7239,7 +7206,7 @@ begin
     begin
       Exit(lWait = WAIT_OBJECT_0 + 1);
     end;
-  until not PipeClientConnected(fPipe);
+  until not IsPipeClientConnected(fPipe, fPipeConnected);
   Result := False;
 end;
 
@@ -7277,8 +7244,9 @@ begin
   fPrepared := nil;
 end;
 
-function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle; out aDropped: Boolean;
-  out aCaptureTicks, aSynchronizedTicks: Int64; out aThreadId: Cardinal): TAgentBridgePreparedResponse;
+function SynchronizeBridgeCapture(var aRequest: TJSONObject; aStopHandle, aPipe: THandle;
+  aPipeConnected: TAgentBridgePipeLivenessCheck; out aDropped: Boolean; out aCaptureTicks, aSynchronizedTicks: Int64;
+  out aThreadId: Cardinal): TAgentBridgePreparedResponse;
 var
   lCapture: IAgentBridgeCapture;
   lFailureMessage: string;
@@ -7306,7 +7274,7 @@ begin
   end;
 
   // The queue and the pipe worker share ownership, including after a failed wait.
-  lCapture := TAgentBridgeCapture.Create(aRequest, aPipe);
+  lCapture := TAgentBridgeCapture.Create(aRequest, aPipe, aPipeConnected);
   case lCapture.Admit(aStopHandle, DWORD(lWaitMs)) of
     abarBusy:
       Exit(TAgentBridgeJsonPayload.Create(
@@ -7317,7 +7285,7 @@ begin
         Exit(nil);
       end;
   end;
-  if not PipeClientConnected(aPipe) then
+  if not IsPipeClientConnected(aPipe, aPipeConnected) then
   begin
     aDropped := True;
     Exit(nil);
@@ -7339,7 +7307,7 @@ begin
     lFailureMessage := lCapture.WaitForCompletion(aStopHandle);
     if lFailureMessage <> '' then
     begin
-      if not PipeClientConnected(aPipe) then
+      if not IsPipeClientConnected(aPipe, aPipeConnected) then
       begin
         aDropped := True;
         Exit(nil);
@@ -7358,7 +7326,7 @@ begin
 end;
 
 function ExecuteBridgeRequest(const aRequestJson: string; aMarshalToMainThread: Boolean;
-  aStopHandle, aPipe: THandle): string;
+  aStopHandle, aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck = nil): string;
 var
   lDropped: Boolean;
   lParseFailure: TJSONObject;
@@ -7383,7 +7351,7 @@ begin
       lTicks[btpSynchronized] := 0;
     end else if aMarshalToMainThread and (GetCurrentThreadId <> MainThreadID) then
     begin
-      lPrepared := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, lDropped, lTicks[btpCapture],
+      lPrepared := SynchronizeBridgeCapture(lRequest, aStopHandle, aPipe, aPipeConnected, lDropped, lTicks[btpCapture],
         lTicks[btpSynchronized], lThreadIds[btpCapture]);
       if lDropped then
       begin
@@ -7429,9 +7397,9 @@ begin
 end;
 
 class function TAccessibilityAgentBridgeInternals.ExecuteTransportRequest(const aRequestJson: string;
-  aStopHandle, aPipe: THandle): string;
+  aStopHandle, aPipe: THandle; aPipeConnected: TAgentBridgePipeLivenessCheck): string;
 begin
-  Result := ExecuteBridgeRequest(aRequestJson, True, aStopHandle, aPipe);
+  Result := ExecuteBridgeRequest(aRequestJson, True, aStopHandle, aPipe, aPipeConnected);
 end;
 
 class function TAccessibilityAgentBridge.MutationEnabled: Boolean;

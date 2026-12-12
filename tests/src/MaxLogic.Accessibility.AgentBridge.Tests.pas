@@ -2505,10 +2505,10 @@ end;
 
 procedure TAccessibilityAgentBridgeTests.ProviderMapReturnsInProcessProviderTreeWithVirtualChildren;
 var
+  lCellNode: TJSONObject;
   lForm: TForm;
-  lItemNode: TJSONObject;
-  lListBox: TListBox;
-  lListBoxNode: TJSONObject;
+  lGrid: TStringGrid;
+  lGridNode: TJSONObject;
   lMap: TJSONObject;
   lMetrics: TAccessibilityProviderHotspotMetrics;
 begin
@@ -2518,16 +2518,19 @@ begin
     lForm.Caption := 'Provider Tree Test';
     lForm.SetBounds(200, 150, 420, 260);
 
-    lListBox := TListBox.Create(lForm);
-    lListBox.Name := 'OrdersListBox';
-    lListBox.Parent := lForm;
-    lListBox.Items.Add('Queued order');
-    lListBox.Items.Add('Audit warning');
-    lListBox.ItemIndex := 1;
-    lListBox.SetBounds(20, 20, 220, 96);
+    lGrid := TStringGrid.Create(lForm);
+    lGrid.Name := 'OrdersGrid';
+    lGrid.Parent := lForm;
+    lGrid.ColCount := 2;
+    lGrid.RowCount := 2;
+    lGrid.FixedCols := 0;
+    lGrid.FixedRows := 0;
+    lGrid.Cells[0, 0] := 'Queued order';
+    lGrid.Cells[1, 0] := 'Audit warning';
+    lGrid.SetBounds(20, 20, 220, 96);
 
     lForm.HandleNeeded;
-    lListBox.HandleNeeded;
+    lGrid.HandleNeeded;
 
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
@@ -2538,15 +2541,15 @@ begin
         Assert.AreEqual('provider.map', JsonText(lMap, 'cmd'));
         Assert.AreEqual('maxlogic-provider', JsonText(lMap, 'source'));
         Assert.AreEqual('full', JsonText(lMap, 'detail'));
-        Assert.IsTrue(JsonInt(lMap, 'nodeCount') >= 4, 'Provider map should include virtual listbox items.');
+        Assert.IsTrue(JsonInt(lMap, 'nodeCount') >= 4, 'Provider map should include virtual grid cells.');
 
-        lListBoxNode := RequireProviderNodeByVclName(lMap, 'OrdersListBox');
-        Assert.AreEqual(UIA_ListControlTypeId, JsonInt(lListBoxNode, 'uiaControlTypeId'));
-        Assert.AreEqual('List', JsonText(lListBoxNode, 'uiaControlType'));
-        Assert.AreEqual(2, JsonInt(lListBoxNode, 'childCount'));
+        lGridNode := RequireProviderNodeByVclName(lMap, 'OrdersGrid');
+        Assert.AreEqual(UIA_DataGridControlTypeId, JsonInt(lGridNode, 'uiaControlTypeId'));
+        Assert.AreEqual('DataGrid', JsonText(lGridNode, 'uiaControlType'));
+        Assert.IsTrue(JsonInt(lGridNode, 'childCount') >= 2);
 
-        lItemNode := RequireProviderNodeByName(lMap, 'Audit warning');
-        Assert.AreEqual(UIA_ListItemControlTypeId, JsonInt(lItemNode, 'uiaControlTypeId'));
+        lCellNode := RequireProviderNodeByName(lMap, 'Audit warning');
+        Assert.AreEqual(UIA_DataItemControlTypeId, JsonInt(lCellNode, 'uiaControlTypeId'));
       finally
         lMap.Free;
       end;
@@ -2556,8 +2559,8 @@ begin
         'provider.map should use in-process direct child access, not TreeWalker-style Navigate traversal.');
       Assert.AreEqual(0, lMetrics.ProviderGetBoundingRectangleCount,
         'provider.map should use provider direct geometry access, not UIA bounding rectangle callbacks.');
-      Assert.AreEqual(0, lMetrics.ProviderGetPropertyValueCount,
-        'provider.map should not fall back to public UIA property callbacks after direct-access providers answer.');
+      Assert.AreEqual(4, lMetrics.ProviderGetPropertyValueCount,
+        'provider.map should only call public UIA GetPropertyValue for on-demand grid cell names.');
     finally
       TAccessibilityDiagnostics.DisableProviderHotspotMetrics;
     end;

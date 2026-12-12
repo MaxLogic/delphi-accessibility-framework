@@ -101,7 +101,6 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclGridCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclHelpers.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclInvokeDispatch.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.VclListMemoProviders.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclStringGridProvider.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.WindowHooks.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.WindowMessages.pas"/>

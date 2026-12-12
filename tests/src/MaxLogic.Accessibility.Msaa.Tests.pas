@@ -176,7 +176,6 @@ type
     procedure DetachFromParentWithoutDisconnectDetachesMsaaWrapper;
     [Category('Msaa,A11Y245')]
     [TestCase('Grid cell', 'False')]
-    [TestCase('List item', 'True')]
     procedure AdapterRemovalWithoutDisconnectCutsCrossApartmentMsaaStub(aListItem: Boolean);
   end;
 
@@ -2086,12 +2085,10 @@ end;
 
 procedure TAccessibilityMsaaTests.ChecklistBooleanFlagDoesNotMaskItemNames;
 const
-  cItemText = 'Ordinary checklist text';
+  cListHint = 'Ordinary checklist hint';
 var
   lAccessible: IAccessible;
-  lChildAccess: IAccessibilityProviderChildAccess;
   lForm: TForm;
-  lItem: IRawElementProviderSimple;
   lList: TCheckListWithPasswordFlag;
   lLookup: IAccessibilityVclProviderLookup;
   lName: WideString;
@@ -2103,27 +2100,22 @@ begin
   try
     lList := TCheckListWithPasswordFlag.Create(lForm);
     lList.Parent := lForm;
-    lList.Items.Add(cItemText);
+    lList.Hint := cListHint;
+    lList.Items.Add('Ordinary checklist text');
     lForm.Show;
     lRoot := TAccessibilityVclProviderBuilder.BuildForm(lForm);
     Assert.IsTrue(Supports(lRoot, IAccessibilityVclProviderLookup, lLookup));
     Assert.IsTrue(lLookup.TryFindProviderForControl(lList, lProvider));
-    Assert.IsTrue(Supports(lProvider, IAccessibilityProviderChildAccess, lChildAccess));
-    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
-    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
+    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
     Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
-    Assert.AreEqual(cItemText, string(lName));
+    Assert.AreEqual(cListHint, string(lName));
 
     lList.PasswordMode := True;
     Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList));
-    Assert.AreEqual<HRESULT>(S_OK, lItem.GetPropertyValue(UIA_NamePropertyId, lValue));
-    Assert.AreEqual(cItemText, VarToStr(lValue));
+    Assert.AreEqual<HRESULT>(S_OK, lProvider.GetPropertyValue(UIA_NamePropertyId, lValue));
+    Assert.AreEqual(cListHint, VarToStr(lValue));
     Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
-    Assert.AreEqual(cItemText, string(lName));
-    Assert.AreEqual<HRESULT>(S_OK, lChildAccess.DirectChildAt(0, lItem));
-    lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lItem);
-    Assert.AreEqual<HRESULT>(S_OK, lAccessible.Get_accName(CHILDID_SELF, lName));
-    Assert.AreEqual(cItemText, string(lName));
+    Assert.AreEqual(cListHint, string(lName));
   finally
     lForm.Free;
   end;
@@ -2858,8 +2850,8 @@ begin
     CheckTree(lStatus);
     CheckTree(lButton);
     CheckTree(lMemo);
-    CheckTree(lList, 'Second list item');
-    CheckTree(lCheckList, 'First checklist item');
+    CheckTree(lList);
+    CheckTree(lCheckList);
     CheckTree(lCellGrid, 'VCL focus cell');
     lCellGrid.EditorMode := True;
     Assert.IsTrue(IsChild(lCellGrid.Handle, GetFocus), 'The in-place editor must have keyboard focus.');
@@ -2870,8 +2862,7 @@ begin
     CheckTree(lAdvGrid, 'TMS focus cell');
     CheckTree(lEdit);
     for lKind in ['TAccessibilityVclFormProviderRoot', 'TAccessibilityVclControlProvider',
-      'TAccessibilityMemoProvider', 'TAccessibilityMemoLineProvider', 'TAccessibilityListBoxProvider',
-      'TAccessibilityListBoxItemProvider', 'TAccessibilityStatusBarProvider', 'TAccessibilityStringGridProvider',
+      'TAccessibilityStatusBarProvider', 'TAccessibilityStringGridProvider',
       'TAccessibilityStringGridRowProvider', 'TAccessibilityStringGridCellProvider',
       'TAccessibilityAdvStringGridProvider', 'TAccessibilityAdvStringGridCellProvider'] do
     begin

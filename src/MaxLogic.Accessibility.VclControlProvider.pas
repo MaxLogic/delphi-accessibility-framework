@@ -14,17 +14,6 @@ type
     function Control: TControl;
   end;
 
-  IAccessibilityListBoxSelectionTracker = interface
-    ['{2CDB3FE4-6203-47BC-ADDD-0E99641AC47D}']
-    procedure SelectionMayHaveChanged;
-    procedure StartSelectionTracking;
-  end;
-
-  IAccessibilityCheckListStatePublisher = interface
-    ['{9BD451E9-9DCD-494D-9484-A355020128CC}']
-    procedure PublishCheckStateChange(aIndex: Integer; aOldState, aNewState: ToggleState);
-  end;
-
   THitTestCandidates = record
     TabHeader: IRawElementProviderFragment;
     VisibleControl: IRawElementProviderFragment;
@@ -110,6 +99,9 @@ function TryProviderDirectChildCount(const aFragment: IRawElementProviderFragmen
 procedure FindHitTestCandidatesFromPoint(const aFragment: IRawElementProviderFragment; aX: Double; aY: Double;
   const aScreenPoint: TPoint; var aCandidates: THitTestCandidates);
 procedure ResetVclAdapterRttiPropertyCache;
+function CreateStatusBarProvider(aStatusBar: TCustomStatusBar; const aRuntimeId: array of Integer;
+  const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+function StatusBarAccessibleText(aStatusBar: TCustomStatusBar): string;
 
 implementation
 
@@ -126,6 +118,21 @@ type
   TAccessibilityVclControlAccess = class(TControl);
   TAccessibilityVclLabelAccess = class(TCustomLabel);
   TAccessibilityVclStaticTextAccess = class(TCustomStaticText);
+
+  TAccessibilityStatusBarProvider = class(TAccessibilityVclOwnedProvider, IAccessibilityVclControlProviderInfo)
+  private
+    fHelpText: string;
+    fLiveHelpText: Boolean;
+    fStatusBar: TCustomStatusBar;
+  protected
+    function DoGetBoundingRectangle(out aValue: UiaRect): Boolean; override;
+    function DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant): Boolean; override;
+    procedure PrepareForOwnerDisconnect; override;
+  public
+    constructor Create(aStatusBar: TCustomStatusBar; const aRuntimeId: array of Integer; const aHelpText: string;
+      const aApi: IAccessibilityUiaApi);
+    function Control: TControl;
+  end;
   TAccessibilityVclWinControlAccess = class(TWinControl);
 
   TVclAdapterRttiPropertyCache = class
@@ -1653,6 +1660,117 @@ begin
   begin
     UpdateScannerName(aName);
   end;
+end;
+
+function StatusBarAccessibleText(aStatusBar: TCustomStatusBar): string;
+var
+  i: Integer;
+  lPanelText: string;
+begin
+  Result := '';
+  if aStatusBar = nil then
+  begin
+    Exit;
+  end;
+
+  if aStatusBar.SimplePanel or (aStatusBar.Panels.Count = 0) then
+  begin
+    Exit(TAccessibilityText.Clean(aStatusBar.SimpleText));
+  end;
+
+  for i := 0 to Pred(aStatusBar.Panels.Count) do
+  begin
+    lPanelText := TAccessibilityText.Clean(aStatusBar.Panels[i].Text);
+    if lPanelText <> '' then
+    begin
+      if Result <> '' then
+      begin
+        Result := Result + ' ';
+      end;
+      Result := Result + lPanelText;
+    end;
+  end;
+end;
+
+constructor TAccessibilityStatusBarProvider.Create(aStatusBar: TCustomStatusBar; const aRuntimeId: array of Integer;
+  const aHelpText: string; const aApi: IAccessibilityUiaApi);
+begin
+  inherited CreateNode(aRuntimeId, TAccessibilityScanner.AllocatedControlHandle(aStatusBar), aApi, aStatusBar);
+  NativeWindowOwner := aStatusBar;
+  SetPublishNativeWindowHandle(True);
+  fStatusBar := aStatusBar;
+  fHelpText := aHelpText;
+  fLiveHelpText := SameText(fHelpText, TAccessibilityTextExtractor.Extract(aStatusBar).HelpText);
+end;
+
+function TAccessibilityStatusBarProvider.Control: TControl;
+begin
+  Result := fStatusBar;
+end;
+
+function TAccessibilityStatusBarProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;
+var
+  lPoint: TPoint;
+begin
+  aValue := Default(UiaRect);
+  Result := False;
+  if IsDisconnected or (fStatusBar = nil) or not fStatusBar.HandleAllocated or
+    not ControlIsInActiveVisibleTree(fStatusBar) then
+  begin
+    Exit;
+  end;
+
+  lPoint := fStatusBar.ClientToScreen(Point(0, 0));
+  aValue.Left := lPoint.X;
+  aValue.Top := lPoint.Y;
+  aValue.Width := fStatusBar.Width;
+  aValue.Height := fStatusBar.Height;
+  Result := True;
+end;
+
+function TAccessibilityStatusBarProvider.DoGetPropertyValue(aPropertyId: PROPERTYID; out aValue: OleVariant):
+  Boolean;
+const
+  cStatusBarControlTypeId = 50017;
+begin
+  Result := True;
+  case aPropertyId of
+    UIA_NamePropertyId:
+      aValue := StatusBarAccessibleText(fStatusBar);
+    UIA_ControlTypePropertyId:
+      aValue := cStatusBarControlTypeId;
+    UIA_ClassNamePropertyId:
+      aValue := fStatusBar.ClassName;
+    UIA_HelpTextPropertyId:
+      if fLiveHelpText then
+      begin
+        aValue := TAccessibilityTextExtractor.Extract(fStatusBar).HelpText;
+      end else begin
+        aValue := fHelpText;
+      end;
+    UIA_IsEnabledPropertyId:
+      aValue := (fStatusBar <> nil) and fStatusBar.Enabled;
+    UIA_IsKeyboardFocusablePropertyId,
+    UIA_HasKeyboardFocusPropertyId:
+      aValue := False;
+    UIA_IsOffscreenPropertyId:
+      aValue := (fStatusBar = nil) or not ControlIsInActiveVisibleTree(fStatusBar);
+  else
+    Result := inherited DoGetPropertyValue(aPropertyId, aValue);
+  end;
+end;
+
+procedure TAccessibilityStatusBarProvider.PrepareForOwnerDisconnect;
+begin
+  DetachReparentedChildren(fStatusBar);
+  inherited PrepareForOwnerDisconnect;
+end;
+
+function CreateStatusBarProvider(aStatusBar: TCustomStatusBar; const aRuntimeId: array of Integer;
+  const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
+begin
+  Result := TAccessibilityStatusBarProvider.Create(aStatusBar, aRuntimeId, aHelpText, aApi) as
+    IAccessibilityProviderNode;
 end;
 
 initialization

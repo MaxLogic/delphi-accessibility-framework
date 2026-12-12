@@ -29,11 +29,6 @@ type
     function ReconcileProviderHierarchy(const aTree: IAccessibilityScanTree): Boolean;
   end;
 
-  IAccessibilityListBoxSelectionTracker =
-    MaxLogic.Accessibility.VclControlProvider.IAccessibilityListBoxSelectionTracker;
-  IAccessibilityCheckListStatePublisher =
-    MaxLogic.Accessibility.VclControlProvider.IAccessibilityCheckListStatePublisher;
-
   TAccessibilityGridCellDescription = MaxLogic.Accessibility.VclGridCore.TAccessibilityGridCellDescription;
   IAccessibilityGridCellText = MaxLogic.Accessibility.VclGridCore.IAccessibilityGridCellText;
   TAccessibilityGridCellProvider = MaxLogic.Accessibility.VclGridCore.TAccessibilityGridCellProvider;
@@ -106,8 +101,7 @@ uses
   Winapi.CommCtrl, Winapi.Messages,
   Vcl.Buttons, Vcl.CheckLst, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.StdCtrls,
   MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Hints, MaxLogic.Accessibility.Text,
-  MaxLogic.Accessibility.VclHelpers, MaxLogic.Accessibility.VclListMemoProviders,
-  MaxLogic.Accessibility.VclStringGridProvider;
+  MaxLogic.Accessibility.VclHelpers, MaxLogic.Accessibility.VclStringGridProvider;
 
 type
   TAccessibilityVclControlAccess = class(TControl);
@@ -136,18 +130,14 @@ type
       const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
-  TMemoAdapter = class(TInterfacedObject, IAccessibilityControlAdapter, IAccessibilityVclProviderAdapter)
+  TMemoAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
   public
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
-    function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
-      const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
-  TListBoxAdapter = class(TInterfacedObject, IAccessibilityControlAdapter, IAccessibilityVclProviderAdapter)
+  TListBoxAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
   public
     function CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo): TAccessibilityControlInfo;
-    function CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string; const aHelpText: string;
-      const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
   end;
 
   TStatusBarAdapter = class(TInterfacedObject, IAccessibilityControlAdapter, IAccessibilityVclProviderAdapter)
@@ -472,12 +462,6 @@ begin
   end;
 end;
 
-function TMemoAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
-  const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
-begin
-  Result := CreateMemoProvider(aControl as TCustomMemo, aRuntimeId, aName, aHelpText, aApi);
-end;
-
 function TListBoxAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):
   TAccessibilityControlInfo;
 begin
@@ -488,12 +472,6 @@ begin
   end else begin
     Result := TAccessibilityControlInfo.Omit;
   end;
-end;
-
-function TListBoxAdapter.CreateProvider(aControl: TControl; aRuntimeId: Integer; const aName: string;
-  const aHelpText: string; const aApi: IAccessibilityUiaApi): IAccessibilityProviderNode;
-begin
-  Result := CreateListBoxProvider(aControl as TCustomListBox, aRuntimeId, aName, aHelpText, aApi);
 end;
 
 function TStatusBarAdapter.CreateInfo(aControl: TControl; const aFallback: TAccessibilityTextInfo):

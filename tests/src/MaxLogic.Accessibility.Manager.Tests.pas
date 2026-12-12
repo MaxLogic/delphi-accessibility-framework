@@ -1244,8 +1244,6 @@ type
     [Test]
     procedure FormInstallLeavesListBoxArrowKeySpeechToNativeWindow;
     [Test]
-    procedure FormInstallTracksListBoxSelectionOncePerMutation;
-    [Test]
     procedure FormInstallDoesNotRaiseGridMsaaFocusWinEventWhenUnfocused;
     [Test]
     procedure FormInstallRaisesGridCellFocusEventAfterAdvStringGridCellChangeMessage;
@@ -2137,24 +2135,6 @@ type
     procedure WndProc(var aMessage: TMessage); override;
   public
     property GetObjectCalls: Integer read fGetObjectCalls;
-  end;
-
-  TSelectionReadProbeListBox = class(TListBox)
-  private
-    fBulkSelectionMessageCount: Integer;
-  protected
-    procedure WndProc(var aMessage: TMessage); override;
-  public
-    procedure ResetBulkSelectionMessageCount;
-    property BulkSelectionMessageCount: Integer read fBulkSelectionMessageCount;
-  end;
-
-  TManagerListBoxFixture = record
-    fApi: IManagerTestUiaApi;
-    fCurrent: IRawElementProviderFragment;
-    fForm: TForm;
-    fListBox: TSelectionReadProbeListBox;
-    fListBoxFragment: IRawElementProviderFragment;
   end;
 
   TAdditionalPanelAdapter = class(TInterfacedObject, IAccessibilityControlAdapter)
@@ -3301,20 +3281,6 @@ begin
     Exit;
   end;
 
-  inherited WndProc(aMessage);
-end;
-
-procedure TSelectionReadProbeListBox.ResetBulkSelectionMessageCount;
-begin
-  fBulkSelectionMessageCount := 0;
-end;
-
-procedure TSelectionReadProbeListBox.WndProc(var aMessage: TMessage);
-begin
-  if (aMessage.Msg = LB_GETSELCOUNT) or (aMessage.Msg = LB_GETSELITEMS) then
-  begin
-    Inc(fBulkSelectionMessageCount);
-  end;
   inherited WndProc(aMessage);
 end;
 
@@ -5059,128 +5025,6 @@ begin
   end;
 
   Result := LPARAM(lValue); //PALOFF STWA6 explicit LPARAM conversion
-end;
-
-function PointFromMessageResult(aValue: LRESULT): TPoint;
-var
-  lRawValue: Int64;
-  lSignedValue: Int64;
-  lX: Integer;
-  lY: Integer;
-begin
-  lSignedValue := Int64(aValue); //PALOFF WARN63 explicit LPARAM sign normalization
-  lRawValue := lSignedValue and $00000000FFFFFFFF;
-  lX := Integer(lRawValue and $FFFF); //PALOFF explicit reviewed low-word extraction
-  if lX > High(Smallint) then
-  begin
-    Dec(lX, $10000);
-  end;
-
-  lY := Integer((lRawValue shr 16) and $FFFF); //PALOFF explicit reviewed high-word extraction
-  if lY > High(Smallint) then
-  begin
-    Dec(lY, $10000);
-  end;
-
-  Result := Point(lX, lY);
-end;
-
-procedure PopulateManagerListBox(aListBox: TSelectionReadProbeListBox; aSelectedCount: Integer);
-const
-  cItemCount = 600;
-var
-  i: Integer;
-begin
-  for i := 0 to Pred(cItemCount) do
-  begin
-    aListBox.Items.Add(Format('Client %.4d', [i]));
-  end;
-  for i := 0 to Pred(aSelectedCount) do
-  begin
-    aListBox.Selected[i] := True;
-  end;
-end;
-
-procedure PrimeManagerListBoxSelection(const aListBoxFragment: IRawElementProviderFragment);
-var
-  lPattern: IUnknown;
-  lSafeArray: PSafeArray;
-  lSelection: ISelectionProvider;
-begin
-  lPattern := ProviderPattern(aListBoxFragment, UIA_SelectionPatternId);
-  Assert.IsTrue(Supports(lPattern, ISelectionProvider, lSelection));
-  lSafeArray := nil;
-  Assert.AreEqual(S_OK, lSelection.GetSelection(lSafeArray));
-  Assert.IsNotNull(lSafeArray);
-  SafeArrayDestroy(lSafeArray);
-end;
-
-function CreateManagerListBoxFixture(aSelectedCount: Integer): TManagerListBoxFixture;
-var
-  lMessage: TMessage;
-  lRoot: IRawElementProviderFragment;
-begin
-  Result := Default(TManagerListBoxFixture);
-  ResetManager;
-  Result.fApi := TManagerTestUiaApi.Create;
-  TAccessibilityManagerInternals.SetUiaApi(Result.fApi);
-  Result.fForm := TForm.Create(nil);
-  try
-    Result.fListBox := TSelectionReadProbeListBox.Create(Result.fForm);
-    Result.fListBox.Parent := Result.fForm;
-    Result.fListBox.MultiSelect := True;
-    Result.fListBox.SetBounds(16, 16, 280, 140);
-    Result.fForm.HandleNeeded;
-    Result.fListBox.HandleNeeded;
-    PopulateManagerListBox(Result.fListBox, aSelectedCount);
-    Result.fListBox.ItemIndex := 0;
-
-    TAccessibilityManager.Install(Result.fForm);
-    lMessage := Default(TMessage);
-    lMessage.Msg := WM_GETOBJECT;
-    lMessage.WParam := 7;
-    lMessage.LParam := UiaRootObjectId;
-    Result.fForm.WindowProc(lMessage);
-    Assert.IsNotNull(Result.fApi.ReturnedProvider);
-    lRoot := FragmentFromSimple(Result.fApi.ReturnedProvider);
-    Result.fListBoxFragment := FirstChildFragment(lRoot);
-    PrimeManagerListBoxSelection(Result.fListBoxFragment);
-    Result.fCurrent := FirstChildFragment(Result.fListBoxFragment);
-  except
-    Result.fForm.Free;
-    Result.fForm := nil;
-    ResetManager;
-    raise;
-  end;
-end;
-
-procedure NavigateManagerListBox(var aFixture: TManagerListBoxFixture; aCount: Integer;
-  const aContext: string);
-var
-  i: Integer;
-  lNext: IRawElementProviderFragment;
-begin
-  for i := 1 to aCount do
-  begin
-    lNext := NavigateFragment(aFixture.fCurrent, NavigateDirection_NextSibling);
-    Assert.IsNotNull(lNext, Format('%s traversal failed at step %d.', [aContext, i]));
-    aFixture.fCurrent := lNext;
-  end;
-end;
-
-procedure AssertManagerListBoxReconcilesOnce(var aFixture: TManagerListBoxFixture;
-  const aContext: string);
-begin
-  aFixture.fListBox.ResetBulkSelectionMessageCount;
-  NavigateManagerListBox(aFixture, 1, aContext + ' reconciliation');
-  Assert.IsTrue((aFixture.fListBox.BulkSelectionMessageCount > 0) and
-    (aFixture.fListBox.BulkSelectionMessageCount <= 2),
-    Format('%s must trigger exactly one bulk refresh.', [aContext]));
-
-  aFixture.fListBox.ResetBulkSelectionMessageCount;
-  NavigateManagerListBox(aFixture, 10, aContext + ' stable follow-up');
-  Assert.AreEqual(0, aFixture.fListBox.BulkSelectionMessageCount,
-    Format('%s must leave stable traversal clean.', [aContext]));
 end;
 
 procedure AssertManagerGridCellName(const aApi: IManagerTestUiaApi; aForm: TCustomForm;
@@ -20007,26 +19851,19 @@ end;
 procedure TAccessibilityManagerTests.FormInstallRaisesMemoListBoxAndStatusBarHoverNotifications;
 var
   lApi: IManagerTestUiaApi;
-  lCharIndex: LRESULT;
   lForm: TForm;
-  lHit: IRawElementProviderFragment;
-  lItemRect: TRect;
-  lLinePoint: TPoint;
-  lListBox: TListBox;
+  lLookup: IAccessibilityVclProviderLookup;
   lMemo: TMemo;
+  lMemoProvider: IRawElementProviderSimple;
   lMetrics: TAccessibilityProviderHotspotMetrics;
   lMouseParam: LPARAM;
-  lPoint: TPoint;
   lPattern: IUnknown;
   lProviderName: string;
   lReadOnly: BOOL;
   lRootProvider: IRawElementProviderSimple;
-  lLookup: IAccessibilityVclProviderLookup;
-  lMemoProvider: IRawElementProviderSimple;
-  lMemoRoot: IRawElementProviderFragmentRoot;
+  lStatusBar: TStatusBar;
   lValue: WideString;
   lValueProvider: IValueProvider;
-  lStatusBar: TStatusBar;
 begin
   ResetManager;
   lApi := TManagerTestUiaApi.Create;
@@ -20044,14 +19881,6 @@ begin
     lMemo.Lines.Text := 'First memo line' + sLineBreak + 'Second memo line';
     lMemo.HandleNeeded;
 
-    lListBox := TListBox.Create(lForm);
-    lListBox.Parent := lForm;
-    lListBox.SetBounds(250, 12, 160, 80);
-    lListBox.Items.Add('Queued order');
-    lListBox.Items.Add('Audit warning');
-    lListBox.Items.Add('Completed action');
-    lListBox.HandleNeeded;
-
     lStatusBar := TStatusBar.Create(lForm);
     lStatusBar.Parent := lForm;
     lStatusBar.SimplePanel := True;
@@ -20063,38 +19892,14 @@ begin
     TAccessibilityDiagnostics.EnableProviderHotspotMetrics;
     TAccessibilityDiagnostics.ResetProviderHotspotMetrics;
 
-    lCharIndex := lMemo.Perform(EM_LINEINDEX, 1, 0);
-    lLinePoint := PointFromMessageResult(lMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
-    lPoint := lMemo.ClientToScreen(lLinePoint + Point(4, 2));
     Assert.IsTrue(TAccessibilityManagerInternals.TryGetInstalledFormProvider(lForm, lRootProvider));
     Assert.IsTrue(Supports(lRootProvider, IAccessibilityVclProviderLookup, lLookup));
     Assert.IsTrue(lLookup.TryFindProviderForControl(lMemo, lMemoProvider));
-    Assert.IsTrue(Supports(lMemoProvider, IRawElementProviderFragmentRoot, lMemoRoot));
-    Assert.AreEqual<HRESULT>(S_OK, lMemoRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit));
-    Assert.IsTrue(lHit <> nil);
-    Assert.AreEqual('Second memo line', ProviderStringProperty(lHit, UIA_NamePropertyId));
-    Assert.AreEqual('TMemoLine', ProviderStringProperty(lHit, UIA_ClassNamePropertyId));
     Assert.AreEqual<LRESULT>(0, SendMessage(lMemo.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)));
-
-    lMouseParam := PointToMouseLParam(lLinePoint + Point(4, 2));
-    lMemo.Perform(WM_MOUSEMOVE, 0, lMouseParam);
-    Assert.IsTrue(lApi.NotificationCalls = 1, 'Memo hover notification count mismatch.');
-    Assert.AreEqual('Second memo line', lApi.LastNotificationText);
-    lProviderName := ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider), UIA_NamePropertyId);
-    Assert.AreEqual('Second memo line', lProviderName);
-
-    lItemRect := lListBox.ItemRect(2);
-    lPoint := lItemRect.CenterPoint;
-    lMouseParam := PointToLParam(lPoint);
-    lListBox.Perform(WM_MOUSEMOVE, 0, lMouseParam);
-    Assert.IsTrue(lApi.NotificationCalls = 2, 'Listbox hover notification count mismatch.');
-    Assert.AreEqual('Completed action', lApi.LastNotificationText);
-    lProviderName := ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider), UIA_NamePropertyId);
-    Assert.AreEqual('Completed action', lProviderName);
 
     lMouseParam := PointToLParam(Point(8, 8));
     lStatusBar.Perform(WM_MOUSEMOVE, 0, lMouseParam);
-    Assert.IsTrue(lApi.NotificationCalls = 3, 'Statusbar hover notification count mismatch.');
+    Assert.IsTrue(lApi.NotificationCalls = 1, 'Statusbar hover notification count mismatch.');
     Assert.AreEqual('Ready. High severity checks: 4', lApi.LastNotificationText);
     lProviderName := ProviderStringProperty(FragmentFromSimple(lApi.LastNotificationProvider), UIA_NamePropertyId);
     Assert.AreEqual('Ready. High severity checks: 4', lProviderName);
@@ -22442,42 +22247,6 @@ begin
   finally
     TAccessibilityDiagnostics.DisableListBoxFocusMetrics;
     lForm.Free;
-    ResetManager;
-  end;
-end;
-
-procedure TAccessibilityManagerTests.FormInstallTracksListBoxSelectionOncePerMutation;
-const
-  cNavigationCount = 100;
-  cSelectedCount = 300;
-var
-  lFixture: TManagerListBoxFixture;
-  lPattern: IUnknown;
-  lSelectionItem: ISelectionItemProvider;
-begin
-  lFixture := CreateManagerListBoxFixture(cSelectedCount);
-  try
-    lFixture.fListBox.ResetBulkSelectionMessageCount;
-    NavigateManagerListBox(lFixture, cNavigationCount, 'Initial stable');
-    Assert.IsTrue(lFixture.fListBox.BulkSelectionMessageCount <= 2,
-      Format('Stable traversal used %d bulk selection messages.',
-      [lFixture.fListBox.BulkSelectionMessageCount]));
-
-    lFixture.fListBox.Perform(WM_KEYDOWN, VK_SHIFT, 0);
-    AssertManagerListBoxReconcilesOnce(lFixture, 'A no-op native key message');
-
-    lFixture.fListBox.Selected[Pred(cSelectedCount)] := False;
-    lFixture.fListBox.Selected[599] := True;
-    AssertManagerListBoxReconcilesOnce(lFixture, 'A same-count native selection mutation');
-
-    lFixture.fCurrent := FirstChildFragment(lFixture.fListBoxFragment);
-    lPattern := ProviderPattern(lFixture.fCurrent, UIA_SelectionItemPatternId);
-    Assert.IsTrue(Supports(lPattern, ISelectionItemProvider, lSelectionItem));
-    Assert.AreEqual(S_OK, lSelectionItem.RemoveFromSelection);
-    lFixture.fListBox.ItemIndex := 0;
-    AssertManagerListBoxReconcilesOnce(lFixture, 'A framework selection-item mutation');
-  finally
-    lFixture.fForm.Free;
     ResetManager;
   end;
 end;

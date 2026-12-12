@@ -20,7 +20,6 @@ uses
   MaxLogic.Accessibility.VclGridCore in '..\src\MaxLogic.Accessibility.VclGridCore.pas',
   MaxLogic.Accessibility.VclHelpers in '..\src\MaxLogic.Accessibility.VclHelpers.pas',
   MaxLogic.Accessibility.VclInvokeDispatch in '..\src\MaxLogic.Accessibility.VclInvokeDispatch.pas',
-  MaxLogic.Accessibility.VclListMemoProviders in '..\src\MaxLogic.Accessibility.VclListMemoProviders.pas',
   MaxLogic.Accessibility.VclStringGridProvider in '..\src\MaxLogic.Accessibility.VclStringGridProvider.pas',
   MaxLogic.Accessibility.WindowHooks in '..\src\MaxLogic.Accessibility.WindowHooks.pas',
   MaxLogic.Accessibility.WindowMessages in '..\src\MaxLogic.Accessibility.WindowMessages.pas';

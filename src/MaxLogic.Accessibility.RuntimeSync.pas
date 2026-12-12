@@ -146,7 +146,6 @@ function TryGetGridCell(aControl: TControl; const aProvider: IRawElementProvider
 function IsGridNavigationKey(aKey: WPARAM): Boolean;
 function IsListBoxNavigationKey(aKey: WPARAM): Boolean;
 function ListBoxMessageMayChangeSelection(const aMessage: TMessage): Boolean;
-function ListBoxCurrentItemText(aListBox: TCustomListBox): string;
 function ControlDescription(aControl: TControl): string;
 function SameUiaRect(const aLeft: UiaRect; const aRight: UiaRect): Boolean;
 function UiaRectVariant(const aBounds: UiaRect): OleVariant;
@@ -1395,25 +1394,6 @@ begin
   else
     Result := False;
   end;
-end;
-
-function ListBoxCurrentItemText(aListBox: TCustomListBox): string;
-var
-  lItemIndex: Integer;
-begin
-  Result := '';
-  if aListBox = nil then
-  begin
-    Exit;
-  end;
-
-  lItemIndex := aListBox.ItemIndex;
-  if (lItemIndex < 0) or (lItemIndex >= aListBox.Items.Count) then
-  begin
-    Exit;
-  end;
-
-  Result := TAccessibilityText.Clean(aListBox.Items[lItemIndex]);
 end;
 
 function ControlDescription(aControl: TControl): string;

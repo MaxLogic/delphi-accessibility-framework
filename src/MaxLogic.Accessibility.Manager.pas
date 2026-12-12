@@ -233,15 +233,12 @@ type
     fFocusPublished: Boolean;
     fFormHook: TAccessibilityFormWindowHook;
     fHasLastGridCell: Boolean;
-    fHasLastListBoxIndex: Boolean;
     fHasLastRaisedProviderState: Boolean;
     fHoverCache: THoverCache;
     fLastFocusAnnouncement: string;
     fLastGridCol: Integer;
     fLastGridRow: Integer;
-    fLastListBoxIndex: Integer;
     fLastRaisedProviderState: TProviderStateSnapshot;
-    fListBoxSelectionTracker: IAccessibilityListBoxSelectionTracker;
     fMsaaAccessible: IAccessible;
     fNativeListDispatchActive: Boolean;
     fCheckListStateAnnotatedHwnd: HWND;
@@ -285,16 +282,12 @@ type
     function FrameworkOwnsControlWindow: Boolean;
     function GridCellChanged: Boolean;
     procedure InitializeGridCellTracking;
-    procedure InitializeListBoxItemTracking;
-    function ListBoxItemChanged: Boolean;
     function NativeListBoxShouldHandleGetObject(const aMessage: TMessage): Boolean;
     function NativeListBoxShouldHandleNavigationMessage(const aMessage: TMessage): Boolean;
     function NativeFocusUsesOnlyNativeStateEvents: Boolean;
     function OwnsFocusWindow(aWindow: HWND): Boolean;
-    procedure NotifyListBoxSelectionMayHaveChanged;
     function CanPublishStringGridFocus: Boolean;
     procedure MaybeRaiseGridFocusChanged(aUiaClientsListening: Boolean);
-    procedure MaybeRaiseListBoxFocusChanged;
     procedure MaybeRaiseProviderHoverPoints(const aPoints: THoverPoints; aClientsKnown: Boolean;
       aClientsListening: Boolean);
     procedure MaybeRaiseRadioNavigationChanged(aPreviousRadio: TRadioButton);
@@ -306,7 +299,6 @@ type
     procedure RaiseFocusChanged;
     procedure NotifyFocusHint;
     procedure RaiseGridFocusChanged(aSelectionChanged: Boolean);
-    procedure RaiseListBoxFocusChanged;
     procedure RaiseRadioNavigationChanged(aSelectedRadio: TRadioButton);
     function TryCurrentSelectedGroupedRadio(out aRadio: TRadioButton): Boolean;
   protected
@@ -2311,7 +2303,6 @@ begin
   fGridEditorReplacementCell := fGridEditorLoadedCell;
   fPreserveNativeWindowAccessibility := aPreserveNativeWindowAccessibility;
   InitializeGridCellTracking;
-  InitializeListBoxItemTracking;
   if (fControl is TCustomListBox) and fControl.HandleAllocated then
   begin
     ProviderPublishesControlNativeWindowHandle;
@@ -2321,10 +2312,6 @@ begin
     AttachCheckListStateAnnotation(fControl.Handle);
   end;
   AttachWindowProc(fControl);
-  if Supports(fProvider, IAccessibilityListBoxSelectionTracker, fListBoxSelectionTracker) then
-  begin
-    fListBoxSelectionTracker.StartSelectionTracking;
-  end;
   if TAccessibilityDiagnostics.Enabled then
   begin
     TAccessibilityDiagnostics.Log(Format('Installed child hook control=%s hwnd=%d',
@@ -2389,40 +2376,6 @@ begin
   fHasLastGridCell := fProviderIsGrid and TryGetGridCell(fControl, fProvider, fLastGridCol, fLastGridRow);
 end;
 
-procedure TAccessibilityControlWindowHook.InitializeListBoxItemTracking;
-begin
-  if (fControl is TCustomListBox) and fControl.HandleAllocated then
-  begin
-    fLastListBoxIndex := TCustomListBox(fControl).ItemIndex;
-    fHasLastListBoxIndex := True;
-  end else begin
-    fHasLastListBoxIndex := False;
-    fLastListBoxIndex := -1;
-  end;
-end;
-
-function TAccessibilityControlWindowHook.ListBoxItemChanged: Boolean;
-var
-  lItemIndex: Integer;
-begin
-  Result := False;
-  if not (fControl is TCustomListBox) then
-  begin
-    Exit;
-  end;
-
-  TAccessibilityDiagnostics.RecordListBoxItemIndexProbe;
-  lItemIndex := TCustomListBox(fControl).ItemIndex;
-  if fHasLastListBoxIndex and (fLastListBoxIndex = lItemIndex) then
-  begin
-    Exit;
-  end;
-
-  fLastListBoxIndex := lItemIndex;
-  fHasLastListBoxIndex := True;
-  Result := lItemIndex >= 0;
-end;
-
 function TAccessibilityControlWindowHook.NativeListBoxShouldHandleGetObject(const aMessage: TMessage): Boolean;
 begin
   Result := (not fPassive) and (fControl is TCustomListBox) and (fProvider <> nil) and
@@ -2455,14 +2408,6 @@ begin
 
   lWindow := fControl.Handle;
   Result := (aWindow = lWindow) or ((fControl is TCustomCombo) and IsChild(lWindow, aWindow));
-end;
-
-procedure TAccessibilityControlWindowHook.NotifyListBoxSelectionMayHaveChanged;
-begin
-  if fListBoxSelectionTracker <> nil then
-  begin
-    fListBoxSelectionTracker.SelectionMayHaveChanged;
-  end;
 end;
 
 function TAccessibilityControlWindowHook.ProviderPublishesControlNativeWindowHandle: Boolean;
@@ -2534,14 +2479,6 @@ begin
   begin
     // MSAA clients resolve the current virtual item through the grid's accFocus.
     NotifyAccessibilityWinEvent(EVENT_OBJECT_FOCUS, fControl.Handle, cMsaaObjIdClient, CHILDID_SELF);
-  end;
-end;
-
-procedure TAccessibilityControlWindowHook.MaybeRaiseListBoxFocusChanged;
-begin
-  if ListBoxItemChanged then
-  begin
-    RaiseListBoxFocusChanged;
   end;
 end;
 
@@ -2702,7 +2639,6 @@ begin
     end;
 
     fControl := nil;
-    fListBoxSelectionTracker := nil;
     fProvider := nil;
     fProviderIsGrid := False;
     fProviderIsHostedGrid := False;
@@ -2749,7 +2685,6 @@ begin
   fHoverCache.Clear;
   fApi := nil;
   fFormHook := nil;
-  fListBoxSelectionTracker := nil;
   fProvider := nil;
   fProviderIsGrid := False;
   fProviderIsHostedGrid := False;
@@ -2871,63 +2806,6 @@ begin
   begin
     TAccessibilityProviderEvents.RaiseNotification(lFocusProvider, NotificationKind_Other,
       NotificationProcessing_MostRecent, lFocusName, 'vcl-grid-cell-focus', fApi);
-  end;
-end;
-
-procedure TAccessibilityControlWindowHook.RaiseListBoxFocusChanged;
-var
-  lFocusName: string;
-  lListBox: TCustomListBox;
-  lMetricsEnabled: Boolean;
-  lRecordedMovement: Boolean;
-  lStopwatch: TStopwatch;
-begin
-  if (fProvider = nil) or not (fControl is TCustomListBox) then
-  begin
-    Exit;
-  end;
-
-  if not TAccessibilityProviderEvents.ClientsAreListening(fApi) then
-  begin
-    Exit;
-  end;
-
-  lListBox := fControl as TCustomListBox;
-  if not ProviderPublishesControlNativeWindowHandle then
-  begin
-    Exit;
-  end;
-
-  lMetricsEnabled := TAccessibilityDiagnostics.ListBoxFocusMetricsEnabled;
-  lRecordedMovement := False;
-  if lMetricsEnabled then
-  begin
-    lStopwatch := TStopwatch.StartNew;
-  end;
-  try
-    // A custom list box can expose its own mask through RTTI.
-    if (lListBox.ClassType <> TListBox) and (lListBox.ClassType <> TCheckListBox) and
-      not TAccessibilityEditProtection.ProcessAllowsReadback and TAccessibilityEditProtection.IsMasked(lListBox) then
-    begin
-      Exit;
-    end;
-    lFocusName := ListBoxCurrentItemText(lListBox);
-    if lFocusName = '' then
-    begin
-      Exit;
-    end;
-
-    lRecordedMovement := True;
-    if (lFocusName <> '') and TAccessibilityProviderEvents.RaiseNotification(fProvider, NotificationKind_Other,
-      NotificationProcessing_ImportantMostRecent, lFocusName, 'vcl-listbox-focus', fApi) then
-    begin
-      TAccessibilityDiagnostics.RecordListBoxNotification(Length(lFocusName));
-    end;
-  finally
-    if lMetricsEnabled and lRecordedMovement then
-    begin
-      TAccessibilityDiagnostics.RecordListBoxFocusMovement(lStopwatch.ElapsedTicks);
-    end;
   end;
 end;
 
@@ -3226,8 +3104,6 @@ end;
 
 procedure TAccessibilityControlWindowHook.NotifyCheckListItemStateChange(aIndex: Integer;
   aBefore, aAfter: TCheckBoxState);
-var
-  lPublisher: IAccessibilityCheckListStatePublisher;
 begin
   if fPassive or (fControl = nil) or not fControl.HandleAllocated or (aBefore = aAfter) or (aIndex < 0) then
   begin
@@ -3235,11 +3111,6 @@ begin
   end;
 
   NotifyAccessibilityWinEvent(EVENT_OBJECT_STATECHANGE, fControl.Handle, cMsaaObjIdClient, Cardinal(aIndex + 1));
-  if Supports(fProvider, IAccessibilityCheckListStatePublisher, lPublisher) and
-    TAccessibilityProviderEvents.ClientsAreListening(fApi) then
-  begin
-    lPublisher.PublishCheckStateChange(aIndex, ToggleState(Ord(aBefore)), ToggleState(Ord(aAfter)));
-  end;
 end;
 
 procedure TAccessibilityControlWindowHook.HandleHostedGridClick(var aMessage: TMessage);
@@ -3657,8 +3528,6 @@ var
   lIsFocusMessage: Boolean;
   lIsGridNavigationMessage: Boolean;
   lIsGridFocusChangeMessage: Boolean;
-  lListBoxSelectionMayChange: Boolean;
-  lIsListBoxSelectionMessage: Boolean;
   lIsOuterProviderStateMessage: Boolean;
   lIsProviderStateMessage: Boolean;
   lIsRadioNavigationMessage: Boolean;
@@ -3705,11 +3574,7 @@ begin
 
   if NativeListBoxShouldHandleNavigationMessage(aMessage) then
   begin
-    try
-      fOriginalWindowProc(aMessage);
-    finally
-      NotifyListBoxSelectionMayHaveChanged;
-    end;
+    fOriginalWindowProc(aMessage);
     Exit;
   end;
 
@@ -3826,15 +3691,6 @@ begin
     RequestHostedGridFocusCheck;
     lIsGridFocusChangeMessage := False;
   end;
-  lListBoxSelectionMayChange := (chfListBox in fControlFlags) and
-    ListBoxMessageMayChangeSelection(aMessage);
-  lIsListBoxSelectionMessage := (chfListBox in fControlFlags) and
-    (((aMessage.Msg = WM_KEYDOWN) and IsListBoxNavigationKey(aMessage.WParam)) or
-    (aMessage.Msg = WM_LBUTTONUP) or (aMessage.Msg = CM_CHANGED));
-  if lIsListBoxSelectionMessage then
-  begin
-    lIsListBoxSelectionMessage := ProviderPublishesControlNativeWindowHandle;
-  end;
   lIsRadioNavigationMessage := RadioNavigationMessageMayChangeSelection(fControl, aMessage);
   lRadioNavigationClientsKnown := False;
   lRadioNavigationClientsListening := False;
@@ -3876,10 +3732,6 @@ begin
     begin
       ReleaseUiaProviderWindowMapping(fApi, lDestroyedHwnd);
       fUiaProviderReturned := False;
-    end;
-    if lListBoxSelectionMayChange then
-    begin
-      NotifyListBoxSelectionMayHaveChanged;
     end;
   end;
   if fProviderIsGrid and (fFormHook <> nil) and (aMessage.Msg = CM_CONTROLCHANGE) and
@@ -3927,7 +3779,7 @@ begin
     fFormHook.MarkRuntimePropertiesDirty(fProvider);
   end;
   if lIsBlurMessage or lIsFocusMessage or lIsOuterProviderStateMessage or lIsGridNavigationMessage or
-    (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or lIsListBoxSelectionMessage or lIsRadioNavigationMessage then
+    (fProviderIsGrid and (aMessage.Msg = CM_CHANGED)) or lIsRadioNavigationMessage then
   begin
     fHoverCache.Clear;
   end;
@@ -3938,7 +3790,7 @@ begin
     lIsGridFocusChangeMessage := False;
   end;
   lHasPostMessageWork := lIsOuterProviderStateMessage or lPublishGroupEntry or lPublishFocus or
-    lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage;
+    lIsGridFocusChangeMessage or lIsRadioNavigationMessage;
   if not fPassive and (fControl <> nil) and (fProvider <> nil) and lHasPostMessageWork then
   begin
     if lPublishGroupEntry then
@@ -3967,8 +3819,7 @@ begin
     end;
 
     lIsUiaOnlyPostMessageWork := (not lIsOuterProviderStateMessage) and (not lIsBlurMessage) and
-      (not lPublishFocus) and
-      (lIsGridFocusChangeMessage or lIsListBoxSelectionMessage or lIsRadioNavigationMessage);
+      (not lPublishFocus) and (lIsGridFocusChangeMessage or lIsRadioNavigationMessage);
     if lIsUiaOnlyPostMessageWork then
     begin
       if lRadioNavigationClientsKnown then
@@ -4025,11 +3876,6 @@ begin
       if lIsGridFocusChangeMessage then
       begin
         MaybeRaiseGridFocusChanged(True);
-      end;
-
-      if lIsListBoxSelectionMessage then
-      begin
-        MaybeRaiseListBoxFocusChanged;
       end;
 
       if lIsRadioNavigationMessage then

@@ -1159,7 +1159,7 @@ begin
 
   if not TryResolveHoverProvider(fForm, fProvider.RawElementProvider, aPoints, lResolution) then
   begin
-    fHoverCache.RememberMiss(lResolution);
+    fHoverCache.Clear;
     Exit;
   end;
 
@@ -2171,10 +2171,6 @@ begin
 
   lIsMouseMoveMessage := (aMessage.Msg = WM_MOUSEMOVE) or (aMessage.Msg = WM_NCMOUSEMOVE);
   lTitleMessage := (aMessage.Msg = WM_SETTEXT) or (aMessage.Msg = CM_TEXTCHANGED);
-  if HoverMissCacheInvalidatingMessage(aMessage.Msg) then
-  begin
-    fHoverCache.ClearMiss;
-  end;
 
   if (not fPassive) and (fForm <> nil) and fForm.HandleAllocated and (fProvider <> nil) and
     (aMessage.Msg = WM_GETOBJECT) then
@@ -2228,7 +2224,7 @@ begin
   begin
     lMouseParam := MouseMoveClientLParam(fForm, aMessage);
     lPoints := MouseHoverPoints(fForm, lMouseParam);
-    if fHoverCache.Matches(fForm, lPoints) then
+    if fHoverCache.Matches(lPoints.Screen) then
     begin
       Exit;
     end;
@@ -2571,7 +2567,7 @@ begin
 
   if not TryResolveHoverProvider(fControl, fProvider, aPoints, lResolution) then
   begin
-    fHoverCache.RememberMiss(lResolution);
+    fHoverCache.Clear;
     Exit;
   end;
 
@@ -2997,7 +2993,7 @@ begin
       begin
         lMouseParam := MouseMoveClientLParam(fControl, aMessage);
         lPoints := MouseHoverPoints(fControl, lMouseParam);
-        if not fHoverCache.Matches(fControl, lPoints) then
+        if not fHoverCache.Matches(lPoints.Screen) then
         begin
           lHoverClientsListening := TAccessibilityProviderEvents.ClientsAreListening(fApi);
           if not lHoverClientsListening then
@@ -3693,11 +3689,6 @@ begin
     (aMessage.Msg = WM_CREATE)) and fControl.HandleAllocated then
   begin
     RefreshProviderWindowHandle(fControl.Handle);
-  end;
-
-  if HoverMissCacheInvalidatingMessage(aMessage.Msg) then
-  begin
-    fHoverCache.ClearMiss;
   end;
 
   if NativeListBoxShouldHandleGetObject(aMessage) then

@@ -9,7 +9,6 @@ uses
   MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.UIAutomationCore;
 
 const
-  cMaxHoverMissChildCount = 128;
   cMsaaObjIdClient = Cardinal($FFFFFFFC);
 
 type
@@ -52,12 +51,6 @@ type
     Value: string;
   end;
 
-  THoverChildGeometry = record
-    Bounds: TRect;
-    Control: TControl;
-    Visible: Boolean;
-  end;
-
   THoverPoints = record
     Client: TPoint;
     Screen: TPoint;
@@ -66,25 +59,17 @@ type
   THoverResolution = record
     Announcement: string;
     HasLeafBounds: Boolean;
-    HasMissBounds: Boolean;
     HitProvider: IRawElementProviderSimple;
     LeafBounds: UiaRect;
-    MissBounds: TRect;
-    MissChildren: TArray<THoverChildGeometry>;
   end;
 
   THoverCache = record
     Announcement: string;
     HasLeafBounds: Boolean;
-    HasMissBounds: Boolean;
     LeafBounds: UiaRect;
-    MissBounds: TRect;
-    MissChildren: TArray<THoverChildGeometry>;
     procedure Clear;
-    procedure ClearMiss;
-    function Matches(aControl: TWinControl; const aPoints: THoverPoints): Boolean;
+    function Matches(const aScreenPoint: TPoint): Boolean;
     procedure RememberHitBounds(const aResolution: THoverResolution);
-    procedure RememberMiss(const aResolution: THoverResolution);
   end;
 
 procedure SetAccessibilityWinEventSink(const aSink: IAccessibilityWinEventSink);
@@ -117,8 +102,6 @@ function UiaRectContainsScreenPoint(const aRect: UiaRect; const aPoint: TPoint):
 function TryGetVclControlBounds(aControl: TControl; out aBounds: UiaRect): Boolean;
 function TryGetVclLeafControlBounds(aControl: TControl; out aBounds: UiaRect): Boolean;
 function TryGetVclLeafProviderBounds(const aProvider: IRawElementProviderSimple; out aBounds: UiaRect): Boolean;
-function HoverChildGeometryMatches(aControl: TWinControl; const aChildren: TArray<THoverChildGeometry>): Boolean;
-function HoverMissCacheInvalidatingMessage(aMessageId: Cardinal): Boolean;
 function RuntimePropertyDirtyingMessage(aMessageId: Cardinal): Boolean;
 function ShouldInstallForm(aForm: TCustomForm): Boolean;
 function ProviderSupportsPattern(const aProvider: IRawElementProviderSimple; aPatternId: PATTERNID): Boolean;
@@ -442,76 +425,11 @@ procedure THoverCache.Clear;
 begin
   Announcement := '';
   HasLeafBounds := False;
-  ClearMiss;
 end;
 
-procedure THoverCache.ClearMiss;
+function THoverCache.Matches(const aScreenPoint: TPoint): Boolean;
 begin
-  HasMissBounds := False;
-  MissChildren := nil;
-end;
-
-function HoverChildGeometryMatches(aControl: TWinControl;
-  const aChildren: TArray<THoverChildGeometry>): Boolean;
-var
-  i: Integer;
-  lBounds: TRect;
-  lChild: TControl;
-begin
-  Result := False;
-  if (aControl = nil) or (aControl.ControlCount <> Length(aChildren)) then
-  begin
-    Exit;
-  end;
-
-  for i := 0 to Pred(aControl.ControlCount) do
-  begin
-    lChild := aControl.Controls[i];
-    lBounds := lChild.BoundsRect;
-    if (lChild <> aChildren[i].Control) or (lChild.Visible <> aChildren[i].Visible) or
-      not System.Types.EqualRect(lBounds, aChildren[i].Bounds) then
-    begin
-      Exit;
-    end;
-  end;
-
-  Result := True;
-end;
-
-function THoverCache.Matches(aControl: TWinControl; const aPoints: THoverPoints): Boolean;
-begin
-  Result := (Announcement <> '') and HasLeafBounds and UiaRectContainsScreenPoint(LeafBounds, aPoints.Screen);
-  if Result or not HasMissBounds or not PtInRect(MissBounds, aPoints.Client) then
-  begin
-    Exit;
-  end;
-
-  Result := HoverChildGeometryMatches(aControl, MissChildren);
-end;
-
-procedure THoverCache.RememberMiss(const aResolution: THoverResolution);
-begin
-  Clear;
-  if not aResolution.HasMissBounds then
-  begin
-    Exit;
-  end;
-
-  HasMissBounds := True;
-  MissBounds := aResolution.MissBounds;
-  MissChildren := aResolution.MissChildren;
-end;
-
-function HoverMissCacheInvalidatingMessage(aMessageId: Cardinal): Boolean;
-begin
-  case aMessageId of
-    CM_CHANGED, CM_CONTROLCHANGE, CM_CONTROLLISTCHANGE, CM_ENABLEDCHANGED, CM_ENTER, CM_EXIT, CM_FOCUSCHANGED,
-    CM_SHOWINGCHANGED, CM_TEXTCHANGED, CM_VISIBLECHANGED, WM_ENABLE, WM_KILLFOCUS, WM_MOVE, WM_SETFOCUS,
-    WM_SETTEXT, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED:
-      Result := True;
-  else
-    Result := False;
-  end;
+  Result := (Announcement <> '') and HasLeafBounds and UiaRectContainsScreenPoint(LeafBounds, aScreenPoint);
 end;
 
 function RuntimePropertyDirtyingMessage(aMessageId: Cardinal): Boolean;
@@ -615,7 +533,6 @@ end;
 
 procedure THoverCache.RememberHitBounds(const aResolution: THoverResolution);
 begin
-  ClearMiss;
   if aResolution.HasLeafBounds then
   begin
     LeafBounds := aResolution.LeafBounds;
@@ -926,103 +843,6 @@ begin
   if Result = nil then
   begin
     Result := aControl;
-  end;
-end;
-
-function ExcludeHoverChildBounds(const aChildBounds: TRect; const aClientPoint: TPoint;
-  var aRegion: TRect): Boolean;
-begin
-  if PtInRect(aChildBounds, aClientPoint) then
-  begin
-    Exit(False);
-  end;
-
-  if aClientPoint.X < aChildBounds.Left then
-  begin
-    if aChildBounds.Left < aRegion.Right then
-    begin
-      aRegion.Right := aChildBounds.Left;
-    end;
-  end else if aClientPoint.X >= aChildBounds.Right then
-  begin
-    if aChildBounds.Right > aRegion.Left then
-    begin
-      aRegion.Left := aChildBounds.Right;
-    end;
-  end else if aClientPoint.Y < aChildBounds.Top then
-  begin
-    if aChildBounds.Top < aRegion.Bottom then
-    begin
-      aRegion.Bottom := aChildBounds.Top;
-    end;
-  end else if aClientPoint.Y >= aChildBounds.Bottom then
-  begin
-    if aChildBounds.Bottom > aRegion.Top then
-    begin
-      aRegion.Top := aChildBounds.Bottom;
-    end;
-  end else begin
-    Exit(False);
-  end;
-
-  Result := True;
-end;
-
-function TryGetVclHoverMissBounds(aTargetControl: TControl; const aProvider: IRawElementProviderSimple;
-  const aClientPoint: TPoint; out aBounds: TRect; out aChildren: TArray<THoverChildGeometry>): Boolean;
-var
-  i: Integer;
-  lChild: TControl;
-  lPartition: IAccessibilityVclHoverGeometryPartition;
-  lWinControl: TWinControl;
-begin
-  aBounds := TRect.Empty;
-  aChildren := nil;
-  Result := False;
-  if (aTargetControl = nil) or
-    not ((aTargetControl is TCustomForm) or (aTargetControl is TCustomPanel) or
-    (aTargetControl is TCustomGroupBox)) or
-    not Supports(aProvider, IAccessibilityVclHoverGeometryPartition, lPartition) or
-    not lPartition.VclGeometryPartitionsHoverTargets then
-  begin
-    Exit;
-  end;
-
-  lWinControl := aTargetControl as TWinControl;
-  aBounds := lWinControl.ClientRect;
-  if not PtInRect(aBounds, aClientPoint) then
-  begin
-    Exit;
-  end;
-
-  if lWinControl.ControlCount > cMaxHoverMissChildCount then
-  begin
-    Exit;
-  end;
-
-  SetLength(aChildren, lWinControl.ControlCount);
-  for i := 0 to Pred(lWinControl.ControlCount) do
-  begin
-    lChild := lWinControl.Controls[i];
-    aChildren[i].Bounds := lChild.BoundsRect;
-    aChildren[i].Control := lChild;
-    aChildren[i].Visible := lChild.Visible;
-    if not lChild.Visible then
-    begin
-      Continue;
-    end;
-
-    if not ExcludeHoverChildBounds(lChild.BoundsRect, aClientPoint, aBounds) then
-    begin
-      aChildren := nil;
-      Exit;
-    end;
-  end;
-
-  Result := not aBounds.IsEmpty and PtInRect(aBounds, aClientPoint);
-  if not Result then
-  begin
-    aChildren := nil;
   end;
 end;
 
@@ -1443,16 +1263,6 @@ begin
   end;
 end;
 
-procedure CaptureHoverMiss(aControl: TWinControl; aTargetControl: TControl;
-  const aProvider: IRawElementProviderSimple; const aClientPoint: TPoint; var aResolution: THoverResolution);
-begin
-  if aTargetControl = aControl then
-  begin
-    aResolution.HasMissBounds := TryGetVclHoverMissBounds(aTargetControl, aProvider, aClientPoint,
-      aResolution.MissBounds, aResolution.MissChildren);
-  end;
-end;
-
 function TryResolveHoverProvider(aControl: TWinControl; const aProvider: IRawElementProviderSimple;
   const aPoints: THoverPoints; out aResolution: THoverResolution): Boolean;
 var
@@ -1484,7 +1294,6 @@ begin
       Exit(True);
     end;
 
-    CaptureHoverMiss(aControl, lTargetControl, aProvider, aPoints.Client, aResolution);
     Exit;
   end;
 
@@ -1495,7 +1304,6 @@ begin
     lPreviousFailures, 'Manager ElementProviderFromPoint') or (lHit = nil) or
     not Supports(lHit, IRawElementProviderSimple, aResolution.HitProvider) then
   begin
-    CaptureHoverMiss(aControl, lTargetControl, aProvider, aPoints.Client, aResolution);
     Exit;
   end;
 
@@ -1503,7 +1311,6 @@ begin
     ProviderSupportsPattern(aResolution.HitProvider, UIA_GridItemPatternId) then
   begin
     aResolution.HitProvider := nil;
-    CaptureHoverMiss(aControl, lTargetControl, aProvider, aPoints.Client, aResolution);
     Exit;
   end;
 
@@ -1512,8 +1319,6 @@ begin
   if Result then
   begin
     aResolution.HasLeafBounds := TryGetVclLeafProviderBounds(aResolution.HitProvider, aResolution.LeafBounds);
-  end else begin
-    CaptureHoverMiss(aControl, lTargetControl, aProvider, aPoints.Client, aResolution);
   end;
 end;
 

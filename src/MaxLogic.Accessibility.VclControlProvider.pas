@@ -14,11 +14,6 @@ type
     function Control: TControl;
   end;
 
-  IAccessibilityVclHoverGeometryPartition = interface
-    ['{463E21F1-28E8-40F2-8686-3A098DFFC492}']
-    function VclGeometryPartitionsHoverTargets: Boolean;
-  end;
-
   IAccessibilityListBoxSelectionTracker = interface
     ['{2CDB3FE4-6203-47BC-ADDD-0E99641AC47D}']
     procedure SelectionMayHaveChanged;
@@ -41,8 +36,7 @@ type
   end;
 
   TAccessibilityVclControlProvider = class(TAccessibilityVclOwnedProvider, IAccessibilityVclControlProviderInfo,
-    IAccessibilityVclHoverGeometryPartition, IInvokeProvider, IToggleProvider, IValueProvider,
-    ISelectionItemProvider)
+    IInvokeProvider, IToggleProvider, IValueProvider, ISelectionItemProvider)
   private
     fControl: TControl;
     fHelpText: string;
@@ -89,7 +83,6 @@ type
     function TryGetValueText(out aValue: string): Boolean; override;
     function UpdateLabeledByProvider(const aProvider: IRawElementProviderSimple;
       out aOldProvider: IRawElementProviderSimple): Boolean;
-    function VclGeometryPartitionsHoverTargets: Boolean;
   end;
 
 function ControlHasDirectCaption(aControl: TControl): Boolean;
@@ -915,13 +908,6 @@ begin
   end else begin
     Result := inherited DoGetPropertyValue(UIA_LabeledByPropertyId, aValue);
   end;
-end;
-
-function TAccessibilityVclControlProvider.VclGeometryPartitionsHoverTargets: Boolean;
-var
-  lRoot: IRawElementProviderFragmentRoot;
-begin
-  Result := not Supports(Self, IRawElementProviderFragmentRoot, lRoot);
 end;
 
 function TAccessibilityVclControlProvider.DoGetBoundingRectangle(out aValue: UiaRect): Boolean;

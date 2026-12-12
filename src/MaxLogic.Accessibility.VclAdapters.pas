@@ -29,8 +29,6 @@ type
     function ReconcileProviderHierarchy(const aTree: IAccessibilityScanTree): Boolean;
   end;
 
-  IAccessibilityVclHoverGeometryPartition =
-    MaxLogic.Accessibility.VclControlProvider.IAccessibilityVclHoverGeometryPartition;
   IAccessibilityListBoxSelectionTracker =
     MaxLogic.Accessibility.VclControlProvider.IAccessibilityListBoxSelectionTracker;
   IAccessibilityCheckListStatePublisher =
@@ -160,8 +158,7 @@ type
   end;
 
   TAccessibilityVclFormProviderRoot = class(TAccessibilityProviderRoot, IAccessibilityVclRootProvider,
-    IAccessibilityVclProviderLookup, IAccessibilityVclProviderRuntimeInternal,
-    IAccessibilityVclHoverGeometryPartition)
+    IAccessibilityVclProviderLookup, IAccessibilityVclProviderRuntimeInternal)
   private
     fForm: TCustomForm;
     fHasCustomProviders: Boolean;
@@ -198,7 +195,6 @@ type
     procedure RegisterControlProvider(aControl: TControl; const aNode: IAccessibilityProviderNode);
     function ReconcileProviderHierarchy(const aTree: IAccessibilityScanTree): Boolean;
     function TryFindProviderForControl(aControl: TControl; out aProvider: IRawElementProviderSimple): Boolean;
-    function VclGeometryPartitionsHoverTargets: Boolean;
   end;
 
 function HasUsefulTextProperty(aControl: TControl; const aPropertyName: string): Boolean;
@@ -878,11 +874,6 @@ begin
   lFragment := nil;
   Result := TryFindControlProvider(aControl, lFragment) and Supports(lFragment, IRawElementProviderSimple,
     aProvider);
-end;
-
-function TAccessibilityVclFormProviderRoot.VclGeometryPartitionsHoverTargets: Boolean;
-begin
-  Result := fHitTestRoots.Count = 0;
 end;
 
 function TAccessibilityVclFormProviderRoot.CanUseDirectHitTarget(aControl: TControl): Boolean;

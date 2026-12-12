@@ -116,8 +116,8 @@ The default VCL adapter registry covers:
 - VCL hints expose control `Hint` as UIA `HelpText`. After `Install(Application)`, tooltips on observed forms raise a UIA notification on the first show and when the text changes. Timer refreshes with the same text stay silent until the hint is cancelled.
 - Runtime properties: installed providers expose current Name, HelpText, Value, enabled/offscreen state, and bounds where supported. The manager publishes framework changes for properties it tracks. Windows owns native events such as the form HWND's caption change.
 - VCL balloon hints announce the title and description together once the observed popup appears. For hover, assign a `TBalloonHint` to `CustomHint`, enable `ShowHint` and set `Hint` to `Title|Description`. Direct calls from application code to `TCustomHint.ShowHint` or `TBalloonHint.ShowHint` are not announced automatically; call `TAccessibilityManager.ShowBalloonHint(Control, BalloonHint)` to show and announce explicitly.
-- `TMemo` and `TRichEdit`: native edit/rich-edit window for focus, value, and UIA point lookup; framework visible-line fragments support hover, form-level MSAA hit testing, and agent-bridge inspection. See [Native memo routing](#native-memo-routing).
-- `TListBox` and `TCheckListBox`: framework list and item fragments support hit testing and selection queries. See [Lists and checklists](#lists-and-checklists) for the native keyboard path and check state.
+- `TMemo` and `TRichEdit`: native edit/rich-edit window for focus, navigation, value, and point lookup, with native HWND label naming and framework `IValueProvider`/masked-text protection in the semantic tree. See [Native memo routing](#native-memo-routing).
+- `TListBox` and `TCheckListBox`: native Windows HWND accessibility for items, focus, and navigation, augmented with native HWND label naming and `TCheckListBox` MSAA item check-state annotation (`PROPID_ACC_STATE` + `EVENT_OBJECT_STATECHANGE`). See [Lists and checklists](#lists-and-checklists).
 - `TStatusBar`: UIA status-bar provider using the visible simple-panel or panel text.
 - `TStringGrid`: UIA DataGrid/DataItem providers for visible cells, per-cell hit testing, current-cell focus, hidden-cell omission, and runtime cell-value and row/column reconciliation.
 
@@ -254,7 +254,7 @@ MaxLogicFoundation is independent. The framework can be used without MaxLogicFou
 
 Arrow-key navigation in `TListBox` and `TCheckListBox` stays with the native window procedure. In the built-in adapters, that path makes zero framework provider queries and produces zero framework event batches during the key dispatch and its immediately following idle. Item focus speech on this route comes from Windows and the screen reader.
 
-Through the framework tree, regular checklist items expose UIA Toggle and MSAA checkbutton state for unchecked, checked, and grayed items. Calling Toggle on an eligible item changes that item's check state without moving the selection as part of the action. If native Space handling changes an item's check state and UIA clients are listening, the framework can raise a ToggleState property change on the item fragment. A screen reader that follows the native checklist window still gets no check state through that route.
+For `TCheckListBox`, the manager attaches a COM Dynamic Annotation state server (`PROPID_ACC_STATE`) to the native list HWND so screen readers querying native MSAA/UIA list items see unchecked, checked, and indeterminate states, and emits `EVENT_OBJECT_STATECHANGE` for the toggled item when Space or a mouse click changes its check state.
 
 ## Native Fallback
 
@@ -272,13 +272,13 @@ The table describes direct `WM_GETOBJECT` on each control's HWND with the manage
 | `TActionToolBar` and `TActionMainMenuBar` with the action-menu hook active | Framework handout attempted. The direct query returned zero in the disconnected test session. | Framework MSAA |
 | `TLabel`, `TSpeedButton`, `TToolButton`, and other windowless graphic controls | No HWND | No HWND |
 
-A plain `TDrawGrid` without a description callback keeps its native route. Virtual children such as grid cells, grid rows, and list items are reached through their provider tree. They have no HWND of their own. Unadapted controls with their own providers, such as `TVirtualStringTree`, keep the existing window route.
+A plain `TDrawGrid` without a description callback keeps its native route. Virtual children such as grid cells and grid rows are reached through their hosted grid provider tree and have no HWND of their own; list items and memo lines are served directly by their native Windows controls. Unadapted controls with their own providers, such as `TVirtualStringTree`, keep the existing window route.
 
 The form root stays unregistered in UI Automation. A prototype registered a UIA root per window and caused NVDA to switch forms and panels from MSAA to UIA. In the comparison pass, NVDA repeated edit, button, and grid speech and read the radio items in a different order. The framework kept the MSAA route for forms. An external UIA walk can therefore see the form through the Windows MSAA proxy and see a windowed control both through the proxy and through the native HWND. Framework-owned child windows such as hosted grids answer direct UIA queries on their own HWNDs.
 
 To inspect the framework's view, use the in-process provider builder or the bridge's `provider.map`. To check the actual window route, query that HWND through an external UIA or MSAA client. Use the [NVDA checklist](docs/nvda-checklist.md) to verify speech. A provider property and an event sender can come from a different accessibility object than an external focused-element query.
 
-Negative hover caching is conservative for custom providers. Built-in form, panel, and group-box providers implement `IAccessibilityVclHoverGeometryPartition` only when their direct VCL child rectangles fully describe every possible hover target. A custom provider with virtual or non-VCL children should not implement this optional interface. A custom provider may opt in by implementing it and returning `True` only when the same direct-child geometry guarantee holds; otherwise the manager resolves every hover point so virtual targets cannot be hidden by a stale miss.
+Hover caching caches only positive hit-target bounding rectangles and clears immediately on a miss, so custom providers with virtual or non-VCL children can never be masked by a stale negative cache.
 
 ### MSAA navigation and shortcuts
 
@@ -341,7 +341,7 @@ The [UIA probe](docs/uia-probe.md) provides these scenarios.
 
 - `BasicVclControls`: labels, buttons, speed buttons, checkboxes, panels, generic graphic controls, explicit/`TLabeledEdit`/inferred `LabeledBy` relationships, ambiguous and unlabeled rejection, and decorative-control omission.
 - `Hints`: help text, visible hint notifications, duplicate throttling, and balloon hint notifications.
-- `MemoListStatus`: framework memo-line hit testing and hover notification publication, listbox item coverage through the framework tree, native listbox focus, and statusbar text hover.
+- `MemoListStatus`: memo `IValueProvider` and native `WM_GETOBJECT` routing, native-HWND listbox focus speech routing, and statusbar hit testing and text hover.
 - `TStringGridCells`: VCL `TStringGrid` DataGrid provider, visible cell providers, per-cell hit testing, current-cell focus, hidden-cell omission, and cell-only names.
 - `TAdvStringGridCells`: opt-in TMS `TAdvStringGrid` DataGrid provider, stripped HTML text, wide text fallback, hidden-base merged-cell text and spans, GridItem coordinates, per-cell hit testing, focus, fully hidden merge omission, hidden row/column remapping, hidden-cell omission, and scrolled-cell pruning.
 
@@ -443,7 +443,7 @@ Native `TCustomEdit`, `TCustomMemo` (including `TCustomRichEdit`), `TListBox`, `
 
 ### Native memo routing
 
-`TCustomMemo` descendants (including `TCustomRichEdit`) keep native Win32 HWND routing for `WM_GETOBJECT` (`UiaRootObjectId` and `OBJID_CLIENT`), keyboard focus, text/value access, help text, and direct UIA point lookup. The framework annotates the memo or rich edit HWND name from its linked or adjacent `TLabel` and sends no supplemental focus event or notification when it receives focus. Framework virtual line fragments remain in the semantic tree for hover, form-level MSAA hit testing, and agent-bridge inspection.
+`TCustomMemo` descendants (including `TCustomRichEdit`) keep native Win32 HWND routing for `WM_GETOBJECT` (`UiaRootObjectId` and `OBJID_CLIENT`), keyboard focus, text/value access, help text, and direct UIA point lookup. The framework annotates the memo or rich edit HWND name from its linked or adjacent `TLabel`, sends no supplemental focus event or notification when it receives focus, and represents the control in the semantic tree with the standard `TAccessibilityVclControlProvider` (preserving `IValueProvider` and masked-text protection).
 
 ### Window re-creation behavior
 

@@ -298,11 +298,6 @@ begin
     (lCellRect.Top + lCellRect.Bottom) div 2));
 end;
 
-function PointFromMessageResult(aValue: LRESULT): TPoint;
-begin
-  Result := Point(Smallint(Word(aValue and $FFFF)), Smallint(Word((aValue shr 16) and $FFFF)));
-end;
-
 function AdvCellVisibleRect(aGrid: TAdvStringGrid; aCol: Integer; aRow: Integer; out aRect: TRect): Boolean;
 var
   lCellRect: TRect;
@@ -752,17 +747,18 @@ end;
 procedure RunMemoListStatusProbe;
 var
   lApi: IProbeUiaApi;
-  lCharIndex: LRESULT;
   lForm: TForm;
   lHit: IRawElementProviderFragment;
-  lItemRect: TRect;
-  lLinePoint: TPoint;
   lListBox: TListBox;
   lMemo: TMemo;
   lMessage: TMessage;
+  lPattern: IUnknown;
   lPoint: TPoint;
   lRoot: IRawElementProviderFragmentRoot;
+  lSimple: IRawElementProviderSimple;
   lStatusBar: TStatusBar;
+  lValue: WideString;
+  lValueProvider: IValueProvider;
 begin
   lForm := TForm.Create(nil);
   try
@@ -809,20 +805,30 @@ begin
       Require(Supports(lApi.ReturnedProvider, IRawElementProviderFragmentRoot, lRoot),
         'MemoListStatus root provider does not expose hit testing.');
 
-      lCharIndex := lMemo.Perform(EM_LINEINDEX, 1, 0);
-      lLinePoint := PointFromMessageResult(lMemo.Perform(EM_POSFROMCHAR, lCharIndex, 0));
-      lPoint := lMemo.ClientToScreen(Point(lLinePoint.X + ScaleValue(4), lLinePoint.Y + ScaleValue(2)));
+      lPoint := lMemo.ClientToScreen(Point(ScaleValue(16), ScaleValue(16)));
       Require(lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit) = S_OK,
         'MemoListStatus memo hit-test failed.');
       Require(lHit <> nil, 'MemoListStatus memo hit-test returned nil.');
-      RequireProvider(lHit, UIA_TextControlTypeId, 'Second memo line', '', 'memo line');
+      RequireProvider(lHit, UIA_EditControlTypeId, 'First memo line' + sLineBreak + 'Second memo line', '', 'memo');
+      Require(Supports(lHit, IRawElementProviderSimple, lSimple),
+        'MemoListStatus memo provider did not expose IRawElementProviderSimple.');
+      Require(lSimple.GetPatternProvider(UIA_ValuePatternId, lPattern) = S_OK,
+        'MemoListStatus memo ValuePattern query failed.');
+      Require(Supports(lPattern, IValueProvider, lValueProvider),
+        'MemoListStatus memo provider did not expose IValueProvider.');
+      Require(lValueProvider.Get_Value(lValue) = S_OK, 'MemoListStatus memo ValuePattern read failed.');
+      Require(string(lValue) = 'First memo line' + sLineBreak + 'Second memo line',
+        'MemoListStatus memo ValuePattern text mismatch.');
+      Require(SendMessage(lMemo.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)) = 0,
+        'MemoListStatus memo should preserve native WM_GETOBJECT routing.');
 
-      lItemRect := lListBox.ItemRect(2);
-      lPoint := lListBox.ClientToScreen(lItemRect.CenterPoint);
+      lPoint := lListBox.ClientToScreen(Point(ScaleValue(16), ScaleValue(16)));
       Require(lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit) = S_OK,
         'MemoListStatus listbox hit-test failed.');
       Require(lHit <> nil, 'MemoListStatus listbox hit-test returned nil.');
-      RequireProvider(lHit, UIA_ListItemControlTypeId, 'Completed action', '', 'listbox item');
+      RequireProvider(lHit, UIA_ListControlTypeId, '', '', 'listbox');
+      Require(SendMessage(lListBox.Handle, WM_GETOBJECT, 0, LPARAM(UiaRootObjectId)) = 0,
+        'MemoListStatus listbox should preserve native WM_GETOBJECT routing.');
 
       lPoint := lStatusBar.ClientToScreen(Point(ScaleValue(8), ScaleValue(8)));
       Require(lRoot.ElementProviderFromPoint(lPoint.X, lPoint.Y, lHit) = S_OK,
@@ -830,30 +836,21 @@ begin
       Require(lHit <> nil, 'MemoListStatus statusbar hit-test returned nil.');
       RequireProvider(lHit, 50017, 'Ready. High severity checks: 4', '', 'statusbar');
 
-      lMemo.Perform(WM_MOUSEMOVE, 0, PointToLParam(Point(lLinePoint.X + ScaleValue(4),
-        lLinePoint.Y + ScaleValue(2))));
-      Require(lApi.NotificationCalls = 1, 'MemoListStatus memo hover did not raise a notification.');
-      Require(lApi.LastDisplayString = 'Second memo line', 'MemoListStatus memo hover text mismatch.');
-
-      lListBox.Perform(WM_MOUSEMOVE, 0, PointToLParam(lItemRect.CenterPoint));
-      Require(lApi.NotificationCalls = 2, 'MemoListStatus listbox hover did not raise a notification.');
-      Require(lApi.LastDisplayString = 'Completed action', 'MemoListStatus listbox hover text mismatch.');
-
       lStatusBar.Perform(WM_MOUSEMOVE, 0, PointToLParam(Point(ScaleValue(8), ScaleValue(8))));
-      Require(lApi.NotificationCalls = 3, 'MemoListStatus statusbar hover did not raise a notification.');
+      Require(lApi.NotificationCalls = 1, 'MemoListStatus statusbar hover did not raise a notification.');
       Require(lApi.LastDisplayString = 'Ready. High severity checks: 4',
         'MemoListStatus statusbar hover text mismatch.');
 
       lListBox.Perform(WM_KEYDOWN, VK_DOWN, 0);
       Require(lListBox.ItemIndex = 2, 'MemoListStatus listbox arrow key did not move selection.');
-      Require(lApi.NotificationCalls = 3,
+      Require(lApi.NotificationCalls = 1,
         'MemoListStatus listbox arrow key should stay on the native HWND speech path.');
     finally
       TAccessibilityManager.Uninstall;
       TAccessibilityManagerInternals.SetUiaApi(nil);
     end;
 
-    Writeln('UIA_PROBE_OK MemoListStatus: manager-installed memo line hit testing, listbox item hover, native-HWND listbox focus speech path, and statusbar text hover confirmed.');
+    Writeln('UIA_PROBE_OK MemoListStatus: manager-installed memo ValuePattern and native routing, native-HWND listbox focus speech path, and statusbar text hover confirmed.');
   finally
     lForm.Free;
   end;

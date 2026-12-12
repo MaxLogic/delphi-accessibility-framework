@@ -8,11 +8,15 @@
 - Fixed Release compilation of `MaxLogicAccessibilityFramework.Tests.dproj` by moving `TAccessibilityAgentBridgePipeServerTests.TearDown` outside `{$IFDEF DEBUG}`.
 
 ### Changed
+- Moved optional Agent Bridge units (`MaxLogic.Accessibility.AgentBridge*.pas`) into `src/bridge/` so the core accessibility framework (`src/*.pas`) stays cleanly separated from agent-automation tooling.
+- Retired the virtual `TListBox`, `TCheckListBox`, and `TMemo` child providers (`MaxLogic.Accessibility.VclListMemoProviders.pas`) in favor of native Windows HWND UIA/MSAA routing, `NativeLabels`, and `CheckListStateServer`, while relocating `TAccessibilityStatusBarProvider` into `MaxLogic.Accessibility.VclControlProvider`.
+- Simplified mouse-hover caching in `RuntimeSync` and `Manager` by removing the `WM_MOUSEMOVE` miss-geometry partitioning cache while keeping hit-bounds hover caching.
+- Trimmed one-off micro-benchmark metrics (`TAccessibilityListBoxFocusMetrics`, `TAccessibilityAgentBridgePipeMetrics`, per-probe counters, and `TStopwatch` timing wrappers across `ProviderCore`, grid providers, `RuntimeSync`, and `AgentBridge*`) from `Diagnostics` while preserving async logging, boundary failure protection, main-thread checks, `ScannerMetrics`, `IdleProbeCounts`, `ProviderEventBatchCount`, supplemental event fanout, provider boundary counts, and grid refresh counts.
 - Removed legacy `AgentBridge` DOM serialization stack, duplicate parallel collections, and unreachable hook/adapter code paths while preserving 100% of public API signatures and unit names.
-- Unified shared VCL visibility/focus/hit-test helpers (`MaxLogic.Accessibility.VclHelpers`), shared `WindowProc` hook lifecycle base (`MaxLogic.Accessibility.WindowHooks`), and centralized `ProviderCore` `SAFEARRAY` construction; broke all `src/` unit dependency cycles so all 30 units form a strictly acyclic DAG.
+- Unified shared VCL visibility/focus/hit-test helpers (`MaxLogic.Accessibility.VclHelpers`), shared `WindowProc` hook lifecycle base (`MaxLogic.Accessibility.WindowHooks`), and centralized `ProviderCore` `SAFEARRAY` construction; broke all `src/` unit dependency cycles so all 29 units form a strictly acyclic DAG.
 - Decomposed large monolithic implementation units into cohesive internal sub-units while keeping existing public units as backwards-compatible façades:
   - `AgentBridge` -> `AgentBridge.Properties`, `AgentBridge.Capture`, `AgentBridge.LayoutCheck`
-  - `VclAdapters` -> `VclInvokeDispatch`, `VclControlProvider`, `VclGridCore` (including unified `TAccessibilityHostedGridProvider` / `TAccessibilityHostedGridCellProvider` bases shared by `VclStringGridProvider` and `TmsAdvStringGridAdapters`), `VclListMemoProviders`, `VclStringGridProvider`
+  - `VclAdapters` -> `VclInvokeDispatch`, `VclControlProvider`, `VclGridCore` (including unified `TAccessibilityHostedGridProvider` / `TAccessibilityHostedGridCellProvider` bases shared by `VclStringGridProvider` and `TmsAdvStringGridAdapters`), `VclStringGridProvider`
   - `Scanner` -> `EditProtection`
   - `Manager` -> `RuntimeSync`, `ActionMenus`, `NativeLabels`
 

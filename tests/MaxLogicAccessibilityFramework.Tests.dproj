@@ -122,7 +122,12 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas"/>
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclControlProvider.pas"/>
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclGridCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclHelpers.pas"/>
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclInvokeDispatch.pas"/>
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclListMemoProviders.pas"/>
+    <DCCReference Include="..\src\MaxLogic.Accessibility.VclStringGridProvider.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.WindowHooks.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.WindowMessages.pas"/>
     <BuildConfiguration Include="Base">

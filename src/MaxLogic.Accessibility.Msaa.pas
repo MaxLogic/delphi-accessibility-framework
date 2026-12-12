@@ -801,8 +801,13 @@ var
 begin
   inherited Create;
   AtomicIncrement(gLiveMsaaWrapperCount);
-  fProvider := aProvider;
   fFlags := cMsaaFlagProviderNode;
+  if (aNode = nil) or aNode.IsDisconnected then
+  begin
+    DetachFromDisconnectedProvider;
+    Exit;
+  end;
+  fProvider := aProvider;
   fChildAccess := aNode;
   fDirectAccess := aNode;
   fGeometryAccess := aNode;
@@ -817,9 +822,15 @@ end;
 constructor TAccessibilityMsaaProvider.Create(const aProvider: IRawElementProviderSimple);
 var
   lDisconnect: IAccessibilityProviderMsaaDisconnectInternal;
+  lNode: IAccessibilityProviderNode;
 begin
   inherited Create;
   AtomicIncrement(gLiveMsaaWrapperCount);
+  if Supports(aProvider, IAccessibilityProviderNode, lNode) and lNode.IsDisconnected then
+  begin
+    DetachFromDisconnectedProvider;
+    Exit;
+  end;
   fProvider := aProvider;
   Supports(fProvider, IAccessibilityProviderChildAccess, fChildAccess);
   Supports(fProvider, IAccessibilityProviderDirectAccess, fDirectAccess);

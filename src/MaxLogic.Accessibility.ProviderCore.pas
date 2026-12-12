@@ -802,13 +802,13 @@ begin
     Exit(E_INVALIDARG);
   end;
 
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   PrepareChildrenForNavigation;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
@@ -825,13 +825,13 @@ end;
 function TAccessibilityProviderNode.DirectChildCount(out aCount: Integer): HResult;
 begin
   aCount := 0;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
 
   PrepareChildrenForNavigation;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(UIA_E_ELEMENTNOTAVAILABLE);
   end;
@@ -1104,7 +1104,7 @@ end;
 function TAccessibilityProviderNode.ParentRawElementProvider: IRawElementProviderSimple;
 begin
   Result := nil;
-  if fDisconnected or (fParent = nil) then
+  if IsDisconnected or (fParent = nil) then
   begin
     Exit;
   end;
@@ -1271,7 +1271,7 @@ var
 begin
   aProvider := nil;
   Result := False;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit;
   end;
@@ -1518,14 +1518,21 @@ end;
 
 function TAccessibilityProviderNode.GetEmbeddedFragmentRoots(out aRetVal: PSafeArray): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('GetEmbeddedFragmentRoots');
-  aRetVal := nil;
-  if fDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('GetEmbeddedFragmentRoots');
+    aRetVal := nil;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetEmbeddedFragmentRoots', ExceptObject);
+    aRetVal := nil;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityProviderNode.GetPatternProvider(aPatternId: PATTERNID; out aRetVal: IUnknown): HResult;
@@ -2576,7 +2583,7 @@ var
   lRootNode: TAccessibilityProviderNode;
 begin
   aWindow := 0;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit(False);
   end;
@@ -2610,6 +2617,11 @@ var
   lValue: OleVariant;
 begin
   aValue := 0;
+  if IsDisconnected then
+  begin
+    Exit(False);
+  end;
+
   if (aPropertyId = UIA_ControlTypePropertyId) and fHasControlTypeProperty then
   begin
     aValue := fControlTypeProperty;
@@ -2626,7 +2638,7 @@ end;
 function TAccessibilityProviderNode.TryGetBoundingRectangle(out aValue: UiaRect): Boolean;
 begin
   aValue := Default(UiaRect);
-  Result := not fDisconnected;
+  Result := not IsDisconnected;
   if Result then
   begin
     DoGetBoundingRectangle(aValue);
@@ -2636,7 +2648,7 @@ end;
 function TAccessibilityProviderNode.TryGetNativeWindowHandle(out aValue: HWND): Boolean;
 begin
   aValue := 0;
-  Result := (not fDisconnected) and (fHwnd <> 0);
+  Result := (not IsDisconnected) and (fHwnd <> 0);
   if Result then
   begin
     aValue := fHwnd;
@@ -2799,6 +2811,11 @@ var
   lValue: OleVariant;
 begin
   aValue := '';
+  if IsDisconnected then
+  begin
+    Exit(False);
+  end;
+
   case aPropertyId of
     UIA_AutomationIdPropertyId:
       if fHasAutomationIdProperty then
@@ -2857,7 +2874,7 @@ begin
   aName := '';
   aValueText := '';
   aHelpText := '';
-  Result := not fDisconnected;
+  Result := not IsDisconnected;
   if not Result then
   begin
     Exit;
@@ -2888,7 +2905,7 @@ var
 begin
   aValue := '';
   Result := False;
-  if fDisconnected then
+  if IsDisconnected then
   begin
     Exit;
   end;

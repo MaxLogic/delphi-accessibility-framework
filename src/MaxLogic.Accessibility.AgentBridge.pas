@@ -435,7 +435,7 @@ type
   end;
 
 var
-  gBridgeClassMetaBuckets: TArray<TBridgeClassMeta>;
+  gBridgeClassMetaBuckets: TArray<PBridgeClassMeta>;
   gBridgeClassMetaCount: Integer;
   gBridgeClassMetaMask: NativeUInt;
   gBridgeState: TAccessibilityAgentBridgeState;
@@ -1796,10 +1796,28 @@ begin
   Result := ((NativeUInt(aClass) shr 4) xor (NativeUInt(aClass) shr 12)) and aMask;
 end;
 
+procedure ClearBridgeClassMetaTable;
+var
+  i: Integer;
+begin
+  for i := 0 to High(gBridgeClassMetaBuckets) do
+  begin
+    if gBridgeClassMetaBuckets[i] <> nil then
+    begin
+      Dispose(gBridgeClassMetaBuckets[i]);
+      gBridgeClassMetaBuckets[i] := nil;
+    end;
+  end;
+  gBridgeClassMetaBuckets := nil;
+  gBridgeClassMetaCount := 0;
+  gBridgeClassMetaMask := 0;
+end;
+
 procedure GrowBridgeClassMetaTable;
 var
   i: Integer;
-  lNewBuckets: TArray<TBridgeClassMeta>;
+  lEntry: PBridgeClassMeta;
+  lNewBuckets: TArray<PBridgeClassMeta>;
   lNewCap: Integer;
   lNewMask: NativeUInt;
   lSlot: NativeUInt;
@@ -1813,14 +1831,15 @@ begin
   lNewMask := NativeUInt(lNewCap - 1);
   for i := 0 to High(gBridgeClassMetaBuckets) do
   begin
-    if gBridgeClassMetaBuckets[i].ControlClass <> nil then
+    lEntry := gBridgeClassMetaBuckets[i];
+    if lEntry <> nil then
     begin
-      lSlot := BridgeClassHash(gBridgeClassMetaBuckets[i].ControlClass, lNewMask);
-      while lNewBuckets[lSlot].ControlClass <> nil do
+      lSlot := BridgeClassHash(lEntry.ControlClass, lNewMask);
+      while lNewBuckets[lSlot] <> nil do
       begin
         lSlot := (lSlot + 1) and lNewMask;
       end;
-      lNewBuckets[lSlot] := gBridgeClassMetaBuckets[i];
+      lNewBuckets[lSlot] := lEntry;
     end;
   end;
   gBridgeClassMetaBuckets := lNewBuckets;
@@ -1830,17 +1849,18 @@ end;
 function GetBridgeClassMeta(aControl: TControl): PBridgeClassMeta;
 var
   lClass: TClass;
+  lEntry: PBridgeClassMeta;
   lSlot: NativeUInt;
 begin
   lClass := aControl.ClassType;
   if Length(gBridgeClassMetaBuckets) > 0 then
   begin
     lSlot := BridgeClassHash(lClass, gBridgeClassMetaMask);
-    while gBridgeClassMetaBuckets[lSlot].ControlClass <> nil do
+    while gBridgeClassMetaBuckets[lSlot] <> nil do
     begin
       if gBridgeClassMetaBuckets[lSlot].ControlClass = lClass then
       begin
-        Exit(@gBridgeClassMetaBuckets[lSlot]);
+        Exit(gBridgeClassMetaBuckets[lSlot]);
       end;
       lSlot := (lSlot + 1) and gBridgeClassMetaMask;
     end;
@@ -1852,12 +1872,15 @@ begin
   end;
 
   lSlot := BridgeClassHash(lClass, gBridgeClassMetaMask);
-  while gBridgeClassMetaBuckets[lSlot].ControlClass <> nil do
+  while gBridgeClassMetaBuckets[lSlot] <> nil do
   begin
     lSlot := (lSlot + 1) and gBridgeClassMetaMask;
   end;
 
-  Result := @gBridgeClassMetaBuckets[lSlot];
+  New(lEntry);
+  lEntry^ := Default(TBridgeClassMeta);
+  gBridgeClassMetaBuckets[lSlot] := lEntry;
+  Result := lEntry;
   Result.ControlClass := lClass;
   Result.ClassNameText := aControl.ClassName;
   Result.ControlTypeId := NativeUiaControlTypeId(aControl);
@@ -7244,9 +7267,7 @@ begin
   // started process. Callers that still hold the admission keep their own reference. Production code never calls this.
   // The bridge state stays when it still tracks a control or holds a queued or running operation, so the leak monitor
   // reports entries that outlive their test (for example a destroyed control left in the snapshot maps).
-  gBridgeClassMetaBuckets := nil;
-  gBridgeClassMetaCount := 0;
-  gBridgeClassMetaMask := 0;
+  ClearBridgeClassMetaTable;
   if (gBridgeState <> nil) and gBridgeState.IsIdle then
   begin
     FreeAndNil(gBridgeState);
@@ -7910,9 +7931,7 @@ initialization
 finalization
   gCaptureAdmission := nil;
   gCaptureAdmissionLock.Free;
-  gBridgeClassMetaBuckets := nil;
-  gBridgeClassMetaCount := 0;
-  gBridgeClassMetaMask := 0;
+  ClearBridgeClassMetaTable;
   gGridReaderCount := 0;
   FreeAndNil(gGridReaders);
   FreeAndNil(gRegisteredCommands);

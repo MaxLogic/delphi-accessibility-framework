@@ -576,6 +576,7 @@ type
     function CreateSelectionArrayForSelectedIndexes(const aSelectedIndexes: TArray<Integer>;
       out aProviderCount: Integer): PSafeArray;
     function CreateSingleSelection(out aItemProbeCount: Integer; out aProviderCount: Integer): PSafeArray;
+    procedure DetachCheckListWindow;
     function EnsureCheckListWindow: Boolean;
     function EnsureItemProvider(aIndex: Integer): IAccessibilityProviderNode;
     procedure ItemSelectionChanged(aIndex: Integer; aSelected: Boolean);
@@ -599,6 +600,7 @@ type
     function CanUsePreparedSiblingNavigation(aChild: TAccessibilityProviderNode): Boolean; override;
     function DoGetPatternProvider(aPatternId: PATTERNID): IUnknown; override;
     procedure PrepareChildrenForNavigation; override;
+    procedure PrepareForOwnerDisconnect; override;
   public
     constructor Create(aListBox: TCustomListBox; aRuntimeId: Integer; const aName: string; const aHelpText: string;
       const aApi: IAccessibilityUiaApi);
@@ -1174,7 +1176,8 @@ begin
     TAccessibilityDiagnostics.CheckProviderThread('GetRowHeaders');
     Result := ReadHeaders(TGridHeaderAxis.ghaRow, 0, -1, aRetVal);
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetRowHeaders', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetRowHeaders', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1186,7 +1189,8 @@ begin
     TAccessibilityDiagnostics.CheckProviderThread('GetColumnHeaders');
     Result := ReadHeaders(TGridHeaderAxis.ghaColumn, 0, -1, aRetVal);
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetColumnHeaders', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetColumnHeaders', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1208,7 +1212,8 @@ begin
     aRetVal := RowOrColumnMajor_RowMajor;
     Result := S_OK;
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA Get_RowOrColumnMajor', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_RowOrColumnMajor', ExceptObject);
     aRetVal := RowOrColumnMajor_Indeterminate;
     Result := E_UNEXPECTED;
   end;
@@ -1351,7 +1356,8 @@ begin
     TAccessibilityDiagnostics.CheckProviderThread('GetRowHeaderItems');
     Result := GetHeaderItems(TGridHeaderAxis.ghaRow, aRetVal);
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetRowHeaderItems', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetRowHeaderItems', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -1363,7 +1369,8 @@ begin
     TAccessibilityDiagnostics.CheckProviderThread('GetColumnHeaderItems');
     Result := GetHeaderItems(TGridHeaderAxis.ghaColumn, aRetVal);
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetColumnHeaderItems', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetColumnHeaderItems', ExceptObject);
     aRetVal := nil;
     Result := E_UNEXPECTED;
   end;
@@ -5563,7 +5570,8 @@ begin
 
     Result := S_OK;
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA GetFocus', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA GetFocus', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -5930,7 +5938,8 @@ begin
     aRetVal := ToggleState(Ord(lList.State[fIndex]));
     Result := S_OK;
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Get_ToggleState', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA CheckList Get_ToggleState', ExceptObject);
     aRetVal := ToggleState_Off;
     Result := E_UNEXPECTED;
   end;
@@ -5983,7 +5992,8 @@ begin
     end;
     Result := S_OK;
   except
-    TAccessibilityDiagnostics.LogBoundaryException('UIA CheckList Toggle', ExceptObject);
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA CheckList Toggle', ExceptObject);
     Result := E_UNEXPECTED;
   end;
 end;
@@ -6138,6 +6148,15 @@ begin
   Result := DefSubclassProc(aWindow, aMsg, aWParam, aLParam);
 end;
 
+procedure TAccessibilityListBoxProvider.DetachCheckListWindow;
+begin
+  if fCheckListWindow <> 0 then
+  begin
+    RemoveWindowSubclass(fCheckListWindow, CheckListWindowProc, UINT_PTR(Self)); //PALOFF WARN44 detach check-list subclass
+    fCheckListWindow := 0;
+  end;
+end;
+
 function TAccessibilityListBoxProvider.EnsureCheckListWindow: Boolean;
 var
   lCommonControls: TInitCommonControlsEx;
@@ -6155,6 +6174,7 @@ begin
   begin
     Exit(True);
   end;
+  DetachCheckListWindow;
   lCommonControls.dwSize := SizeOf(lCommonControls);
   lCommonControls.dwICC := ICC_STANDARD_CLASSES;
   InitCommonControlsEx(lCommonControls); //PALOFF WARN44 initializes the VCL binding for window subclassing
@@ -6395,15 +6415,18 @@ end;
 
 destructor TAccessibilityListBoxProvider.Destroy;
 begin
-  if fCheckListWindow <> 0 then
-  begin
-    RemoveWindowSubclass(fCheckListWindow, CheckListWindowProc, UINT_PTR(Self)); //PALOFF WARN44 the provider is being destroyed
-  end;
+  DetachCheckListWindow;
   fSelectedIndexes.Free;
   fItemIndexes.Free;
   fItems.Free;
   fItemRawTexts.Free;
   inherited Destroy;
+end;
+
+procedure TAccessibilityListBoxProvider.PrepareForOwnerDisconnect;
+begin
+  DetachCheckListWindow;
+  inherited PrepareForOwnerDisconnect;
 end;
 
 function TAccessibilityListBoxProvider.DoGetPatternProvider(aPatternId: PATTERNID): IUnknown;
@@ -6589,27 +6612,41 @@ end;
 
 function TAccessibilityListBoxProvider.Get_CanSelectMultiple(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
-  aRetVal := False;
-  if IsDisconnected or (fListBox = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
+    aRetVal := False;
+    if IsDisconnected or (fListBox = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fListBox.MultiSelect;
-  Result := S_OK;
+    aRetVal := fListBox.MultiSelect;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_CanSelectMultiple', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityListBoxProvider.Get_IsSelectionRequired(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
-  aRetVal := False;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
+    aRetVal := False;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_IsSelectionRequired', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityListBoxProvider.GetSelection(out aRetVal: PSafeArray): HResult;
@@ -7341,26 +7378,40 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_Column(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
-  aRetVal := fCol;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
+    aRetVal := fCol;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Column', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridCellProvider.Get_ColumnSpan(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
-  aRetVal := 1;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
+    aRetVal := 1;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_ColumnSpan', ExceptObject);
+    aRetVal := 1;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridCellProvider.Get_ContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
@@ -7415,26 +7466,40 @@ end;
 
 function TAccessibilityStringGridCellProvider.Get_Row(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
-  aRetVal := fRow;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
+    aRetVal := fRow;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Row', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridCellProvider.Get_RowSpan(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
-  aRetVal := 1;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
+    aRetVal := 1;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_RowSpan', ExceptObject);
+    aRetVal := 1;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridCellProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple):
@@ -7458,13 +7523,19 @@ end;
 
 function TAccessibilityStringGridCellProvider.RemoveFromSelection: HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := E_NOTIMPL;
+    Result := E_NOTIMPL;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA RemoveFromSelection', ExceptObject);
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridCellProvider.Select: HResult;
@@ -7651,27 +7722,41 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_Column(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
-  aRetVal := 0;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
+    aRetVal := 0;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Column', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridRowProvider.Get_ColumnSpan(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
-  aRetVal := 0;
-  if IsDisconnected or (fGrid = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnSpan');
+    aRetVal := 0;
+    if IsDisconnected or (fGrid = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fGrid.ColCount;
-  Result := S_OK;
+    aRetVal := fGrid.ColCount;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_ColumnSpan', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridRowProvider.Get_ContainingGrid(out aRetVal: IRawElementProviderSimple): HResult;
@@ -7722,26 +7807,40 @@ end;
 
 function TAccessibilityStringGridRowProvider.Get_Row(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
-  aRetVal := fRow;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
+    aRetVal := fRow;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Row', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridRowProvider.Get_RowSpan(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
-  aRetVal := 1;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_RowSpan');
+    aRetVal := 1;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_RowSpan', ExceptObject);
+    aRetVal := 1;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridRowProvider.Get_SelectionContainer(out aRetVal: IRawElementProviderSimple):
@@ -7873,13 +7972,19 @@ end;
 
 function TAccessibilityStringGridRowProvider.RemoveFromSelection: HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := E_NOTIMPL;
+    Result := E_NOTIMPL;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA RemoveFromSelection', ExceptObject);
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridRowProvider.Select: HResult;
@@ -8970,52 +9075,80 @@ end;
 
 function TAccessibilityStringGridProvider.Get_ColumnCount(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnCount');
-  aRetVal := 0;
-  if IsDisconnected or (fGrid = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnCount');
+    aRetVal := 0;
+    if IsDisconnected or (fGrid = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fGrid.ColCount;
-  Result := S_OK;
+    aRetVal := fGrid.ColCount;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_ColumnCount', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridProvider.Get_CanSelectMultiple(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
-  aRetVal := False;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
+    aRetVal := False;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_CanSelectMultiple', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridProvider.Get_IsSelectionRequired(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
-  aRetVal := False;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
+    aRetVal := False;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_IsSelectionRequired', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridProvider.Get_RowCount(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_RowCount');
-  aRetVal := 0;
-  if IsDisconnected or (fGrid = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_RowCount');
+    aRetVal := 0;
+    if IsDisconnected or (fGrid = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fGrid.RowCount;
-  Result := S_OK;
+    aRetVal := fGrid.RowCount;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_RowCount', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityStringGridProvider.GetSelection(out aRetVal: PSafeArray): HResult;

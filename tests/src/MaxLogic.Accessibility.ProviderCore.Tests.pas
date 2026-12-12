@@ -102,22 +102,32 @@ type
     [Test]
     [Category('Diagnostics')]
     procedure SupplementalUiaEventFanoutMetricsCountTypes;
+    [Test]
+    procedure VirtualDisconnectBlocksDirectPropertyAndNavigationQueries;
   end;
 
 implementation
 
 uses
   System.Classes, System.Diagnostics, System.Generics.Collections, System.IOUtils, System.SysUtils, System.Variants,
-  Winapi.ActiveX, Winapi.Windows,
+  Winapi.ActiveX, Winapi.OleAcc, Winapi.Windows,
   Vcl.StdCtrls,
-  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.ProviderCore, MaxLogic.Accessibility.Scanner,
-  MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
+  MaxLogic.Accessibility.Diagnostics, MaxLogic.Accessibility.Msaa, MaxLogic.Accessibility.ProviderCore,
+  MaxLogic.Accessibility.Scanner, MaxLogic.Accessibility.TestProcessState, MaxLogic.Accessibility.UIAutomationCore,
   MaxLogic.Accessibility.UiaClientHarness;
 
 type
   // Simulates a failed allocation. EOutOfMemory is not used: the RTL never frees EHeapException objects that
   // user code creates, so each raise would leak.
   EControlledProviderFailure = class(Exception);
+
+  TVirtualDisconnectNode = class(TAccessibilityProviderNode)
+  private
+    fVirtuallyDisconnected: Boolean;
+  public
+    function IsDisconnected: Boolean; override;
+    property VirtuallyDisconnected: Boolean read fVirtuallyDisconnected write fVirtuallyDisconnected;
+  end;
 
   IPropertyProbeProvider = interface
     ['{DE586BD4-2E94-4FD5-BC77-BECA33D52749}']
@@ -1902,6 +1912,60 @@ begin
       TFile.Delete(lLogFile);
     end;
   end;
+end;
+
+function TVirtualDisconnectNode.IsDisconnected: Boolean;
+begin
+  Result := inherited IsDisconnected or fVirtuallyDisconnected;
+end;
+
+procedure TProviderCoreTests.VirtualDisconnectBlocksDirectPropertyAndNavigationQueries;
+var
+  lAccessible: IAccessible;
+  lBounds: UiaRect;
+  lChild: IRawElementProviderSimple;
+  lChildCount: Integer;
+  lChildAccess: IAccessibilityProviderChildAccess;
+  lDirectAccess: IAccessibilityProviderDirectAccess;
+  lGeometryAccess: IAccessibilityProviderGeometryAccess;
+  lHelpText: string;
+  lIntValue: Integer;
+  lName: string;
+  lNode: TVirtualDisconnectNode;
+  lProvider: IRawElementProviderSimple;
+  lRoots: PSafeArray;
+  lSpeechAccess: IAccessibilityProviderSpeechAccess;
+  lStringValue: string;
+  lValueText: string;
+begin
+  lNode := TVirtualDisconnectNode.CreateNode([1, 777], 0, nil, nil);
+  lProvider := lNode.RawElementProvider;
+  lNode.SetProperty(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId);
+  lNode.SetProperty(UIA_NamePropertyId, 'Virtual Node');
+  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderDirectAccess, lDirectAccess));
+  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderChildAccess, lChildAccess));
+  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderGeometryAccess, lGeometryAccess));
+  Assert.IsTrue(Supports(lProvider, IAccessibilityProviderSpeechAccess, lSpeechAccess));
+
+  Assert.IsTrue(lDirectAccess.TryGetIntegerProperty(UIA_ControlTypePropertyId, lIntValue));
+  Assert.AreEqual(UIA_ButtonControlTypeId, lIntValue);
+  Assert.IsTrue(lDirectAccess.TryGetStringProperty(UIA_NamePropertyId, lStringValue));
+  Assert.AreEqual('Virtual Node', lStringValue);
+
+  lNode.VirtuallyDisconnected := True;
+  Assert.IsFalse(lDirectAccess.TryGetIntegerProperty(UIA_ControlTypePropertyId, lIntValue));
+  Assert.IsFalse(lDirectAccess.TryGetStringProperty(UIA_NamePropertyId, lStringValue));
+  Assert.IsFalse(lGeometryAccess.TryGetBoundingRectangle(lBounds));
+  Assert.IsFalse(lSpeechAccess.TryGetSpeechProperties(lName, lValueText, lHelpText));
+  Assert.IsFalse(lDirectAccess.TryGetValueText(lValueText));
+  Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lChildAccess.DirectChildCount(lChildCount));
+  Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, lChildAccess.DirectChildAt(0, lChild));
+  Assert.AreEqual(UIA_E_ELEMENTNOTAVAILABLE, (lProvider as IRawElementProviderFragment).GetEmbeddedFragmentRoots(lRoots));
+
+  lAccessible := TAccessibilityMsaaBridge.CreateAccessible(lProvider);
+  Assert.AreEqual(CO_E_OBJNOTCONNECTED, lAccessible.get_accChildCount(lChildCount));
+  lAccessible := nil;
+  lNode.Disconnect;
 end;
 
 initialization

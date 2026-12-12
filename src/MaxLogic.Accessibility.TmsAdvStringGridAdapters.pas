@@ -134,7 +134,6 @@ type
     fLiveName: Boolean;
     fName: string;
     fPreparedCellLayout: TArray<TGridCellLayout>;
-    fPreparedControlCount: Integer;
     fPreparedNoMergesOrControls: Boolean;
     fPreparedScalars: TGridScalarLayout;
     fPreparedExact: Boolean;
@@ -598,14 +597,21 @@ end;
 
 function TAccessibilityAdvStringGridCellProvider.Get_Column(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
-  aRetVal := fCol;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Column');
+    aRetVal := fCol;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Column', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridCellProvider.Get_ColumnSpan(out aRetVal: Integer): HResult;
@@ -685,14 +691,21 @@ end;
 
 function TAccessibilityAdvStringGridCellProvider.Get_Row(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
-  aRetVal := fRow;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_Row');
+    aRetVal := fRow;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_Row', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridCellProvider.Get_RowSpan(out aRetVal: Integer): HResult;
@@ -736,13 +749,19 @@ end;
 
 function TAccessibilityAdvStringGridCellProvider.RemoveFromSelection: HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('RemoveFromSelection');
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := E_NOTIMPL;
+    Result := E_NOTIMPL;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA RemoveFromSelection', ExceptObject);
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridCellProvider.Select: HResult;
@@ -1501,6 +1520,11 @@ begin
   lRowCount := fPreparedViewport.RowCount;
   if (lColCount = 0) or (lRowCount > cMaxTrackedCells div lColCount) then
   begin
+    if aRemember then
+    begin
+      fPreparedCellLayout := nil;
+      fPreparedNoMergesOrControls := False;
+    end;
     Exit(False);
   end;
   if not TAccessibilityAdvStringGridAccess(fGrid).FHasCellProps then //PALOFF STWA6 protected empty-metadata check
@@ -1515,12 +1539,12 @@ begin
   if not aRemember and fPreparedNoMergesOrControls then
   begin
     Exit((TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) and //PALOFF STWA6 protected merge-count check
-      (fGrid.ControlCount = fPreparedControlCount));
+      (fGrid.ControlCount = 0));
   end;
   if aRemember then
   begin
     fPreparedNoMergesOrControls := False;
-    if TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0 then //PALOFF STWA6 protected merge-count check
+    if (TAccessibilityAdvStringGridAccess(fGrid).FMergeCount = 0) and (fGrid.ControlCount = 0) then //PALOFF STWA6 protected merge-count check
     begin
       for r := 0 to Pred(lRowCount) do
       begin
@@ -1531,12 +1555,12 @@ begin
           if TAccessibilityAdvStringGridAccess(fGrid).HasCellProperties(lCol, lRow) and //PALOFF STWA6 protected probe avoids creating cell properties
             (fGrid.CellProperties[lCol, lRow].Control <> nil) then
           begin
+            fPreparedCellLayout := nil;
             Exit(False);
           end;
         end;
       end;
       fPreparedCellLayout := nil;
-      fPreparedControlCount := fGrid.ControlCount;
       fPreparedNoMergesOrControls := True;
       Exit(True);
     end;
@@ -1558,6 +1582,10 @@ begin
         lProperties := fGrid.CellProperties[lCol, lRow];
         if lProperties.Control <> nil then
         begin
+          if aRemember then
+          begin
+            fPreparedCellLayout := nil;
+          end;
           Exit(False);
         end;
         if (lProperties.CellSpanX <> -1) or (lProperties.CellSpanY > 0) then
@@ -1569,6 +1597,10 @@ begin
           if not fPreparedViewport.ContainsCell(lCell.Base.X, lCell.Base.Y) or
             not fPreparedViewport.ContainsCell(lCell.Base.X + lCell.Span.X, lCell.Base.Y + lCell.Span.Y) then
           begin
+            if aRemember then
+            begin
+              fPreparedCellLayout := nil;
+            end;
             Exit(False);
           end;
         end;
@@ -1971,52 +2003,80 @@ end;
 
 function TAccessibilityAdvStringGridProvider.Get_ColumnCount(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnCount');
-  aRetVal := 0;
-  if IsDisconnected or (fGrid = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_ColumnCount');
+    aRetVal := 0;
+    if IsDisconnected or (fGrid = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fGrid.ColCount;
-  Result := S_OK;
+    aRetVal := fGrid.ColCount;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_ColumnCount', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridProvider.Get_CanSelectMultiple(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
-  aRetVal := False;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_CanSelectMultiple');
+    aRetVal := False;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_CanSelectMultiple', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridProvider.Get_IsSelectionRequired(out aRetVal: BOOL): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
-  aRetVal := False;
-  if IsDisconnected then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_IsSelectionRequired');
+    aRetVal := False;
+    if IsDisconnected then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  Result := S_OK;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_IsSelectionRequired', ExceptObject);
+    aRetVal := False;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridProvider.Get_RowCount(out aRetVal: Integer): HResult;
 begin
-  TAccessibilityDiagnostics.CheckProviderThread('Get_RowCount');
-  aRetVal := 0;
-  if IsDisconnected or (fGrid = nil) then
-  begin
-    Exit(UIA_E_ELEMENTNOTAVAILABLE);
-  end;
+  try
+    TAccessibilityDiagnostics.CheckProviderThread('Get_RowCount');
+    aRetVal := 0;
+    if IsDisconnected or (fGrid = nil) then
+    begin
+      Exit(UIA_E_ELEMENTNOTAVAILABLE);
+    end;
 
-  aRetVal := fGrid.RowCount;
-  Result := S_OK;
+    aRetVal := fGrid.RowCount;
+    Result := S_OK;
+  except
+    // Translate Delphi exceptions before they cross the COM boundary.
+    ReportBoundaryException('UIA Get_RowCount', ExceptObject);
+    aRetVal := 0;
+    Result := E_UNEXPECTED;
+  end;
 end;
 
 function TAccessibilityAdvStringGridProvider.GetSelection(out aRetVal: PSafeArray): HResult;
@@ -2574,6 +2634,8 @@ end;
 
 procedure TAccessibilityAdvStringGridProvider.PrepareForOwnerDisconnect;
 begin
+  fPreparedCellLayout := nil;
+  fPreparedNoMergesOrControls := False;
   if fPreparationWatch <> nil then
   begin
     fPreparationWatch.Watch(0);

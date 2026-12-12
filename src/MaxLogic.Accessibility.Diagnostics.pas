@@ -1173,12 +1173,12 @@ end;
 
 class function TAccessibilityDiagnostics.AgentBridgePipeMetrics: TAccessibilityAgentBridgePipeMetrics;
 begin
-  gDiagnosticsLock.BeginWrite;
+  gDiagnosticsLock.BeginRead;
   try
     Result := gAgentBridgePipeMetrics;
     Result.Enabled := gAgentBridgePipeMetricsEnabled;
   finally
-    gDiagnosticsLock.EndWrite;
+    gDiagnosticsLock.EndRead;
   end;
 end;
 
@@ -1238,24 +1238,24 @@ end;
 
 class function TAccessibilityDiagnostics.ListBoxFocusMetrics: TAccessibilityListBoxFocusMetrics;
 begin
-  gDiagnosticsLock.BeginWrite;
+  gDiagnosticsLock.BeginRead;
   try
     Result := gListBoxFocusMetrics;
     Result.Enabled := gListBoxFocusMetricsEnabled;
   finally
-    gDiagnosticsLock.EndWrite;
+    gDiagnosticsLock.EndRead;
   end;
 end;
 
 class function TAccessibilityDiagnostics.ProviderHotspotMetrics: TAccessibilityProviderHotspotMetrics;
 begin
-  gDiagnosticsLock.BeginWrite;
+  gDiagnosticsLock.BeginRead;
   try
     Result := gProviderHotspotMetrics;
     Result.Enabled := gProviderHotspotMetricsEnabled;
     Result.ProviderCallsOffMainThread := TInterlocked.Read(gProviderCallsOffMainThread);
   finally
-    gDiagnosticsLock.EndWrite;
+    gDiagnosticsLock.EndRead;
   end;
 end;
 
@@ -1266,12 +1266,12 @@ end;
 
 class function TAccessibilityDiagnostics.ScannerMetrics: TAccessibilityScannerMetrics;
 begin
-  gDiagnosticsLock.BeginWrite;
+  gDiagnosticsLock.BeginRead;
   try
     Result := gScannerMetrics;
     Result.Enabled := gScannerMetricsEnabled;
   finally
-    gDiagnosticsLock.EndWrite;
+    gDiagnosticsLock.EndRead;
   end;
 end;
 
@@ -2638,11 +2638,11 @@ end;
 
 class function TAccessibilityDiagnosticsInternals.NativeLabelNameSynchronizationCount: Integer;
 begin
-  gDiagnosticsLock.BeginWrite;
+  gDiagnosticsLock.BeginRead;
   try
     Result := gNativeLabelNameSynchronizationCount;
   finally
-    gDiagnosticsLock.EndWrite;
+    gDiagnosticsLock.EndRead;
   end;
 end;
 
@@ -2679,10 +2679,15 @@ begin
 end;
 
 class procedure TAccessibilityDiagnosticsInternals.PauseLogWriter(aPaused: Boolean);
+var
+  lWriter: TAccessibilityDiagnosticWriter;
 begin
-  if gDiagnosticsWriter <> nil then
+  // Do not take gDiagnosticsWriterLock: tests call PauseLogWriter(False) while Disable holds BeginWrite waiting
+  // for the paused writer to drain. gDiagnosticsWriter is only replaced while idle (ReleaseIdleWriter/finalization).
+  lWriter := gDiagnosticsWriter;
+  if lWriter <> nil then
   begin
-    gDiagnosticsWriter.Pause(aPaused);
+    lWriter.Pause(aPaused);
   end;
 end;
 
@@ -2722,8 +2727,13 @@ begin
 end;
 
 class function TAccessibilityDiagnosticsInternals.WriterAcceptingRecords: Boolean;
+var
+  lWriter: TAccessibilityDiagnosticWriter;
 begin
-  Result := (gDiagnosticsWriter <> nil) and gDiagnosticsWriter.IsEnabled;
+  // Do not take gDiagnosticsWriterLock: tests poll WriterAcceptingRecords while Disable holds BeginWrite waiting
+  // for a paused writer to drain.
+  lWriter := gDiagnosticsWriter;
+  Result := (lWriter <> nil) and lWriter.IsEnabled;
 end;
 
 class function TAccessibilityDiagnosticsInternals.WriterStarted: Boolean;

@@ -79,6 +79,8 @@ type
     [Test]
     [Category('Scanner,A11Y209')]
     procedure NameAuditExaminesHiddenSubtreesWithoutAllocatingHandles;
+    [Test]
+    procedure ScanFormRemainsSafeWhenClassInfoTableGrowsDuringScan;
   end;
 
 implementation
@@ -125,6 +127,8 @@ type
   end;
 
   TDerivedButton = class(TButton);
+
+  TScanClassProbe<T> = class(TLabel);
 
   TPanelAnsweringEditMessage = class(TPanel)
   private
@@ -1494,6 +1498,54 @@ begin
     lList.Style := lbOwnerDrawVariable;
     Assert.IsTrue((GetWindowLongPtr(lList.Handle, GWL_STYLE) and ES_PASSWORD) <> 0);
     Assert.IsFalse(TAccessibilityEditProtection.IsMasked(lList), 'The same bit is a list-box style');
+  finally
+    lForm.Free;
+  end;
+end;
+
+procedure TAccessibilityScannerTests.ScanFormRemainsSafeWhenClassInfoTableGrowsDuringScan;
+var
+  i: Integer;
+  lClasses: TArray<TControlClass>;
+  lControl: TControl;
+  lForm: TForm;
+  lPanel: TPanel;
+  lTree: IAccessibilityScanTree;
+begin
+  // Clear cached class entries so this scan forces GrowClassInfoTable mid-walk while parent holds PScannerClassInfo.
+  TAccessibilityScannerInternals.ResetProcessCaches;
+  lClasses := [
+    TScanClassProbe<Byte>, TScanClassProbe<ShortInt>, TScanClassProbe<Word>, TScanClassProbe<SmallInt>,
+    TScanClassProbe<Cardinal>, TScanClassProbe<Integer>, TScanClassProbe<UInt64>, TScanClassProbe<Int64>,
+    TScanClassProbe<Single>, TScanClassProbe<Double>, TScanClassProbe<Extended>, TScanClassProbe<Currency>,
+    TScanClassProbe<Boolean>, TScanClassProbe<ByteBool>, TScanClassProbe<WordBool>, TScanClassProbe<LongBool>,
+    TScanClassProbe<AnsiChar>, TScanClassProbe<WideChar>, TScanClassProbe<string>, TScanClassProbe<AnsiString>,
+    TScanClassProbe<WideString>, TScanClassProbe<ShortString>, TScanClassProbe<Variant>, TScanClassProbe<OleVariant>,
+    TScanClassProbe<Pointer>, TScanClassProbe<TPoint>, TScanClassProbe<TRect>, TScanClassProbe<TSize>,
+    TScanClassProbe<TGUID>, TScanClassProbe<TTimeStamp>, TScanClassProbe<TObject>, TScanClassProbe<TPersistent>,
+    TScanClassProbe<TComponent>, TScanClassProbe<TControl>, TScanClassProbe<TWinControl>, TScanClassProbe<TLabel>,
+    TScanClassProbe<TEdit>, TScanClassProbe<TButton>, TScanClassProbe<TPanel>, TScanClassProbe<TForm>,
+    TScanClassProbe<TCheckBox>, TScanClassProbe<TRadioButton>, TScanClassProbe<TListBox>, TScanClassProbe<TMemo>,
+    TScanClassProbe<TComboBox>, TScanClassProbe<TStaticText>
+  ];
+  lForm := TForm.CreateNew(nil);
+  try
+    lForm.Caption := 'Class Growth Form';
+    lPanel := TPanel.Create(lForm);
+    lPanel.Parent := lForm;
+    lPanel.Caption := 'Container';
+    for i := 0 to High(lClasses) do
+    begin
+      lControl := lClasses[i].Create(lForm);
+      lControl.Parent := lPanel;
+      TLabel(lControl).Caption := Format('Probe %d', [i]);
+    end;
+
+    lTree := TAccessibilityScanner.ScanForm(lForm);
+    Assert.IsNotNull(lTree);
+    Assert.IsNotNull(lTree.FindNode(lPanel));
+    Assert.AreEqual(Integer(Length(lClasses)), lTree.FindNode(lPanel).ChildCount);
+    Assert.AreEqual('Probe 45', lTree.FindNode(lPanel).Child(High(lClasses)).Name);
   finally
     lForm.Free;
   end;

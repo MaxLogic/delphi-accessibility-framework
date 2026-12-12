@@ -468,7 +468,7 @@ type
     aActivityId: WideString): HRESULT; stdcall;
 
 var
-  gUIAutomationCoreModule: HMODULE;
+  gUIAutomationCoreModule: NativeInt;
   gUIAutomationCoreModulePinned: Boolean;
   gUIAutomationCoreProcs: array[TUIAutomationCoreExport] of Pointer;
   gUIAutomationCoreResolveCounts: array[TUIAutomationCoreExport] of Integer;
@@ -509,7 +509,7 @@ function UIAutomationCoreModule: HMODULE;
 var
   lModule: HMODULE;
 begin
-  Result := gUIAutomationCoreModule;
+  Result := HMODULE(TInterlocked.CompareExchange(gUIAutomationCoreModule, 0, 0));
   if Result <> 0 then
   begin
     Exit;
@@ -525,10 +525,10 @@ begin
         RaiseLastOSError;
       end;
 
-      gUIAutomationCoreModule := lModule;
+      TInterlocked.Exchange(gUIAutomationCoreModule, NativeInt(lModule));
     end;
 
-    Result := gUIAutomationCoreModule;
+    Result := HMODULE(gUIAutomationCoreModule);
   finally
     gImportLock.EndWrite;
   end;
@@ -629,7 +629,7 @@ var
   lName: AnsiString;
 begin
   Result := False;
-  lModule := LoadUIAutomationCoreLibrary;
+  lModule := LoadLibraryEx(PChar(UIAutomationCoreDll), 0, LibraryLoadFlags);
   if lModule = 0 then
   begin
     Exit;
@@ -660,7 +660,7 @@ var
   lName: AnsiString;
 begin
   Result := False;
-  lModule := LoadUIAutomationCoreLibrary;
+  lModule := LoadLibraryEx(PChar(UIAutomationCoreDll), 0, LibraryLoadFlags);
   if lModule = 0 then
   begin
     Exit;
@@ -669,6 +669,11 @@ begin
   try
     for lExport := Low(TUIAutomationCoreExport) to High(TUIAutomationCoreExport) do
     begin
+      if lExport = uiceRaiseNotificationEvent then
+      begin
+        // Optional on older Windows releases; ResolveUIAutomationCoreProcLocked degrades gracefully.
+        Continue;
+      end;
       lName := AnsiString(ExportName(lExport)); //PALOFF WARN52 explicit DLL export encoding
       if GetProcAddress(lModule, PAnsiChar(lName)) = nil then
       begin

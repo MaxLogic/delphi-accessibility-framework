@@ -411,7 +411,7 @@ type
   end;
 
 var
-  gClassInfoBuckets: TArray<TScannerClassInfo>;
+  gClassInfoBuckets: TArray<PScannerClassInfo>;
   gClassInfoCount: Integer;
   gClassInfoMask: NativeUInt;
   gRetainedHooks: TList<TAccessibilityControlHook>;
@@ -504,10 +504,28 @@ begin
   end;
 end;
 
+procedure ClearClassInfoTable;
+var
+  i: Integer;
+begin
+  for i := 0 to High(gClassInfoBuckets) do
+  begin
+    if gClassInfoBuckets[i] <> nil then
+    begin
+      Dispose(gClassInfoBuckets[i]);
+      gClassInfoBuckets[i] := nil;
+    end;
+  end;
+  gClassInfoBuckets := nil;
+  gClassInfoCount := 0;
+  gClassInfoMask := 0;
+end;
+
 procedure GrowClassInfoTable;
 var
   i: Integer;
-  lNewBuckets: TArray<TScannerClassInfo>;
+  lEntry: PScannerClassInfo;
+  lNewBuckets: TArray<PScannerClassInfo>;
   lNewCapacity: Integer;
   lNewMask: NativeUInt;
   lSlot: NativeUInt;
@@ -522,15 +540,16 @@ begin
   lNewMask := NativeUInt(lNewCapacity - 1);
   for i := 0 to High(gClassInfoBuckets) do
   begin
-    if gClassInfoBuckets[i].ControlClass <> nil then
+    lEntry := gClassInfoBuckets[i];
+    if lEntry <> nil then
     begin
-      lSlot := ((NativeUInt(gClassInfoBuckets[i].ControlClass) shr 4) xor
-        (NativeUInt(gClassInfoBuckets[i].ControlClass) shr 12)) and lNewMask;
-      while lNewBuckets[lSlot].ControlClass <> nil do
+      lSlot := ((NativeUInt(lEntry.ControlClass) shr 4) xor
+        (NativeUInt(lEntry.ControlClass) shr 12)) and lNewMask;
+      while lNewBuckets[lSlot] <> nil do
       begin
         lSlot := (lSlot + 1) and lNewMask;
       end;
-      lNewBuckets[lSlot] := gClassInfoBuckets[i];
+      lNewBuckets[lSlot] := lEntry;
     end;
   end;
   gClassInfoBuckets := lNewBuckets;
@@ -539,6 +558,7 @@ end;
 
 function GetScannerClassInfoForClass(aClass: TClass): PScannerClassInfo;
 var
+  lEntry: PScannerClassInfo;
   lSlot: NativeUInt;
 begin
   if (Length(gClassInfoBuckets) = 0) or ((gClassInfoCount + 1) * 3 >= Length(gClassInfoBuckets) * 2) then
@@ -547,19 +567,22 @@ begin
   end;
 
   lSlot := ((NativeUInt(aClass) shr 4) xor (NativeUInt(aClass) shr 12)) and gClassInfoMask;
-  while gClassInfoBuckets[lSlot].ControlClass <> nil do
+  while gClassInfoBuckets[lSlot] <> nil do
   begin
     if gClassInfoBuckets[lSlot].ControlClass = aClass then
     begin
-      Exit(@gClassInfoBuckets[lSlot]);
+      Exit(gClassInfoBuckets[lSlot]);
     end;
     lSlot := (lSlot + 1) and gClassInfoMask;
   end;
 
-  gClassInfoBuckets[lSlot].ControlClass := aClass;
-  gClassInfoBuckets[lSlot].Flags := ComputeClassFlags(aClass);
+  New(lEntry);
+  lEntry^ := Default(TScannerClassInfo);
+  lEntry.ControlClass := aClass;
+  lEntry.Flags := ComputeClassFlags(aClass);
+  gClassInfoBuckets[lSlot] := lEntry;
   Inc(gClassInfoCount);
-  Result := @gClassInfoBuckets[lSlot];
+  Result := lEntry;
 end;
 
 function GetScannerClassInfo(aObject: TObject): PScannerClassInfo; inline;
@@ -3489,9 +3512,7 @@ class procedure TAccessibilityScannerInternals.ResetProcessCaches;
 begin
   // Test hook: forget the per-class metadata/mask lookups and drop the empty retained hook list, so a test leaves the
   // scanner as it found it. Both are rebuilt on demand; production code never calls this.
-  gClassInfoBuckets := nil;
-  gClassInfoCount := 0;
-  gClassInfoMask := 0;
+  ClearClassInfoTable;
   if (gRetainedHooks <> nil) and (gRetainedHooks.Count = 0) then
   begin
     FreeAndNil(gRetainedHooks);
@@ -3588,9 +3609,7 @@ initialization
 finalization
   TAccessibilityScanner.ReleaseRetainedControlHooks;
   FreeAndNil(gRetainedHooks);
-  gClassInfoBuckets := nil;
-  gClassInfoCount := 0;
-  gClassInfoMask := 0;
+  ClearClassInfoTable;
   gMaskRtti.Free;
 
 end.

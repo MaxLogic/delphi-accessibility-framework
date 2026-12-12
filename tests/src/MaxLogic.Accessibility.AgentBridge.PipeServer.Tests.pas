@@ -862,11 +862,6 @@ begin
   fRelease[aIndex].SetEvent;
 end;
 
-procedure TAccessibilityAgentBridgePipeServerTests.TearDown;
-begin
-  TAccessibilityTestProcessState.ReleaseCaches;
-end;
-
 procedure TAccessibilityAgentBridgePipeServerTests.DefaultAdmissionReturnsBusyWhileCaptureIsQueued;
 var
   lCaptureQueued: TEvent;
@@ -1954,6 +1949,11 @@ begin
   CheckStopDuringCapture(True);
 end;
 {$ENDIF}
+
+procedure TAccessibilityAgentBridgePipeServerTests.TearDown;
+begin
+  TAccessibilityTestProcessState.ReleaseCaches;
+end;
 
 procedure TAccessibilityAgentBridgePipeServerTests.LargeRequestReadDoesNotResizeBufferPerByte;
 const

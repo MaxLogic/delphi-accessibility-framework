@@ -22,7 +22,7 @@ The two capabilities complement each other but prove different things: bridge re
 
 ## Screen-reader installation
 
-In Delphi 12, add this repository's `src` directory to the VCL application's Delphi unit search path for each configuration and platform you build. The framework units need no separate include directory. Add `MaxLogic.Accessibility.Manager` to the project uses clause. For the optional TMS adapter, include `MaxLogic.Accessibility.TmsAdvStringGridAdapters` and make the installed TMS units, including `AdvGrid`, available to the same compiler target.
+In Delphi 12, add this repository's `src` directory to the VCL application's Delphi unit search path for each configuration and platform you build. The framework units need no separate include directory. Add `MaxLogic.Accessibility.Manager` to the project uses clause. For the optional TMS adapter, include `MaxLogic.Accessibility.TmsAdvStringGridAdapters` and make the installed TMS units, including `AdvGrid`, available to the same compiler target. For the optional Agent Bridge diagnostic automation units, also add `src\bridge` to the unit search path.
 
 VCL initializes the main thread as a COM single-threaded apartment (STA) by default unless the application requests a multithreaded apartment (MTA). The framework's UI Automation providers require an STA so COM can deliver callbacks on the VCL thread.
 

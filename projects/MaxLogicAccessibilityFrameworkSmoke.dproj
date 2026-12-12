@@ -94,12 +94,9 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.UIAutomationCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclAdapters.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.ActionMenus.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.EditProtection.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.NativeLabels.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.RuntimeSync.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclControlProvider.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclGridCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclHelpers.pas"/>

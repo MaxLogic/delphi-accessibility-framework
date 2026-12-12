@@ -2316,7 +2316,7 @@ procedure TAccessibilityAgentBridgeTests.FormMapReferenceGenerationAvoidsFormatP
 var
   lSourceText: string;
 begin
-  lSourceText := ReadRepoText('src\MaxLogic.Accessibility.AgentBridge.pas');
+  lSourceText := ReadRepoText('src\bridge\MaxLogic.Accessibility.AgentBridge.pas');
 
   Assert.IsFalse(Pos('Format(''@a%d''', lSourceText) > 0,
     'Agent bridge refs are generated for every mapped control; avoid Format parser and variant allocation here.');

@@ -39,7 +39,7 @@
     <DCC_ExeOutput>..\bin\$(Platform)\$(Config)</DCC_ExeOutput>
     <DCC_DcuOutput>..\dcu\$(MSBuildProjectName)\$(Platform)\$(Config)</DCC_DcuOutput>
     <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Winapi;$(DCC_Namespace)</DCC_Namespace>
-    <DCC_UnitSearchPath>..\src;..\demos;..\lib\MaxLogicFoundation;src;$(BDS)\source\DUnitX;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+    <DCC_UnitSearchPath>..\src;..\src\bridge;..\demos;..\lib\MaxLogicFoundation;src;$(BDS)\source\DUnitX;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
     <DCC_UsePackage>rtl;vcl;$(DCC_UsePackage)</DCC_UsePackage>
     <DCC_Warnings>True</DCC_Warnings>
     <DCC_Hints>True</DCC_Hints>
@@ -105,8 +105,8 @@
     <DCCReference Include="src\MaxLogic.Accessibility.UiaClientHarness.pas"/>
     <DCCReference Include="src\MaxLogic.Accessibility.VclAdapters.Tests.pas"/>
     <DCCReference Include="..\demos\AccessibilityDemoMainForm.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.PipeServer.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.PipeServer.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.Framework.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.Diagnostics.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.Hints.pas"/>
@@ -120,12 +120,13 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.UIAutomationCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclAdapters.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.ActionMenus.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.Capture.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.DBGrid.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas"/>
+    <DCCReference Include="..\src\bridge\MaxLogic.Accessibility.AgentBridge.Properties.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.EditProtection.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.NativeLabels.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.RuntimeSync.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas"/>
-    <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclControlProvider.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclGridCore.pas"/>
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclHelpers.pas"/>

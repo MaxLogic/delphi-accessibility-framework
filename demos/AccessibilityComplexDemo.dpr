@@ -15,7 +15,11 @@ uses
   {$IFEND}
   AccessibilityDemoMainForm in 'AccessibilityDemoMainForm.pas' {AccessibilityDemoMainForm},
   MaxLogic.Accessibility.AgentBridge in '..\src\MaxLogic.Accessibility.AgentBridge.pas',
+  MaxLogic.Accessibility.ActionMenus in '..\src\MaxLogic.Accessibility.ActionMenus.pas',
   MaxLogic.Accessibility.AgentBridge.Capture in '..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas',
+  MaxLogic.Accessibility.EditProtection in '..\src\MaxLogic.Accessibility.EditProtection.pas',
+  MaxLogic.Accessibility.NativeLabels in '..\src\MaxLogic.Accessibility.NativeLabels.pas',
+  MaxLogic.Accessibility.RuntimeSync in '..\src\MaxLogic.Accessibility.RuntimeSync.pas',
   MaxLogic.Accessibility.AgentBridge.LayoutCheck in '..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas',
   MaxLogic.Accessibility.AgentBridge.PipeServer in '..\src\MaxLogic.Accessibility.AgentBridge.PipeServer.pas',
   MaxLogic.Accessibility.AgentBridge.Properties in '..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas',

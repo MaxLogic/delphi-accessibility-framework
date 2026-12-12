@@ -5,7 +5,11 @@ program MaxLogicAccessibilityFrameworkSmoke;
 uses
   System.Classes, System.SysUtils, System.Types, System.Variants, Winapi.ActiveX, Winapi.Messages, Winapi.Windows,
   Vcl.Buttons, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls, Vcl.Forms, Vcl.Grids, Vcl.StdCtrls, AdvGrid,
+  MaxLogic.Accessibility.ActionMenus in '..\src\MaxLogic.Accessibility.ActionMenus.pas',
   MaxLogic.Accessibility.AgentBridge.Capture in '..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas',
+  MaxLogic.Accessibility.EditProtection in '..\src\MaxLogic.Accessibility.EditProtection.pas',
+  MaxLogic.Accessibility.NativeLabels in '..\src\MaxLogic.Accessibility.NativeLabels.pas',
+  MaxLogic.Accessibility.RuntimeSync in '..\src\MaxLogic.Accessibility.RuntimeSync.pas',
   MaxLogic.Accessibility.AgentBridge.LayoutCheck in '..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas',
   MaxLogic.Accessibility.AgentBridge.Properties in '..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas',
   MaxLogic.Accessibility.Framework in '..\src\MaxLogic.Accessibility.Framework.pas',

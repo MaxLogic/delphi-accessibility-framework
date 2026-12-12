@@ -116,7 +116,11 @@
     <DCCReference Include="..\src\MaxLogic.Accessibility.Diagnostics.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.Manager.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.TmsAdvStringGridAdapters.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.ActionMenus.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Capture.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.EditProtection.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.NativeLabels.pas" />
+    <DCCReference Include="..\src\MaxLogic.Accessibility.RuntimeSync.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.LayoutCheck.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.AgentBridge.Properties.pas" />
     <DCCReference Include="..\src\MaxLogic.Accessibility.VclControlProvider.pas" />

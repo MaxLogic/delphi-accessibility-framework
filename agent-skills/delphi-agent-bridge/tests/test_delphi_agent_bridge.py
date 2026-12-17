@@ -1,12 +1,13 @@
 import json
 import ctypes
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
@@ -46,6 +47,20 @@ class DelphiAgentBridgeTests(unittest.TestCase):
             capture_output=True,
             encoding="utf-8",
         )
+
+    def test_real_input_lease_and_audio_commands_are_not_offered(self) -> None:
+        helper = load_helper_module()
+        parser = helper.build_parser()
+        removed = [
+            "announce", "takeover", "release", "foreground-session", "activate-window",
+            "move-to-control", "click-control", "double-click-control", "right-click-control",
+            "move", "click", "double-click", "press", "tab", "type-text", "key-chord", "clear-and-type",
+        ]
+        for command in removed:
+            with self.subTest(command=command):
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as raised:
+                    parser.parse_args([command])
+                self.assertEqual(2, raised.exception.code)
 
     def test_foreground_window_command_is_documented_in_help(self) -> None:
         result = self.run_helper("--help")
@@ -2714,7 +2729,7 @@ class DelphiAgentBridgeTests(unittest.TestCase):
         self.assertEqual(["yes", "no"], [b["role"] for b in task_dlg["buttons"]])
         self.assertEqual("uia", task_dlg["buttons"][0]["source"])
 
-    def test_dialog_dismiss_uses_bm_click_for_classic_and_uia_invoke_for_task_dialog(self) -> None:
+    def test_dialog_dismiss_uses_button_command_for_classic_and_uia_invoke_for_task_dialog(self) -> None:
         helper = load_helper_module()
         classic_dialog = {
             "hwnd": 2001,
@@ -2768,7 +2783,11 @@ class DelphiAgentBridgeTests(unittest.TestCase):
         actions: list[tuple[object, ...]] = []
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
-            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(
+                helper,
+                "click_classic_dialog_button",
+                side_effect=lambda h: actions.append(("button_command", h)) or "WM_COMMAND",
+            ),
             mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
         ):
             out = StringIO()
@@ -2776,15 +2795,19 @@ class DelphiAgentBridgeTests(unittest.TestCase):
                 rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "yes"])
         self.assertEqual(0, rc)
         payload = json.loads(out.getvalue())
-        self.assertEqual("BM_CLICK", payload["method"])
+        self.assertEqual("WM_COMMAND", payload["method"])
         self.assertTrue(payload["dismissed"])
-        self.assertEqual([("bm_click", 2011)], actions)
+        self.assertEqual([("button_command", 2011)], actions)
 
         actions.clear()
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[file_dialog]),
             mock.patch.object(helper, "set_dialog_file_name", side_effect=lambda h, name: actions.append(("set_file", h, name))),
-            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(
+                helper,
+                "click_classic_dialog_button",
+                side_effect=lambda h: actions.append(("button_command", h)) or "WM_COMMAND",
+            ),
             mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
         ):
             out = StringIO()
@@ -2792,7 +2815,7 @@ class DelphiAgentBridgeTests(unittest.TestCase):
                 rc = helper.main(["dialog-dismiss", "--pid", "77", "--file-name", r"C:\tmp\demo.txt", "--button", "ok"])
         self.assertEqual(0, rc)
         self.assertTrue(json.loads(out.getvalue())["dismissed"])
-        self.assertEqual([("set_file", 2021, r"C:\tmp\demo.txt"), ("bm_click", 2022)], actions)
+        self.assertEqual([("set_file", 2021, r"C:\tmp\demo.txt"), ("button_command", 2022)], actions)
 
         actions.clear()
         with (
@@ -2817,7 +2840,11 @@ class DelphiAgentBridgeTests(unittest.TestCase):
         actions.clear()
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[ambiguous_dialog]),
-            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(
+                helper,
+                "click_classic_dialog_button",
+                side_effect=lambda h: actions.append(("button_command", h)) or "WM_COMMAND",
+            ),
         ):
             out = StringIO()
             with redirect_stdout(out):
@@ -2829,13 +2856,72 @@ class DelphiAgentBridgeTests(unittest.TestCase):
         actions.clear()
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog, file_dialog]),
-            mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: actions.append(("bm_click", h))),
+            mock.patch.object(
+                helper,
+                "click_classic_dialog_button",
+                side_effect=lambda h: actions.append(("button_command", h)) or "WM_COMMAND",
+            ),
         ):
             out = StringIO()
             with redirect_stdout(out):
                 rc = helper.main(["dialog-dismiss", "--pid", "77", "--button", "ok"])
         self.assertNotEqual(0, rc)
         self.assertEqual([], actions)
+
+    def test_dialog_dismiss_closes_a_classic_dialog_behind_another_window(self) -> None:
+        # Live regression: BM_CLICK did not press the default button of a message box that was
+        # behind another window, so the dialog stayed open.
+        def open_message_box(title: str) -> subprocess.Popen:
+            code = (
+                "import ctypes, sys; "
+                f"sys.exit(ctypes.windll.user32.MessageBoxW(0, 'dialog-dismiss test', '{title}', 1))"
+            )
+            return subprocess.Popen([sys.executable, "-c", code])
+
+        def wait_for_dialog(pid: int) -> dict:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                listed = json.loads(self.run_helper("dialog-list", "--pid", str(pid)).stdout)
+                if listed.get("dialogs"):
+                    return listed["dialogs"][0]
+                time.sleep(0.1)
+            self.fail(f"No dialog appeared for process {pid}.")
+
+        target = open_message_box("DismissTestTarget")
+        front = None
+        try:
+            target_dialog = wait_for_dialog(target.pid)
+            front = open_message_box("DismissTestFront")
+            front_dialog = wait_for_dialog(front.pid)
+            deadline = time.monotonic() + 5
+            foreground_hwnd = None
+            while time.monotonic() < deadline and foreground_hwnd != front_dialog["hwnd"]:
+                time.sleep(0.1)
+                foreground_hwnd = json.loads(self.run_helper("foreground-window").stdout)["window"].get("hwnd")
+            if foreground_hwnd != front_dialog["hwnd"]:
+                self.skipTest("Could not place a second window in front of the target dialog.")
+            self.assertNotEqual(target_dialog["hwnd"], foreground_hwnd)
+
+            result = self.run_helper(
+                "dialog-dismiss", "--pid", str(target.pid), "--button", "ok", "--timeout-ms", "3000"
+            )
+            payload = json.loads(result.stdout)
+
+            self.assertEqual(0, result.returncode, result.stdout)
+            self.assertTrue(payload["dismissed"])
+            self.assertEqual("WM_COMMAND", payload["method"])
+            self.assertEqual(1, target.wait(timeout=5), "The message box must return IDOK.")
+        finally:
+            for process in (target, front):
+                if process is None:
+                    continue
+                if process.poll() is None:
+                    self.run_helper("dialog-dismiss", "--pid", str(process.pid), "--button", "cancel")
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
 
     def test_dialog_dismiss_verifies_handle_closure_and_reports_dismissed_flag(self) -> None:
         helper = load_helper_module()
@@ -2856,7 +2942,7 @@ class DelphiAgentBridgeTests(unittest.TestCase):
         open_states = iter([True, False])
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
-            mock.patch.object(helper, "click_classic_dialog_button"),
+            mock.patch.object(helper, "click_classic_dialog_button", return_value="WM_COMMAND"),
             mock.patch.object(helper, "is_dialog_open", side_effect=lambda _h: next(open_states, False)),
         ):
             out = StringIO()
@@ -2869,7 +2955,7 @@ class DelphiAgentBridgeTests(unittest.TestCase):
 
         with (
             mock.patch.object(helper, "list_native_dialogs", return_value=[classic_dialog]),
-            mock.patch.object(helper, "click_classic_dialog_button"),
+            mock.patch.object(helper, "click_classic_dialog_button", return_value="WM_COMMAND"),
             mock.patch.object(helper, "is_dialog_open", return_value=True),
         ):
             out = StringIO()
@@ -3487,7 +3573,11 @@ class DelphiAgentBridgeTests(unittest.TestCase):
                     mock.patch.object(helper, "get_window_text", side_effect=lambda h: texts.get(helper.hwnd_to_int(h), "")),
                     mock.patch.object(helper, "hwnd_child_windows", side_effect=lambda h: children.get(helper.hwnd_to_int(h), [])),
                     mock.patch.object(helper, "run_powershell_json", side_effect=exc),
-                    mock.patch.object(helper, "click_classic_dialog_button", side_effect=lambda h: clicked.append(h)),
+                    mock.patch.object(
+                        helper,
+                        "click_classic_dialog_button",
+                        side_effect=lambda h: clicked.append(h) or "WM_COMMAND",
+                    ),
                     mock.patch.object(helper, "wait_for_dialog_closed", return_value=True),
                 ):
                     out_list = StringIO()
@@ -3510,7 +3600,7 @@ class DelphiAgentBridgeTests(unittest.TestCase):
                 self.assertEqual(0, rc_dismiss)
                 dismiss_payload = json.loads(out_dismiss.getvalue())
                 self.assertTrue(dismiss_payload["ok"])
-                self.assertEqual("BM_CLICK", dismiss_payload["method"])
+                self.assertEqual("WM_COMMAND", dismiss_payload["method"])
                 self.assertTrue(dismiss_payload["dismissed"])
                 self.assertEqual([7012], clicked)
 

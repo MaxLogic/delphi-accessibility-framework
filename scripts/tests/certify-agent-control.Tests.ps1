@@ -260,22 +260,19 @@ sys.exit(2)
         Get-Content -LiteralPath ([IO.Path]::ChangeExtension($lHelper, '.count')) | Should -Be '2'
     }
 
-    It 'removes only owned cache/temp residue and preserves evidence' {
+    It 'removes only owned cache residue and preserves evidence' {
         $lRoot = Join-Path $TestDrive 'cleanup-repo'
         $lScriptsCache = Join-Path $lRoot 'agent-skills\delphi-agent-bridge\scripts\__pycache__'
         $lTestsCache = Join-Path $lRoot 'agent-skills\delphi-agent-bridge\tests\__pycache__'
-        $lTemp = Join-Path $TestDrive 'owned-temp'
         $lEvidence = Join-Path $TestDrive 'evidence\result.jsonl'
         $null = New-Item -ItemType Directory -Path $lScriptsCache -Force
         $null = New-Item -ItemType Directory -Path $lTestsCache -Force
-        $null = New-Item -ItemType Directory -Path $lTemp -Force
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $lEvidence) -Force
         Set-Content -LiteralPath $lEvidence -Value 'evidence'
 
-        Remove-AgentControlResidue -RepoRoot $lRoot -TempPath $lTemp
+        Remove-AgentControlResidue -RepoRoot $lRoot
         Test-Path -LiteralPath $lScriptsCache | Should -BeFalse
         Test-Path -LiteralPath $lTestsCache | Should -BeFalse
-        Test-Path -LiteralPath $lTemp | Should -BeFalse
         Test-Path -LiteralPath $lEvidence | Should -BeTrue
     }
 

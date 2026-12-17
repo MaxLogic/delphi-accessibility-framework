@@ -3,8 +3,11 @@
 ## 2026-12-17
 
 ### Changed
-- Renamed the agent skill `windows-desktop-control` to `delphi-agent-bridge` and its helper to `agent-skills/delphi-agent-bridge/scripts/delphi_agent_bridge.py`. The skill now covers only the agent bridge plus read-only inspection (`dialog-list`, `dialog-dismiss`, `windows-list`, `wait-window`, `win32-map`, `uia-map`, `screenshot-window`, `foreground-window`). Update any installed skill link and any script that calls the old path.
+- Renamed the agent skill `windows-desktop-control` to `delphi-agent-bridge` and its helper to `agent-skills/delphi-agent-bridge/scripts/delphi_agent_bridge.py`. The skill now covers only the agent bridge, native-dialog handling (`dialog-list`, and `dialog-dismiss`, which sets a file name and presses the chosen button without physical input) and read-only inspection (`windows-list`, `wait-window`, `win32-map`, `uia-map`, `screenshot-window`, `foreground-window`). Update any installed skill link and any script that calls the old path.
 - `scripts/certify-agent-control.ps1` certifies bridge commands only; `-Mode` accepts `Background`.
+
+### Fixed
+- `dialog-dismiss` now closes a classic dialog that is behind another window when the chosen button is the default button (for example OK in a message box). It posts the button's `WM_COMMAND` to the dialog instead of `BM_CLICK`, which only took effect on the active window, and reports `method:"WM_COMMAND"`.
 
 ### Removed
 - Real-input commands of the helper (`activate-window`, `move-to-control`, `click-control`, `double-click-control`, `right-click-control`, `move`, `click`, `double-click`, `press`, `tab`, `type-text`, `key-chord`, `clear-and-type`), the `foreground-session` lease with its watchdog, and the audible `announce`, `takeover` and `release` commands with their WAV files. Agents use their own computer-use tooling when a test needs real mouse or keyboard input.

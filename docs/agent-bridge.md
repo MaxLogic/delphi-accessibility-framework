@@ -10,7 +10,7 @@ This repository serves three separate purposes:
 
 - screen-reader accessibility for Delphi VCL applications, with NVDA as the primary practical target
 - application control bridge support for Delphi VCL applications that opt in to framework diagnostics
-- the `delphi-agent-bridge` agent skill and its Python helper, which drive the bridge and add read-only Win32, UIA, and screenshot inspection
+- the `delphi-agent-bridge` agent skill and its Python helper, which drive the bridge and add native-dialog handling and read-only Win32, UIA, and screenshot inspection
 
 Those purposes share code and evidence, but they should not be collapsed into one concept. Bridge commands (the protocol's `background-command-mode` capability and `driveMode:"background-command"` evidence) prove process-local application and VCL behavior. They are not human-equivalent input, external UIA, or NVDA proof. Actual mouse, keyboard, accelerator, menu, IME, drag/drop, capture, and screen-reader behavior needs real input, which the helper does not send; an agent uses its own computer-use tooling for that, and UIA and NVDA still require their own observations.
 

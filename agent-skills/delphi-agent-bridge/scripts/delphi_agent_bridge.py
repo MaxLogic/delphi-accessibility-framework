@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Client for the MaxLogic Delphi VCL agent bridge, with read-only Win32 and UIA inspection helpers."""
+"""Client for the MaxLogic Delphi VCL agent bridge, with native-dialog and read-only Win32/UIA helpers."""
 
 from __future__ import annotations
 
@@ -35,12 +35,15 @@ FASTER_SEMANTIC_ALTERNATIVES = [
 
 PW_RENDERFULLCONTENT = 0x00000002
 SRCCOPY = 0x00CC0020
+GA_PARENT = 1
 GA_ROOTOWNER = 3
 GW_HWNDNEXT = 2
 GW_OWNER = 4
 GW_CHILD = 5
 GWL_STYLE = -16
 BM_CLICK = 0x00F5
+WM_COMMAND = 0x0111
+BN_CLICKED = 0
 WM_SETTEXT = 0x000C
 BS_TYPEMASK = 0x0000000F
 PUSH_BUTTON_STYLES = {0x0, 0x1, 0xC, 0xD, 0xE, 0xF}
@@ -2255,9 +2258,24 @@ def set_dialog_file_name(file_edit_hwnd: int, file_name: str) -> None:
     user32.SendMessageW(int_to_hwnd(file_edit_hwnd), WM_SETTEXT, 0, ctypes.addressof(buffer))
 
 
-def click_classic_dialog_button(button_hwnd: int) -> None:
-    if not user32.PostMessageW(int_to_hwnd(button_hwnd), BM_CLICK, 0, 0):
+def click_classic_dialog_button(button_hwnd: int) -> str:
+    """Press a classic dialog button without input and return the method used.
+
+    BM_CLICK only takes effect while the dialog is the active window, so a dialog
+    behind another window stayed open. Posting the WM_COMMAND/BN_CLICKED that a
+    real click sends to the button's parent works for a background dialog too.
+    """
+    button = int_to_hwnd(button_hwnd)
+    parent = user32.GetAncestor(button, GA_PARENT)
+    control_id = int(user32.GetDlgCtrlID(button))
+    if hwnd_to_int(parent) != 0 and control_id > 0:
+        wparam = (BN_CLICKED << 16) | (control_id & 0xFFFF)
+        if not user32.PostMessageW(parent, WM_COMMAND, wparam, button_hwnd):
+            raise OSError(f"PostMessageW(WM_COMMAND) failed: {ctypes.get_last_error()}")
+        return "WM_COMMAND"
+    if not user32.PostMessageW(button, BM_CLICK, 0, 0):
         raise OSError(f"PostMessageW(BM_CLICK) failed: {ctypes.get_last_error()}")
+    return "BM_CLICK"
 
 
 def is_dialog_open(hwnd: int) -> bool:
@@ -2362,8 +2380,7 @@ def command_dialog_dismiss(args: argparse.Namespace) -> int:
             btn_hwnd = int(matched_button.get("hwnd") or 0)
             if btn_hwnd <= 0:
                 return fail("Matched dialog button has no HWND.", pid=args.pid, hwnd=dialog["hwnd"])
-            click_classic_dialog_button(btn_hwnd)
-            method = "BM_CLICK"
+            method = click_classic_dialog_button(btn_hwnd)
 
         dialog_hwnd = int(dialog["hwnd"])
         dismissed = wait_for_dialog_closed(dialog_hwnd, timeout_ms)
@@ -2815,7 +2832,7 @@ def add_wait_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="MaxLogic Delphi agent bridge client with read-only Win32 and UIA inspection helpers.")
+    parser = argparse.ArgumentParser(description="MaxLogic Delphi agent bridge client with native-dialog and read-only Win32/UIA helpers.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("bridge-request")

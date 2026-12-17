@@ -48,13 +48,22 @@ Invoke-BridgeCommand -ArgumentList @('bridge-layout-check', '--pipe-name', $lPip
 
 Replace example refs with fresh values from a current map. `--target` is
 `focused` (default), `handle` with `--handle HWND`, or `name` with `--name
-FormName`. Use `fast-map` geometry for coordinates; `--detail full` adds native
-captions, values, hints, and role-specific state without accessibility scanning.
-`--pipe-name` selects an explicit bridge; without it `fast-map` and
-`fast-semantic-map` try `MaxLogicAccessibilityAgentBridge.<pid>` and then fall
-back. `fast-semantic-map` uses `--target handle --handle HWND`, not `--hwnd`.
-Read `elapsedMs`, bridge timing, and `fallbackAttempts` to distinguish
-in-process work from the Win32 or external UIA fallback.
+FormName`. Use `fast-map` geometry for coordinates; with a bridge, `--detail
+full` adds native captions, values, hints, and role-specific state without
+accessibility scanning. `--pipe-name` selects an explicit bridge; without it
+`fast-map` and `fast-semantic-map` try `MaxLogicAccessibilityAgentBridge.<pid>`
+and then fall back. `fast-semantic-map` uses `--target handle --handle HWND`,
+not `--hwnd`.
+
+Check the result source before relying on it:
+
+| Command | Result from the bridge | Fallback result |
+| --- | --- | --- |
+| `fast-map` | `mapSource:"maxlogic-bridge"`, with `bridgeElapsedMs` | `mapSource:"win32"`; `--detail full` adds window text only |
+| `fast-semantic-map` | `mapSource:"maxlogic-provider"`, `semanticBypass:true` | `source:"uia-dotnet-cache"`, `slowSemanticPath:true` |
+
+`fallbackAttempts` lists failed bridge attempts; it is absent when no bridge
+pipe was tried.
 
 ## Change
 
@@ -71,7 +80,9 @@ Invoke-BridgeCommand -ArgumentList @('bridge-call', '--pipe-name', $lPipe, '--na
 ```
 
 A control mutation uses either `--ref`, or `--form-name`/`--form-hwnd` plus
-`--control-name`. `bridge-select --texts 'One' 'Three'` replaces a
+`--control-name`. `bridge-get-property` and `bridge-set-property` also accept
+`--form-name`/`--form-hwnd` alone to address the form itself.
+`bridge-select --texts 'One' 'Three'` replaces a
 multi-selection; `--clear-selection` clears it. Single-select lists and combos
 use `--index` or `--text`.
 
@@ -85,9 +96,10 @@ Invoke-BridgeCommand -ArgumentList @('bridge-invoke', '--pipe-name', $lPipe, '--
 Invoke-BridgeCommand -ArgumentList @('bridge-operation-status', '--pipe-name', $lPipe, '--operation-id', $lOpener.operationId)
 ```
 
-Inspect the terminal status and failure details; a queued response is not
-completion. The default-wait dismiss invocation consumes its own operation, so
-consume only the asynchronous opener.
+The `--async` response carries the opener's `operationId`. Inspect the terminal
+status and failure details; a queued response is not completion. The
+default-wait dismiss invocation consumes its own operation, so consume only the
+asynchronous opener.
 
 ## Native dialogs and other windows
 
@@ -102,7 +114,8 @@ Invoke-BridgeCommand -ArgumentList @('screenshot-window', '--hwnd', '123456', '-
 
 `dialog-dismiss --button` takes a role (`ok`, `cancel`, `yes`, `no`, `retry`,
 `close`, ...), an exact caption, or a control ID; `--file-name` fills an
-Open/Save dialog before dismissing it. `uia-map` defaults to cached .NET
+Open/Save dialog before dismissing it. It presses the button, so `ok` on a save
+dialog saves. `uia-map` defaults to cached .NET
 UIAutomation; `--plain` requires the optional Python `uiautomation` package and
 is for comparison or debugging.
 

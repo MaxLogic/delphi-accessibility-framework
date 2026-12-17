@@ -33,7 +33,7 @@ type
     procedure AgentBridgeDocumentationDefinesSafeControlWorkflow;
     [Test]
     [Category('AgentBridgeDocumentation')]
-    procedure AgentBridgeDocumentationMakesBackgroundCommandModeDefault;
+    procedure AgentBridgeDocumentationCoversBridgeCommandsOnly;
     [Test]
     [Category('AgentBridgeDocumentation')]
     procedure DemoProvidesAgentControlModalScenario;
@@ -224,16 +224,17 @@ var
   lSkillText: string;
 begin
   lBridgeText := ReadRepoText('docs\agent-bridge.md');
-  lSkillText := ReadRepoText('agent-skills\windows-desktop-control\SKILL.md');
+  lSkillText := ReadRepoText('agent-skills\delphi-agent-bridge\SKILL.md');
 
   RequireText(lBridgeText, 'separate purposes', 'agent bridge documentation');
   RequireText(lBridgeText, 'screen-reader accessibility', 'agent bridge documentation');
   RequireText(lBridgeText, 'application control bridge', 'agent bridge documentation');
-  RequireText(lBridgeText, 'agent desktop-control skill', 'agent bridge documentation');
-  RequireText(lBridgeText, 'Foreground and background are automation modes', 'agent bridge documentation');
-  RequireText(lBridgeText, 'Screenshots belong to the desktop-control helper first', 'agent bridge documentation');
+  RequireText(lBridgeText, '`delphi-agent-bridge` agent skill', 'agent bridge documentation');
+  RequireText(lBridgeText, 'They are not human-equivalent input, external UIA, or NVDA proof',
+    'agent bridge documentation');
+  RequireText(lBridgeText, 'Window screenshots belong to the helper', 'agent bridge documentation');
   RequireText(lBridgeText, 'window.info', 'agent bridge documentation');
-  RequireText(lSkillText, '`screenshot-window ', 'desktop-control skill');
+  RequireText(lSkillText, '`screenshot-window ', 'agent-bridge skill');
 end;
 
 procedure TAccessibilityDocumentationTests.AgentBridgeDocumentationDefinesSafeControlWorkflow;
@@ -245,26 +246,26 @@ var
 begin
   lBridgeText := ReadRepoText('docs\agent-bridge.md');
   lChecklistText := ReadRepoText('docs\agent-control-checklist.md');
-  lCommandsText := ReadRepoText('agent-skills\windows-desktop-control\references\commands.md');
-  lSkillText := ReadRepoText('agent-skills\windows-desktop-control\SKILL.md');
+  lCommandsText := ReadRepoText('agent-skills\delphi-agent-bridge\references\commands.md');
+  lSkillText := ReadRepoText('agent-skills\delphi-agent-bridge\SKILL.md');
 
-  RequireText(lSkillText, '`bridge-invoke`', 'desktop-control skill');
-  RequireText(lSkillText, '`foreground-session`', 'desktop-control skill');
-  RequireText(lSkillText, '(references/commands.md)', 'desktop-control skill');
-  RequireText(lCommandsText, '`operationId`', 'desktop-control command reference');
+  RequireText(lSkillText, '`bridge-invoke`', 'agent-bridge skill');
+  RequireText(lSkillText, '`bridge-operation-status', 'agent-bridge skill');
+  RequireText(lSkillText, '(references/commands.md)', 'agent-bridge skill');
+  RejectText(lSkillText, 'foreground-session', 'agent-bridge skill');
+  RequireText(lCommandsText, '`operationId`', 'agent-bridge command reference');
+  RejectText(lCommandsText, 'foreground-session', 'agent-bridge command reference');
   RequireText(lBridgeText, 'Bridge evidence is not NVDA evidence', 'agent bridge documentation');
   RequireText(lBridgeText, 'refs and geometry expire', 'agent bridge documentation');
   RequireText(lBridgeText, 'modal opener', 'agent bridge documentation');
   RequireText(lChecklistText, 'Bridge-only agent control', 'agent-control checklist');
   RequireText(lChecklistText, 'Slow-form wait', 'agent-control checklist');
-  RequireText(lChecklistText, 'MDI activation', 'agent-control checklist');
   RequireText(lChecklistText, 'Modal discovery', 'agent-control checklist');
-  RequireText(lChecklistText, 'Guarded mouse and keyboard input', 'agent-control checklist');
-  RequireText(lChecklistText, 'Lease expiry and watchdog release', 'agent-control checklist');
   RequireText(lChecklistText, 'Clean application shutdown', 'agent-control checklist');
+  RejectText(lChecklistText, 'foreground-session', 'agent-control checklist');
 end;
 
-procedure TAccessibilityDocumentationTests.AgentBridgeDocumentationMakesBackgroundCommandModeDefault;
+procedure TAccessibilityDocumentationTests.AgentBridgeDocumentationCoversBridgeCommandsOnly;
 var
   lBridgeText: string;
   lChangelogText: string;
@@ -276,15 +277,18 @@ begin
   lChangelogText := ReadRepoText('CHANGELOG.md');
   lChecklistText := ReadRepoText('docs\agent-control-checklist.md');
   lReadmeText := ReadRepoText('README.md');
-  lSkillText := ReadRepoText('agent-skills\windows-desktop-control\SKILL.md');
+  lSkillText := ReadRepoText('agent-skills\delphi-agent-bridge\SKILL.md');
 
-  RequireText(lSkillText, '## Default: work in the background', 'desktop-control skill');
-  RequireText(lSkillText, '## Background commands', 'desktop-control skill');
-  RequireText(lSkillText, '## Foreground workflow', 'desktop-control skill');
+  RequireText(lSkillText, '## Connect', 'agent-bridge skill');
+  RequireText(lSkillText, '## Read', 'agent-bridge skill');
+  RequireText(lSkillText, '## Change', 'agent-bridge skill');
   Assert.IsTrue(
-    (Pos('## Default: work in the background', lSkillText) < Pos('## Background commands', lSkillText)) and
-    (Pos('## Background commands', lSkillText) < Pos('## Foreground workflow', lSkillText)),
-    'The desktop-control skill must cover background work before foreground input.');
+    (Pos('## Connect', lSkillText) < Pos('## Read', lSkillText)) and
+    (Pos('## Read', lSkillText) < Pos('## Change', lSkillText)),
+    'The agent-bridge skill must cover connecting and reading before changing state.');
+  RejectText(lSkillText, 'click-control', 'agent-bridge skill');
+  RejectText(lSkillText, 'type-text', 'agent-bridge skill');
+  RejectText(lSkillText, 'takeover', 'agent-bridge skill');
 
   RequireText(lBridgeText, 'background-command-mode', 'agent bridge documentation');
   RequireText(lBridgeText, 'snapshot-refs-v2', 'agent bridge documentation');
@@ -305,8 +309,8 @@ begin
   RequireText(lBridgeText, '"cmd":"operation.status"', 'agent bridge documentation');
   RejectText(lBridgeText, '"@a', 'agent bridge documentation');
 
-  RequireText(lChecklistText, '## Background Command Mode', 'agent-control checklist');
-  RequireText(lChecklistText, '## Foreground Input Mode', 'agent-control checklist');
+  RequireText(lChecklistText, '## Bridge command certification', 'agent-control checklist');
+  RejectText(lChecklistText, '## Foreground Input Mode', 'agent-control checklist');
   RequireText(lChecklistText, 'Command-mode evidence does not prove external UIA or NVDA behavior.',
     'agent-control checklist');
   RequireText(lChecklistText, '`bridge-invoke --async`', 'agent-control checklist');
@@ -315,18 +319,14 @@ begin
     'operation', 'agent-control checklist');
   RequireText(lChecklistText, 'consume only the asynchronous opener with ' +
     '`bridge-operation-status`', 'agent-control checklist');
-  RequireText(lChecklistText, 'require the lease for every activation and input command',
-    'agent-control checklist');
   RequireText(lChecklistText, 'Independent user activity is INCONCLUSIVE',
     'agent-control checklist');
-  Assert.IsTrue(Pos('## Background Command Mode', lChecklistText) <
-    Pos('## Foreground Input Mode', lChecklistText), 'The background checklist must come first.');
 
-  RequireText(lReadmeText, 'Background Command Mode is the default', 'README');
+  RequireText(lReadmeText, 'Bridge commands are pseudo-headless', 'README');
   RequireText(lReadmeText, 'bridge-invoke', 'README');
-  RequireText(lReadmeText, 'Foreground Input Mode', 'README');
-  RequireText(lReadmeText, 'Typed helpers fail closed when required protocol or capabilities are ' +
-    'unavailable and never escalate to Foreground Input Mode.', 'README');
+  RejectText(lReadmeText, 'Foreground Input Mode', 'README');
+  RequireText(lReadmeText, 'Typed helpers fail closed when the required protocol version or ' +
+    'capabilities are unavailable.', 'README');
   RequireText(lReadmeText, 'not human-equivalent input, the external UIA boundary, or NVDA output',
     'README');
   RejectText(lReadmeText, '`@a1`', 'README');
@@ -334,6 +334,8 @@ begin
     'Background Command Mode', 'changelog');
   RequireText(lChangelogText, 'Generationless snapshot refs and lease-less foreground commands are ' +
     'no longer accepted', 'changelog');
+  RequireText(lChangelogText, 'Renamed the agent skill `windows-desktop-control` to ' +
+    '`delphi-agent-bridge`', 'changelog');
 end;
 
 procedure TAccessibilityDocumentationTests.NvdaChecklistDocumentsExpectedSpeech;

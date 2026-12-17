@@ -688,10 +688,7 @@ function Remove-AgentControlResidue {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]
-        [string] $RepoRoot,
-
-        [Parameter(Mandatory)]
-        [string] $TempPath
+        [string] $RepoRoot
     )
 
     foreach ($lPath in @(
@@ -705,12 +702,6 @@ function Remove-AgentControlResidue {
                     throw "Owned residue remains: $lPath"
                 }
             }
-        }
-    }
-    if ((Test-Path -LiteralPath $TempPath) -and $PSCmdlet.ShouldProcess($TempPath, 'Remove owned certification residue')) {
-        Remove-Item -LiteralPath $TempPath -Recurse -Force
-        if (Test-Path -LiteralPath $TempPath) {
-            throw "Owned residue remains: $TempPath"
         }
     }
 }
@@ -748,8 +739,6 @@ function Invoke-AgentControlCertification {
         $null = New-Item -ItemType Directory -Path $SelectedEvidenceDirectory -Force
     }
     $lEvidencePath = Join-Path $SelectedEvidenceDirectory ($SelectedMode.ToLowerInvariant() + '.jsonl')
-    $lTempPath = Join-Path ([System.IO.Path]::GetTempPath()) ('agent-control-cert-' + [Guid]::NewGuid().ToString('N'))
-    $null = New-Item -ItemType Directory -Path $lTempPath
     $lPipeName = 'MaxLogic.Accessibility.AgentBridge.Cert.' + [Guid]::NewGuid().ToString('N')
     $lHelperPath = Join-Path $RepoRoot 'agent-skills\delphi-agent-bridge\scripts\delphi_agent_bridge.py'
     $lProcess = $null
@@ -764,7 +753,7 @@ function Invoke-AgentControlCertification {
         try {
             Stop-OwnedDemoProcess -Process $lProcess -DemoPath $lDemoPath
         } finally {
-            Remove-AgentControlResidue -RepoRoot $RepoRoot -TempPath $lTempPath
+            Remove-AgentControlResidue -RepoRoot $RepoRoot
         }
     }
 

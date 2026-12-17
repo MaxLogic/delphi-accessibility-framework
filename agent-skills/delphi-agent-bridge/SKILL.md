@@ -12,10 +12,10 @@ The bridge is an opt-in JSON command executor inside a Delphi VCL application
 and changes VCL state in-process, so no command activates the window, moves the
 pointer, or sends keys.
 
-This skill covers only the bridge and a few read-only inspection helpers. For
-real mouse or keyboard input, or an application without a bridge, use the
-harness's computer use and say so in the report: real input and bridge commands
-are different kinds of evidence.
+This skill covers only the bridge, native-dialog handling, and a few read-only
+inspection helpers. For real mouse or keyboard input, or an application without
+a bridge, use the harness's computer use and say so in the report: real input
+and bridge commands are different kinds of evidence.
 
 ## Helper
 
@@ -33,14 +33,17 @@ also holds this skill.
 
 ## Connect
 
-1. Find the pipe: `bridge-targets` lists bridge pipes with PID and executable
-   (`--probe` adds each handshake). The default name is
-   `MaxLogicAccessibilityAgentBridge.<pid>`; an application may use its own name.
-2. No pipe means the application was started without its bridge. Check the
-   project's documentation for the switch or build setting that enables the
-   bridge and its mutations, then restart the application if the task allows.
-3. Handshake: `probe-bridge --pipe-name PIPE` reports `protocolVersion`,
+1. Find the pipe: `bridge-targets` lists pipes with the default name
+   `MaxLogicAccessibilityAgentBridge.<pid>`, with PID and executable (`--probe`
+   adds each handshake). It cannot list a custom pipe name; when the application
+   configures its own, take the name from the project's documentation or launch
+   arguments.
+2. Handshake: `probe-bridge --pipe-name PIPE` reports `protocolVersion`,
    `mutationEnabled` and `capabilities`.
+3. A pipe that is neither listed nor answering the probe means the application
+   runs without its bridge. Check the project's documentation for the switch or
+   build setting that enables the bridge and its mutations, then restart the
+   application if the task allows.
 
 Typed mutation commands check the handshake themselves and refuse when a
 requirement is missing:
@@ -48,9 +51,9 @@ requirement is missing:
 | Command needs | Requirement |
 | --- | --- |
 | Any typed mutation | Protocol version 2, `mutationEnabled:true`, `background-command-mode` |
-| `--ref` target | `snapshot-refs-v2` |
-| `--form-name` / `--form-hwnd` target | `atomic-control-targets` |
-| `bridge-action-invoke` | `action-invoke` |
+| `--ref` target of a control or property command | `snapshot-refs-v2` |
+| `--form-name` / `--form-hwnd` target of a control or property command | `atomic-control-targets` |
+| `bridge-action-invoke` (any owner) | `action-invoke` |
 | `bridge-get-property`, `bridge-set-property` | `control-properties` |
 | `bridge-commands`, `bridge-call` | `app-commands` |
 | `bridge-set-checked --index` | `checklist-set-checked` |
@@ -64,20 +67,23 @@ not switch to real input without saying so.
 
 | Need | Command |
 | --- | --- |
-| Visible forms, with the form's own `guide` text when it publishes `AgentGuide` | `bridge-forms` |
-| One control by name, caption, class or value | `bridge-find`; bounded `wait-form`, `wait-control` |
+| Visible forms, with the form's own `guide` text when it publishes `AgentGuide`; filter by name, caption or class | `bridge-forms`; bounded `wait-form` |
+| One known control (`--form-name` + `--control-name`, or `--ref`), optionally checked against `--caption-contains`, `--class-name`, `--visible` or `--value` | `bridge-find`; bounded `wait-control` |
 | Control map with refs, rectangles and target points | `bridge-form-map` (default `--detail geometry`; `full` adds captions, values, hints, checked/list state) |
 | Same map from a PID or HWND without knowing the pipe | `fast-map --pid PID` |
 | Details for known refs | `bridge-control-info --ref REF`, `bridge-controls-info --ref A --ref B` |
 | Form handle, screen/client rectangles, DPI | `bridge-window-info` |
 | Semantic provider tree, including virtual children such as list items and grid cells | `bridge-provider-map`, or `fast-semantic-map --pid PID` |
-| Published RTTI property (one dotted level, e.g. `Font.Size`) | `bridge-get-property --name NAME` |
+| Published RTTI property (one dotted level, e.g. `Font.Size`); omit `--control-name` to address the form itself | `bridge-get-property --name NAME` |
 | Image of one control | `screenshot-control ... --output PATH` |
 | High-DPI layout defects (`OUTSIDE`, `OVERLAP`, `TEXT_WIDE`, `TEXT_TALL`) and post-restore drift | `bridge-layout-check --form Name\|'*'` with `--ppis 144 192` or `--current-only` |
 
 - Read a form's `guide` before acting on that form; it is the application's own
   instruction for agents.
 - Prefer direct addressing by form and control name over focus or Tab navigation.
+- To find a control whose name you do not know, read
+  `bridge-form-map --detail full` and search it. `bridge-find` and `wait-control`
+  without a control name or ref return forms, not controls.
 - Map with geometry detail first, then enrich only the controls you need. Add
   `--include-accessibility` only when accessible names or help text are the
   subject; it runs the accessibility scanner.
@@ -87,9 +93,12 @@ not switch to real input without saying so.
   without scrolling the dataset.
 - `bridge-layout-check --current-only` works without mutations; scaling to other
   PPIs requires enabled mutations.
-- `fast-map` and `fast-semantic-map` fall back to Win32 or cached external UIA
-  when no bridge answers. Read `mapSource` and `fallbackAttempts` before
-  attributing a result, or a slow result, to the bridge.
+- `fast-map` and `fast-semantic-map` fall back when no bridge answers, so check
+  where a result came from. `fast-map` reports `mapSource` as `maxlogic-bridge`
+  or `win32`; the Win32 fallback has window text but no bridge values, hints or
+  role state. `fast-semantic-map` reports `mapSource:"maxlogic-provider"` from
+  the bridge and `source:"uia-dotnet-cache"` from the slower external UIA
+  fallback. `fallbackAttempts` appears only after a failed bridge attempt.
 
 ## Change
 
@@ -103,8 +112,9 @@ not switch to real input without saying so.
 - `bridge-invoke` clicks a button-like control. `bridge-action-invoke` runs a
   uniquely named `TCustomAction` or `TMenuItem` owned by a form or data module,
   so a menu command needs no proxy button.
-- `bridge-set-property` writes a published RTTI property. `bridge-commands`
-  lists host-registered commands and `bridge-call` runs one.
+- `bridge-set-property` writes a published RTTI property; omit `--control-name`
+  to write a property of the form itself. `bridge-commands` lists
+  host-registered commands and `bridge-call` runs one.
 - `bridge-focus` and `bridge-tab` move the application's own focus. Use them
   only when focus is part of the task.
 - `bridge-batch` reuses one connection for several raw requests, and raw
@@ -139,9 +149,11 @@ holds the bridge until the modal closes.
 Standard `#32770` message boxes, task dialogs and Open/Save dialogs are not VCL
 forms and can be absent from bridge maps. After an action that may open one, or
 when a mutation leaves state unchanged, run `dialog-list --pid PID`, then
-`dialog-dismiss --pid PID --button ROLE|CAPTION|ID [--file-name NAME]`. Both work
-without activating the dialog. Handle the enabled modal first, then rediscover
-the form.
+`dialog-dismiss --pid PID --button ROLE|CAPTION|ID [--file-name NAME]`.
+`dialog-dismiss` is an action, not an inspection: it can set the file name and
+press the chosen button, including one that confirms a save. Neither command
+sends physical input or activates the dialog. Handle the enabled modal first,
+then rediscover the form.
 
 ## Read-only helpers outside the bridge
 

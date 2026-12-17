@@ -1,6 +1,8 @@
 # Agent-control certification checklist
 
-This checklist proves agent control of a bridge-enabled VCL application through bridge commands. `scripts\certify-agent-control.ps1` runs it against the Debug demo. Real mouse and keyboard input is outside this certification: the bundled helper sends none.
+This checklist proves agent control of a bridge-enabled VCL application through bridge commands. Real mouse and keyboard input is outside it: the bundled helper sends none.
+
+`scripts\certify-agent-control.ps1` automates a subset against the Debug demo: the handshake, three typed mutations (`bridge-set-text`, `bridge-select`, default-wait `bridge-invoke`), the asynchronous modal round trip, and the non-interference comparison after each step. It then force-stops the owned demo and checks that the pipe is gone. Readback of the resulting application state, the remaining typed commands, slow-form waits, and shutdown through the bridge are separate checks.
 
 ## Setup and evidence
 

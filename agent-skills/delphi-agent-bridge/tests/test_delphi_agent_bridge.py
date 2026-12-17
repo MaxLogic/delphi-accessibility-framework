@@ -1,3 +1,4 @@
+import argparse
 import json
 import ctypes
 from contextlib import redirect_stderr, redirect_stdout
@@ -56,8 +57,14 @@ class DelphiAgentBridgeTests(unittest.TestCase):
             "move-to-control", "click-control", "double-click-control", "right-click-control",
             "move", "click", "double-click", "press", "tab", "type-text", "key-chord", "clear-and-type",
         ]
+        registered = set()
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                registered.update(action.choices)
+        self.assertIn("bridge-forms", registered)
         for command in removed:
             with self.subTest(command=command):
+                self.assertNotIn(command, registered)
                 with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as raised:
                     parser.parse_args([command])
                 self.assertEqual(2, raised.exception.code)
@@ -2912,16 +2919,13 @@ class DelphiAgentBridgeTests(unittest.TestCase):
             self.assertEqual("WM_COMMAND", payload["method"])
             self.assertEqual(1, target.wait(timeout=5), "The message box must return IDOK.")
         finally:
+            # Ending the owned processes closes their message boxes without another helper call.
             for process in (target, front):
                 if process is None:
                     continue
                 if process.poll() is None:
-                    self.run_helper("dialog-dismiss", "--pid", str(process.pid), "--button", "cancel")
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
                     process.kill()
-                    process.wait(timeout=5)
+                process.wait(timeout=5)
 
     def test_dialog_dismiss_verifies_handle_closure_and_reports_dismissed_flag(self) -> None:
         helper = load_helper_module()

@@ -5,6 +5,7 @@
 ### Changed
 - Renamed the agent skill `windows-desktop-control` to `delphi-agent-bridge` and its helper to `agent-skills/delphi-agent-bridge/scripts/delphi_agent_bridge.py`. The skill now covers only the agent bridge, native-dialog handling (`dialog-list`, and `dialog-dismiss`, which sets a file name and presses the chosen button without physical input) and read-only inspection (`windows-list`, `wait-window`, `win32-map`, `uia-map`, `screenshot-window`, `foreground-window`). Update any installed skill link and any script that calls the old path.
 - `scripts/certify-agent-control.ps1` certifies bridge commands only; `-Mode` accepts `Background`.
+- Updated the `lib/MaxLogicFoundation` submodule from `fac21b7` to `2943730`. The demo links its `MaxLogic.MadExcept.AiRunner` unit; the framework sources do not depend on MaxLogicFoundation.
 
 ### Fixed
 - `dialog-dismiss` now closes a classic dialog that is behind another window when the chosen button is the default button (for example OK in a message box). It posts the button's `WM_COMMAND` to the dialog instead of `BM_CLICK`, which only took effect on the active window, and reports `method:"WM_COMMAND"`.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-17
+
+### Changed
+- Renamed the agent skill `windows-desktop-control` to `delphi-agent-bridge` and its helper to `agent-skills/delphi-agent-bridge/scripts/delphi_agent_bridge.py`. The skill now covers only the agent bridge plus read-only inspection (`dialog-list`, `dialog-dismiss`, `windows-list`, `wait-window`, `win32-map`, `uia-map`, `screenshot-window`, `foreground-window`). Update any installed skill link and any script that calls the old path.
+- `scripts/certify-agent-control.ps1` certifies bridge commands only; `-Mode` accepts `Background`.
+
+### Removed
+- Real-input commands of the helper (`activate-window`, `move-to-control`, `click-control`, `double-click-control`, `right-click-control`, `move`, `click`, `double-click`, `press`, `tab`, `type-text`, `key-chord`, `clear-and-type`), the `foreground-session` lease with its watchdog, and the audible `announce`, `takeover` and `release` commands with their WAV files. Agents use their own computer-use tooling when a test needs real mouse or keyboard input.
+- Foreground Input Mode certification (`certify-agent-control.ps1 -Mode Foreground`) and its checklist section.
+
 ## 2026-12-12
 
 ### Fixed

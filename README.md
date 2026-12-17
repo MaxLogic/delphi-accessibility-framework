@@ -12,7 +12,7 @@ The framework gives Windows VCL applications two complementary capabilities.
 
 For most development teams, this is the more immediate day-to-day benefit. An opt-in application bridge gives AI agents a structured remote-control interface with a process-local view of VCL forms, controls, actions, geometry, values, and state. With mutations explicitly enabled, an agent can populate fields, change checked and selected state, invoke controls or named `TCustomAction` and `TMenuItem` commands, navigate focus, operate bridge-visible modal dialogs, and verify the result through bridge readback.
 
-Routine automation uses pseudo-headless **Background Command Mode**, which does not activate the application, move the pointer, or synthesize mouse and keyboard input. **Foreground Input Mode** is available under an announced, bounded lease when a test specifically needs real mouse, keyboard, accelerator, IME, drag/drop, capture, or screen-reader behavior. See [Agent Bridge](#agent-bridge) for the protocol, helper commands, and safety model.
+Bridge automation is pseudo-headless: it does not activate the application, move the pointer, or synthesize mouse and keyboard input. A test that needs real mouse, keyboard, accelerator, IME, drag/drop, capture, or screen-reader behavior uses the agent's own computer-use tooling; the bundled helper sends no input. See [Agent Bridge](#agent-bridge) for the protocol and helper commands.
 
 ### Screen-reader accessibility
 
@@ -302,26 +302,21 @@ The `providerCallsOffMainThread` field in the provider metrics JSON is the cumul
 
 See [Masked text protection and its two opt-ins](#masked-text-protection-and-its-two-opt-ins) and [TMS password cells](#tms-password-cells) for how the framework handles protected text. Ordinary edits preserve their text exactly, and `TextHint` appears in HelpText.
 
-#### Two automation modes
+#### Background commands
 
-| Mode | Use it for | Effect on the user's desktop |
-| --- | --- | --- |
-| **Background Command Mode** | Routine form filling, exact selection, action/menu invocation, state verification, and modal workflows | Pseudo-headless: the app stays visible, but the bridge does not activate it, move the pointer, or synthesize mouse/keyboard input |
-| **Foreground Input Mode** | Tests of real pointer, keyboard, accelerator, menu navigation, IME, drag/drop, capture, or screen-reader behavior | Temporarily takes over real input under an announced, bounded `foreground-session` lease |
-
-Background Command Mode is the default for routine testing when a compatible bridge is installed and mutations are enabled. The desktop-control helper provides typed `bridge-set-text`, `bridge-set-checked`, `bridge-select`, `bridge-focus`, `bridge-tab`, `bridge-invoke`, and `bridge-action-invoke` commands. Typed helpers fail closed when required protocol or capabilities are unavailable and never escalate to Foreground Input Mode.
+Bridge commands are pseudo-headless: the app stays visible, but the bridge does not activate it, move the pointer, or synthesize mouse or keyboard input. Use them for routine form filling, exact selection, action and menu invocation, state verification, and modal workflows when a compatible bridge is installed and mutations are enabled. The bundled helper `agent-skills/delphi-agent-bridge/scripts/delphi_agent_bridge.py` provides typed `bridge-set-text`, `bridge-set-checked`, `bridge-select`, `bridge-focus`, `bridge-tab`, `bridge-invoke`, and `bridge-action-invoke` commands. Typed helpers fail closed when the required protocol version or capabilities are unavailable.
 
 `bridge-action-invoke` executes one uniquely named `TCustomAction` or `TMenuItem` under a selected form or data module, so a menu-only application command does not need a proxy button. `bridge-select` uses `--index` or exact-case `--text` for a combo or single-select list. On a multi-select VCL list box, `--indices` or `--texts` replaces the complete selected set and `--clear-selection` clears it; text must identify one exact-case item and validation completes before the state changes.
 
 ```powershell
-python .\agent-skills\windows-desktop-control\scripts\windows_desktop_control.py bridge-action-invoke --pipe-name <name> --data-module-name MainDataModule --component-name actRefresh
-python .\agent-skills\windows-desktop-control\scripts\windows_desktop_control.py bridge-select --pipe-name <name> --form-name MainForm --control-name lstOptions --indices 1 3
-python .\agent-skills\windows-desktop-control\scripts\windows_desktop_control.py bridge-select --pipe-name <name> --form-name MainForm --control-name lstOptions --clear-selection
+python .\agent-skills\delphi-agent-bridge\scripts\delphi_agent_bridge.py bridge-action-invoke --pipe-name <name> --data-module-name MainDataModule --component-name actRefresh
+python .\agent-skills\delphi-agent-bridge\scripts\delphi_agent_bridge.py bridge-select --pipe-name <name> --form-name MainForm --control-name lstOptions --indices 1 3
+python .\agent-skills\delphi-agent-bridge\scripts\delphi_agent_bridge.py bridge-select --pipe-name <name> --form-name MainForm --control-name lstOptions --clear-selection
 ```
 
 `bridge-invoke` and `bridge-action-invoke` wait for a terminal result by default. Modal openers use `--async`, separate bridge discovery/dismissal, and `bridge-operation-status`. `control.click` executes synchronously, while `keyboard.tab` performs low-level application-internal tab navigation. Use the typed queued helpers for modal workflows.
 
-Use Foreground Input Mode only when real input or foreground-dependent behavior is what the test must prove. Bridge results prove process-local application behavior, not human-equivalent input, the external UIA boundary, or NVDA output. The full operator workflow is in [`agent-skills/windows-desktop-control/SKILL.md`](agent-skills/windows-desktop-control/SKILL.md), and the wire contract is in [`docs/agent-bridge.md`](docs/agent-bridge.md).
+Bridge results prove process-local application behavior, not human-equivalent input, the external UIA boundary, or NVDA output. The helper sends no mouse or keyboard input; when real input or foreground-dependent behavior is what a test must prove, use the agent's own computer-use tooling. The agent workflow is in [`agent-skills/delphi-agent-bridge/SKILL.md`](agent-skills/delphi-agent-bridge/SKILL.md), and the wire contract is in [`docs/agent-bridge.md`](docs/agent-bridge.md).
 
 `MaxLogic.Accessibility.AgentBridge.PipeServer` provides the built-in local named pipe transport. `TAccessibilityAgentBridgePipeServer.Start` opens a process-specific pipe by default, accepts one or more sequential UTF-8 JSON request lines per connection, runs admitted captures on the VCL main thread, and returns one UTF-8 JSON response line per request. `Start` and `Stop` are idempotent for the same pipe name.
 

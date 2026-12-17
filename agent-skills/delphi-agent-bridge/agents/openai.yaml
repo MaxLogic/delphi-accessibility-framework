@@ -1,0 +1,4 @@
+interface:
+  display_name: "Delphi Agent Bridge"
+  short_description: "Drive Delphi VCL apps through the MaxLogic bridge"
+  default_prompt: "Use the MaxLogic agent bridge to inspect and change this Delphi VCL application without activating its window or sending mouse or keyboard input. Find the pipe, check the handshake, map the form, address controls by form and control name, and read state back after every mutation. Report a missing or incompatible bridge as a blocker. Use the harness's own computer use only where real input is required, and say so."

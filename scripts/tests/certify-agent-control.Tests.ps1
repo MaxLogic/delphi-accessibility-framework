@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-Describe 'Two-mode agent-control certification contract' {
+Describe 'Agent-control certification contract' {
     BeforeAll {
         $script:lRepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
         $script:lScriptPath = Join-Path $script:lRepoRoot 'scripts\certify-agent-control.ps1'
@@ -171,7 +171,7 @@ Describe 'Two-mode agent-control certification contract' {
     It 'keeps background orchestration bridge-only and includes the real modal round trip' {
         $lBackground = [regex]::Match(
             $script:lScriptText,
-            '(?s)function Invoke-BackgroundWorkflow.*?(?=function Invoke-ForegroundWorkflow)'
+            '(?s)function Invoke-BackgroundWorkflow.*?(?=function Stop-OwnedDemoProcess)'
         ).Value
         $lBackground | Should -Match 'bridge-set-text'
         $lBackground | Should -Match 'bridge-select'
@@ -182,19 +182,13 @@ Describe 'Two-mode agent-control certification contract' {
         $lBackground | Should -Not -Match 'activate-window|click-control|clear-and-type|SetCursorPos|SendInput'
     }
 
-    It 'implements leased foreground proof and exact owned-residue cleanup' {
-        $lForeground = [regex]::Match(
-            $script:lScriptText,
-            '(?s)function Invoke-ForegroundWorkflow.*?(?=function Wait-ProcessExit)'
-        ).Value
-        $script:lScriptText | Should -Match 'foreground-session.*start'
-        $script:lScriptText | Should -Match 'foreground-session.*release'
-        $script:lScriptText | Should -Match 'activate-window'
-        $script:lScriptText | Should -Match 'click-control'
-        $lForeground | Should -Match "'clear-and-type'"
-        $lForeground | Should -Match "'clear-and-type'.*'--delay-ms'"
-        $lForeground | Should -Not -Match "'type-text'"
-        $lForeground | Should -Match '\[char\]\s*0x017B'
+    It 'offers no real-input mode and cleans up exact owned residue' {
+        $lMode = $script:lAst.ParamBlock.Parameters |
+            Where-Object { $_.Name.VariablePath.UserPath -eq 'Mode' }
+        $lValidateSet = $lMode.Attributes | Where-Object { $_.TypeName.Name -eq 'ValidateSet' }
+        @($lValidateSet.PositionalArguments | ForEach-Object { $_.Value }) | Should -Be @('Background')
+        $script:lScriptText |
+            Should -Not -Match 'foreground-session|activate-window|click-control|clear-and-type|type-text'
         $script:lScriptText | Should -Match 'scripts\\__pycache__'
         $script:lScriptText | Should -Match 'tests\\__pycache__'
         $script:lScriptText | Should -Match 'finally\s*\{'
@@ -266,10 +260,10 @@ sys.exit(2)
         Get-Content -LiteralPath ([IO.Path]::ChangeExtension($lHelper, '.count')) | Should -Be '2'
     }
 
-    It 'removes only owned cache/temp residue and preserves unproven lease evidence' {
+    It 'removes only owned cache/temp residue and preserves evidence' {
         $lRoot = Join-Path $TestDrive 'cleanup-repo'
-        $lScriptsCache = Join-Path $lRoot 'agent-skills\windows-desktop-control\scripts\__pycache__'
-        $lTestsCache = Join-Path $lRoot 'agent-skills\windows-desktop-control\tests\__pycache__'
+        $lScriptsCache = Join-Path $lRoot 'agent-skills\delphi-agent-bridge\scripts\__pycache__'
+        $lTestsCache = Join-Path $lRoot 'agent-skills\delphi-agent-bridge\tests\__pycache__'
         $lTemp = Join-Path $TestDrive 'owned-temp'
         $lEvidence = Join-Path $TestDrive 'evidence\result.jsonl'
         $null = New-Item -ItemType Directory -Path $lScriptsCache -Force
@@ -283,11 +277,6 @@ sys.exit(2)
         Test-Path -LiteralPath $lTestsCache | Should -BeFalse
         Test-Path -LiteralPath $lTemp | Should -BeFalse
         Test-Path -LiteralPath $lEvidence | Should -BeTrue
-
-        $null = New-Item -ItemType Directory -Path $lTemp -Force
-        Set-Content -LiteralPath (Join-Path $lTemp 'release-unproven') -Value 'retain'
-        { Remove-AgentControlResidue -RepoRoot $lRoot -TempPath $lTemp } | Should -Throw '*release*not proven*'
-        Test-Path -LiteralPath $lTemp | Should -BeTrue
     }
 
     It 'records explicit terminal certification outcomes' {

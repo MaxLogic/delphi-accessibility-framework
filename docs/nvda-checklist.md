@@ -8,7 +8,8 @@ Use this checklist on a real VCL application or on a manual sample built from th
 - For `TAdvStringGrid`, include `MaxLogic.Accessibility.TmsAdvStringGridAdapters` and install with `TAccessibilityManager.Install(Application, [TAccessibilityTmsAdvStringGridAdapters.RegisterAdapters])` or the equivalent form-scoped overload.
 - Start NVDA.
 - Keep mouse tracking enabled when validating hover and grid-cell behavior.
-- Keep speech viewer open if exact text needs to be captured.
+- Keep speech viewer open if exact text needs to be captured (NVDA **Tools > Speech Viewer**). Keep it unfocused and away from the pointer during the interaction: focus or hover pauses its updates. Record a baseline and the new text with the tested action and approximate time; old history is not current proof.
+- Speech Viewer text proves the generated speech text, not pronunciation, timing, volume, or uninterrupted audio. Use audible observation or a recording for those claims.
 - Optional: applications can call `TAccessibilityScreenReaderDetector` from `MaxLogic.Accessibility.ScreenReaders` before installing the framework. Treat `SPI_GETSCREENREADER` as one Windows accessibility-aid signal and `UiaClientsAreListening` as a UIA client-listener signal; UIA listener activity is not a guaranteed screen-reader identity.
 
 ## Controls

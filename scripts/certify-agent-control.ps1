@@ -8,7 +8,7 @@ param(
     [ValidateSet('Win32')]
     [string] $Platform = 'Win32',
 
-    [ValidateSet('Background', 'Foreground')]
+    [ValidateSet('Background')]
     [string] $Mode = 'Background',
 
     [switch] $BuildDemo,
@@ -658,137 +658,6 @@ function Invoke-BackgroundWorkflow {
         -DemoPid $DemoPid -Step 'modal-complete'
 }
 
-function Invoke-ForegroundWorkflow {
-    param(
-        [Parameter(Mandatory)]
-        [string] $HelperPath,
-
-        [Parameter(Mandatory)]
-        [string] $PipeName,
-
-        [Parameter(Mandatory)]
-        [int] $DemoPid,
-
-        [Parameter(Mandatory)]
-        [string] $TempPath,
-
-        [Parameter(Mandatory)]
-        [string] $EvidencePath,
-
-        [Parameter(Mandatory)]
-        [int] $Timeout
-    )
-
-    $lForm = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-        'bridge-forms', '--pipe-name', $PipeName, '--name', 'AccessibilityDemoMainForm',
-        '--fields', 'name,handle', '--timeout-ms', $Timeout.ToString()
-    ) -EvidencePath $EvidencePath
-    if ([int] $lForm.Payload.count -ne 1) {
-        throw 'The foreground proof did not find exactly one main demo form.'
-    }
-    $lHwnd = [int64] $lForm.Payload.matches[0].handle
-
-    $lMissingLease = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-        'click-control', '--pipe-name', $PipeName, '--form-name', 'AccessibilityDemoMainForm',
-        '--control-name', 'edtSearch'
-    ) -EvidencePath $EvidencePath -AllowFailure
-    if ($lMissingLease.ExitCode -eq 0 -or $lMissingLease.Payload.reason -ne 'session-required') {
-        throw 'Foreground input was not rejected without a lease.'
-    }
-
-    $lStatePath = Join-Path $TempPath 'foreground-lease.json'
-    $lEventPath = Join-Path $TempPath 'foreground-events.jsonl'
-    $lReleaseMarker = Join-Path $TempPath 'release-unproven'
-    Set-Content -LiteralPath $lReleaseMarker -Value 'Foreground lease release has not been verified.' -Encoding utf8
-    $lSessionId = $null
-    $lWatchdogPid = 0
-    $lLeaseTtlMs = [Math]::Max(60000, $Timeout + 60000)
-    try {
-        $lStarted = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-            'foreground-session', 'start', '--target-pid', $DemoPid.ToString(), '--target-hwnd', $lHwnd.ToString(),
-            '--controller-pid', $PID.ToString(), '--ttl-ms', $lLeaseTtlMs.ToString(), '--state-path', $lStatePath,
-            '--event-path', $lEventPath
-        ) -EvidencePath $EvidencePath
-        $lSessionId = [string] $lStarted.Payload.sessionId
-        $lWatchdogPid = [int] $lStarted.Payload.watchdogPid
-        $lGuard = @(
-            '--session-id', $lSessionId, '--session-state-path', $lStatePath,
-            '--require-foreground-pid', $DemoPid.ToString(), '--require-foreground-hwnd', $lHwnd.ToString()
-        )
-        $null = Invoke-ControlHelper -HelperPath $HelperPath -Arguments (@(
-            'activate-window', '--hwnd', $lHwnd.ToString(), '--timeout-ms', '3000'
-        ) + $lGuard) -EvidencePath $EvidencePath
-        $null = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-            'foreground-session', 'renew', '--session-id', $lSessionId, '--ttl-ms', $lLeaseTtlMs.ToString(),
-            '--state-path', $lStatePath
-        ) -EvidencePath $EvidencePath
-        $null = Invoke-ControlHelper -HelperPath $HelperPath -Arguments (@(
-            'click-control', '--pipe-name', $PipeName, '--form-name', 'AccessibilityDemoMainForm',
-            '--control-name', 'edtSearch'
-        ) + $lGuard) -EvidencePath $EvidencePath
-        $lText = ([char] 0x017B).ToString() + ' foreground input proof'
-        $null = Invoke-ControlHelper -HelperPath $HelperPath -Arguments (@(
-            'clear-and-type', '--text', $lText, '--delay-ms', '10'
-        ) + $lGuard) -EvidencePath $EvidencePath
-        $lVerified = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-            'bridge-find', '--pipe-name', $PipeName, '--form-name', 'AccessibilityDemoMainForm',
-            '--control-name', 'edtSearch', '--value', $lText, '--fields', 'name,value',
-            '--timeout-ms', $Timeout.ToString()
-        ) -EvidencePath $EvidencePath
-        if ([int] $lVerified.Payload.count -ne 1) {
-            throw 'The bridge did not observe the text entered through real mouse and keyboard input.'
-        }
-    } finally {
-        if (-not [string]::IsNullOrWhiteSpace($lSessionId)) {
-            $lReleased = Invoke-ControlHelper -HelperPath $HelperPath -Arguments @(
-                'foreground-session', 'release', '--session-id', $lSessionId, '--state-path', $lStatePath,
-                '--event-path', $lEventPath
-            ) -EvidencePath $EvidencePath -AllowFailure
-            if (
-                $lReleased.ExitCode -ne 0 -or
-                $lReleased.Payload.alreadyReleased -eq $true -or
-                $lReleased.Payload.announcementPlayed -ne $true
-            ) {
-                throw 'Foreground lease release and its normal announcement were not proven.'
-            }
-            Wait-ProcessExit -ProcessId $lWatchdogPid -Timeout 5000
-            if (Test-Path -LiteralPath $lStatePath) {
-                throw 'Foreground lease state remains after normal release.'
-            }
-            $lNormalReleaseEvents = @(
-                Get-Content -LiteralPath $lEventPath |
-                    ForEach-Object { $_ | ConvertFrom-Json } |
-                    Where-Object { $_.event -eq 'release' -and $_.reason -eq 'normal' }
-            )
-            if ($lNormalReleaseEvents.Count -ne 1) {
-                throw 'Foreground normal-release evidence was not recorded exactly once.'
-            }
-            Remove-Item -LiteralPath $lReleaseMarker -Force
-        }
-    }
-}
-
-function Wait-ProcessExit {
-    param(
-        [Parameter(Mandatory)]
-        [int] $ProcessId,
-
-        [Parameter(Mandatory)]
-        [int] $Timeout
-    )
-
-    if ($ProcessId -le 0) {
-        throw 'A valid watchdog process ID was not recorded.'
-    }
-    $lDeadline = [DateTime]::UtcNow.AddMilliseconds($Timeout)
-    while ((Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $lDeadline) {
-        Start-Sleep -Milliseconds 25
-    }
-    if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
-        throw "Process $ProcessId did not exit before the deadline."
-    }
-}
-
 function Stop-OwnedDemoProcess {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -826,8 +695,8 @@ function Remove-AgentControlResidue {
     )
 
     foreach ($lPath in @(
-        (Join-Path $RepoRoot 'agent-skills\windows-desktop-control\scripts\__pycache__'),
-        (Join-Path $RepoRoot 'agent-skills\windows-desktop-control\tests\__pycache__')
+        (Join-Path $RepoRoot 'agent-skills\delphi-agent-bridge\scripts\__pycache__'),
+        (Join-Path $RepoRoot 'agent-skills\delphi-agent-bridge\tests\__pycache__')
     )) {
         if (Test-Path -LiteralPath $lPath) {
             if ($PSCmdlet.ShouldProcess($lPath, 'Remove owned certification residue')) {
@@ -837,9 +706,6 @@ function Remove-AgentControlResidue {
                 }
             }
         }
-    }
-    if (Test-Path -LiteralPath (Join-Path $TempPath 'release-unproven')) {
-        throw "Foreground release was not proven; retained lease evidence at $TempPath"
     }
     if ((Test-Path -LiteralPath $TempPath) -and $PSCmdlet.ShouldProcess($TempPath, 'Remove owned certification residue')) {
         Remove-Item -LiteralPath $TempPath -Recurse -Force
@@ -885,20 +751,15 @@ function Invoke-AgentControlCertification {
     $lTempPath = Join-Path ([System.IO.Path]::GetTempPath()) ('agent-control-cert-' + [Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $lTempPath
     $lPipeName = 'MaxLogic.Accessibility.AgentBridge.Cert.' + [Guid]::NewGuid().ToString('N')
-    $lHelperPath = Join-Path $RepoRoot 'agent-skills\windows-desktop-control\scripts\windows_desktop_control.py'
+    $lHelperPath = Join-Path $RepoRoot 'agent-skills\delphi-agent-bridge\scripts\delphi_agent_bridge.py'
     $lProcess = $null
     try {
         $lProcess = Start-Process -FilePath $lDemoPath -ArgumentList @(
             '--a11y-agent-bridge', "--a11y-agent-bridge-pipe=$lPipeName", '--a11y-agent-bridge-mutations'
         ) -PassThru
         Wait-BridgeReady -HelperPath $lHelperPath -PipeName $lPipeName -EvidencePath $lEvidencePath -Timeout $Timeout
-        if ($SelectedMode -eq 'Background') {
-            Invoke-BackgroundWorkflow -HelperPath $lHelperPath -PipeName $lPipeName -DemoPid $lProcess.Id `
-                -EvidencePath $lEvidencePath -Timeout $Timeout
-        } else {
-            Invoke-ForegroundWorkflow -HelperPath $lHelperPath -PipeName $lPipeName -DemoPid $lProcess.Id `
-                -TempPath $lTempPath -EvidencePath $lEvidencePath -Timeout $Timeout
-        }
+        Invoke-BackgroundWorkflow -HelperPath $lHelperPath -PipeName $lPipeName -DemoPid $lProcess.Id `
+            -EvidencePath $lEvidencePath -Timeout $Timeout
     } finally {
         try {
             Stop-OwnedDemoProcess -Process $lProcess -DemoPath $lDemoPath
@@ -918,7 +779,7 @@ function Invoke-AgentControlCertification {
     }
     $null = Confirm-Candidate -RepoRoot $RepoRoot -DemoPath $lDemoPath -ManifestPath $ManifestPath
     Write-CertificationOutcome -EvidencePath $lEvidencePath -Mode $SelectedMode -Outcome 'PASS' `
-        -Message 'Both candidate and mode-specific certification checks passed.'
+        -Message 'Candidate and bridge certification checks passed.'
     [pscustomobject] @{
         Ok = $true
         Mode = $SelectedMode
